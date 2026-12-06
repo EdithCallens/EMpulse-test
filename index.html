@@ -1,0 +1,1249 @@
+<!DOCTYPE html>
+<html lang="nl">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0, maximum-scale=1.0, user-scalable=no" />
+  <title>EMpulse v7.0 — Dashboard, Meal Prep, Sport & Body Tracker</title>
+  <script src="https://cdn.tailwindcss.com"></script>
+  <link rel="preconnect" href="https://fonts.googleapis.com" />
+  <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin />
+  <link href="https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600;700;800;900&display=swap" rel="stylesheet" />
+ <link rel="stylesheet" href="./css/empulse.css" />
+  <link rel="manifest" href="./manifest.json" />
+<meta name="theme-color" content="#0d9488" />
+<link rel="apple-touch-icon" href="./icon-192.png" />
+  <script src="https://cdn.jsdelivr.net/npm/chart.js@4.4.4/dist/chart.umd.min.js"></script>
+</head>
+<body class="min-h-screen pb-24">
+
+  <!-- ==================== SPLASH SCREEN ==================== -->
+  <div id="splashScreen" class="fixed inset-0 z-50 bg-gradient-to-br from-slate-950 via-teal-950 to-slate-900 text-white flex flex-col items-center justify-center p-6">
+    <div class="w-16 h-16 rounded-2xl bg-gradient-to-tr from-emerald-500 to-teal-400 flex items-center justify-center text-3xl font-black shadow-xl mb-4">EM</div>
+    <h1 class="text-2xl font-extrabold tracking-tight">EMpulse <span class="text-xs font-bold px-2 py-0.5 rounded-full bg-teal-500/30 text-teal-200 align-middle">v7.0</span></h1>
+    <p id="splashStatus" class="text-sm text-teal-200 mt-2">Google sessie & Cloud database laden...</p>
+  </div>
+
+  <!-- ==================== GOOGLE AUTH GATE ==================== -->
+  <div id="authScreen" class="hidden fixed inset-0 z-40 bg-gradient-to-br from-slate-950 via-teal-950 to-slate-900 text-white flex flex-col justify-between p-6 overflow-y-auto">
+    <div class="flex justify-end">
+      <div class="inline-flex rounded-xl bg-white/10 p-1 backdrop-blur-sm">
+        <button onclick="setLanguage('nl')" id="authLangNl" class="px-3 py-1.5 rounded-lg text-xs font-bold transition">NL</button>
+        <button onclick="setLanguage('en')" id="authLangEn" class="px-3 py-1.5 rounded-lg text-xs font-bold transition">EN</button>
+      </div>
+    </div>
+
+    <div class="max-w-md w-full mx-auto my-auto text-center space-y-6">
+      <div class="w-20 h-20 rounded-3xl bg-gradient-to-tr from-emerald-500 via-teal-500 to-cyan-400 flex items-center justify-center text-3xl font-black shadow-2xl mx-auto">EM</div>
+      <div>
+        <h1 class="text-3xl font-black tracking-tight">EMpulse <span class="text-xs font-bold px-2 py-0.5 rounded-full bg-emerald-500/20 text-emerald-300 align-middle">v7.0</span></h1>
+        <p id="authSubtitle" class="text-teal-100/90 text-sm leading-relaxed mt-2"></p>
+      </div>
+
+      <div id="inAppBrowserWarning" class="hidden rounded-2xl bg-amber-500/20 border border-amber-400/50 p-4 text-left text-xs text-amber-100 space-y-2">
+        <div class="font-extrabold text-amber-300 flex items-center gap-1.5">⚠️ <span id="inAppTitle"></span></div>
+        <p id="inAppDesc" class="leading-relaxed"></p>
+        <button onclick="copyAppUrl()" id="btnCopyUrl" class="w-full py-2 px-3 rounded-xl bg-amber-400 text-slate-950 font-extrabold text-xs shadow"></button>
+      </div>
+
+      <div class="bg-white/10 backdrop-blur-md border border-white/15 rounded-3xl p-6 space-y-4 text-left">
+        <button id="googleLoginBtn" onclick="loginWithGoogle('popup')" class="w-full py-3.5 px-4 rounded-2xl bg-white text-slate-900 font-bold text-sm flex items-center justify-center gap-3 shadow-lg hover:bg-slate-50 active:scale-[0.99] transition">
+          <svg class="w-5 h-5 shrink-0" viewBox="0 0 24 24">
+            <path fill="#4285F4" d="M23.745 12.27c0-.7-.06-1.4-.19-2.07H12v4.51h6.6c-.29 1.52-1.14 2.82-2.4 3.68v3.05h3.88c2.27-2.09 3.665-5.17 3.665-9.17Z"/>
+            <path fill="#34A853" d="M12 24c3.24 0 5.95-1.08 7.93-2.91l-3.88-3.05c-1.08.72-2.45 1.16-4.05 1.16-3.12 0-5.77-2.11-6.72-4.96H1.29v3.14C3.26 21.3 7.31 24 12 24Z"/>
+            <path fill="#FBBC05" d="M5.28 14.24c-.24-.72-.38-1.49-.38-2.24s.14-1.52.38-2.24V6.62H1.29C.47 8.24 0 10.06 0 12s.47 3.76 1.29 5.38l3.99-3.14Z"/>
+            <path fill="#EA4335" d="M12 4.75c1.77 0 3.35.61 4.6 1.8l3.42-3.42C17.95 1.19 15.24 0 12 0 7.31 0 3.26 2.7 1.29 6.62l3.99 3.14c.95-2.85 3.6-4.96 6.72-4.96Z"/>
+          </svg>
+          <span id="googleBtnText">Inloggen met Google</span>
+        </button>
+
+        <button onclick="loginWithGoogle('redirect')" id="altRedirectBtn" class="w-full py-2.5 px-3 rounded-xl bg-white/10 hover:bg-white/15 border border-white/15 text-teal-100 text-xs font-semibold text-center transition"></button>
+
+        <div id="authErrorBox" class="hidden rounded-2xl bg-rose-500/20 border border-rose-400/40 p-3.5 text-xs text-rose-100 space-y-1.5"></div>
+
+        <p id="persistentLoginHint" class="text-[11px] text-teal-200/80 text-center leading-relaxed"></p>
+      </div>
+    </div>
+
+    <p class="text-center text-[11px] text-teal-300/60">EMpulse v7.0 • Firebase Google Auth & Cloud Firestore</p>
+  </div>
+
+  <!-- ==================== TOAST BANNER ==================== -->
+  <div id="toastBanner" class="hidden fixed top-4 left-1/2 -translate-x-1/2 z-50 max-w-sm w-[92%] rounded-2xl px-4 py-3 text-xs font-bold text-white shadow-xl flex items-center justify-between gap-2 transition-all"></div>
+
+  <!-- ==================== TOP HEADER ==================== -->
+  <header class="sticky top-0 z-30 bg-white/95 backdrop-blur-md border-b border-slate-200/80">
+    <div class="max-w-3xl mx-auto px-4 py-2.5 flex items-center justify-between gap-2">
+      <div class="flex items-center gap-2.5 min-w-0 cursor-pointer" onclick="switchTab('dashboard')">
+        <div class="w-9 h-9 rounded-xl bg-gradient-to-tr from-emerald-600 to-teal-500 text-white font-black text-sm flex items-center justify-center shadow shrink-0">EM</div>
+        <div class="min-w-0">
+          <div class="flex items-center gap-1.5">
+            <span class="font-extrabold text-slate-900 text-base tracking-tight">EMpulse</span>
+            <span class="px-1.5 py-0.5 rounded-md text-[10px] font-black bg-slate-100 text-slate-600">v7</span>
+            <span id="cloudStatusBadge" class="inline-flex items-center gap-1 px-2 py-0.5 rounded-full text-[10px] font-bold bg-emerald-50 text-emerald-700 border border-emerald-200">
+              <span class="w-1.5 h-1.5 rounded-full bg-emerald-500"></span>
+              <span id="cloudStatusText">Cloud</span>
+            </span>
+          </div>
+          <p id="userSubtitle" class="text-[11px] text-slate-500 truncate max-w-[145px] sm:max-w-xs"></p>
+        </div>
+      </div>
+
+      <div class="flex items-center gap-1.5 shrink-0">
+        <div class="inline-flex rounded-xl bg-slate-100 p-0.5 border border-slate-200">
+          <button onclick="setLanguage('nl')" id="topLangNl" class="px-2 py-1 rounded-lg text-[11px] font-bold transition">NL</button>
+          <button onclick="setLanguage('en')" id="topLangEn" class="px-2 py-1 rounded-lg text-[11px] font-bold transition">EN</button>
+        </div>
+
+        <button onclick="openSettingsModal()" class="p-2 rounded-xl bg-slate-100 hover:bg-slate-200 text-slate-700 transition" aria-label="Settings">
+          <svg class="w-5 h-5" fill="none" stroke="currentColor" stroke-width="2" viewBox="0 0 24 24"><path stroke-linecap="round" stroke-linejoin="round" d="M10.325 4.317c.426-1.756 2.924-1.756 3.35 0a1.724 1.724 0 002.573 1.066c1.543-.94 3.31.826 2.37 2.37a1.724 1.724 0 001.065 2.572c1.756.426 1.756 2.924 0 3.35a1.724 1.724 0 00-1.066 2.573c.94 1.543-.826 3.31-2.37 2.37a1.724 1.724 0 00-2.572 1.065c-.426 1.756-2.924 1.756-3.35 0a1.724 1.724 0 00-2.573-1.066c-1.543.94-3.31-.826-2.37-2.37a1.724 1.724 0 00-1.065-2.572c-1.756-.426-1.756-2.924 0-3.35a1.724 1.724 0 001.066-2.573c-.94-1.543.826-3.31 2.37-2.37.996.608 2.296.07 2.572-1.065z"/><path stroke-linecap="round" stroke-linejoin="round" d="M15 12a3 3 0 11-6 0 3 3 0 016 0z"/></svg>
+        </button>
+
+        <div class="relative">
+          <button onclick="toggleUserMenu()" class="flex items-center gap-1.5 pl-1 pr-2 py-1 rounded-full bg-slate-100 hover:bg-slate-200 border border-slate-200 transition">
+            <img id="userAvatarImg" src="" alt="User" class="w-7 h-7 rounded-full object-cover hidden" />
+            <span id="userAvatarFallback" class="w-7 h-7 rounded-full bg-teal-600 text-white text-xs font-extrabold flex items-center justify-center">U</span>
+            <span class="text-[10px] text-slate-600 font-bold">▾</span>
+          </button>
+          <div id="userMenuDropdown" class="hidden absolute right-0 mt-2 w-56 rounded-2xl bg-white shadow-xl border border-slate-200 p-3 z-50 space-y-2">
+            <div class="border-b border-slate-100 pb-2">
+              <div id="menuUserName" class="text-xs font-extrabold text-slate-900 truncate"></div>
+              <div id="menuUserEmail" class="text-[11px] text-slate-500 truncate"></div>
+            </div>
+            <button onclick="logoutUser()" id="logoutBtn" class="w-full text-left px-3 py-2 rounded-xl bg-rose-50 hover:bg-rose-100 text-rose-600 text-xs font-bold transition"></button>
+          </div>
+        </div>
+      </div>
+    </div>
+  </header>
+
+  <!-- ==================== MAIN CONTENT ==================== -->
+  <main class="max-w-3xl mx-auto px-4 pt-4 space-y-4">
+
+    <!-- SHARED DATE BAR -->
+    <section id="dateProfileBar" class="bg-white rounded-3xl p-4 card-shadow border border-slate-100 space-y-3">
+      <div class="flex items-center justify-between gap-2">
+        <button onclick="changeDate(-1)" class="p-2.5 rounded-xl bg-slate-100 hover:bg-slate-200 text-slate-700 font-bold transition">◀</button>
+        <div class="text-center flex-1">
+          <input type="date" id="datePicker" onchange="selectDate(this.value)" class="font-extrabold text-slate-900 text-sm bg-transparent text-center focus:outline-none cursor-pointer" />
+          <p id="dateReadable" class="text-xs text-slate-500 font-medium"></p>
+        </div>
+        <button onclick="changeDate(1)" class="p-2.5 rounded-xl bg-slate-100 hover:bg-slate-200 text-slate-700 font-bold transition">▶</button>
+      </div>
+
+      <div id="diaryProfileSubbar" class="flex items-center justify-between gap-2 pt-2 border-t border-slate-100">
+        <div class="flex items-center gap-2 min-w-0">
+          <span class="text-xs font-bold text-slate-500 whitespace-nowrap" id="lblActiveProfile"></span>
+          <select id="activeProfileSelect" onchange="changeDayMacroProfile(this.value)" class="text-xs font-bold text-teal-800 bg-teal-50 border border-teal-200 rounded-xl px-2.5 py-1.5 truncate focus:outline-none"></select>
+        </div>
+        <button onclick="openMacroProfilesModal()" class="text-xs font-bold text-teal-700 hover:text-teal-900 whitespace-nowrap px-2.5 py-1.5 rounded-xl bg-teal-50/70">
+          <span id="btnManageProfiles"></span>
+        </button>
+      </div>
+    </section>
+
+    <!-- TAB 0: DASHBOARD -->
+    <div id="tabDashboard" class="space-y-4">
+      <div class="flex items-center justify-between px-1">
+        <div>
+          <h2 id="lblDashboardWelcome" class="text-base font-black text-slate-900"></h2>
+          <p id="lblDashboardSub" class="text-xs text-slate-500"></p>
+        </div>
+        <button onclick="openSettingsModal('dashboard')" class="px-3 py-1.5 rounded-xl bg-white border border-slate-200 text-xs font-bold text-slate-700 hover:bg-slate-50 shadow-2xs flex items-center gap-1">
+          <span>🎛️</span> <span id="btnCustomizeDash"></span>
+        </button>
+      </div>
+
+      <div id="dashScheduleReminder" class="hidden rounded-2xl bg-gradient-to-r from-indigo-600 to-teal-600 text-white p-3.5 shadow-md flex items-center justify-between gap-3">
+        <div class="text-xs">
+          <div id="dashReminderTitle" class="font-extrabold"></div>
+          <div id="dashReminderDesc" class="opacity-90 mt-0.5"></div>
+        </div>
+        <button onclick="switchTab('body')" class="px-3 py-1.5 rounded-xl bg-white text-slate-900 text-xs font-extrabold shrink-0" id="btnReminderGoBody"></button>
+      </div>
+
+      <div id="dashboardWidgetsContainer" class="space-y-3.5"></div>
+    </div>
+
+    <!-- TAB 1: DIARY & MACROS -->
+    <div id="tabDiary" class="hidden space-y-4">
+      <section class="bg-white rounded-3xl p-5 card-shadow border border-slate-100 space-y-4">
+        <div class="flex items-center justify-between">
+          <div>
+            <h2 id="lblDailyMacros" class="text-sm font-extrabold text-slate-900"></h2>
+            <p id="lblRemainingKcal" class="text-xs text-slate-500 mt-0.5"></p>
+          </div>
+          <div class="text-right">
+            <span id="kcalConsumedText" class="text-2xl font-black text-teal-600">0</span>
+            <span id="kcalTargetText" class="text-xs font-bold text-slate-400">/ 2000 kcal</span>
+          </div>
+        </div>
+
+        <div class="w-full h-3 bg-slate-100 rounded-full overflow-hidden">
+          <div id="kcalProgressBar" class="h-full bg-gradient-to-r from-emerald-500 to-teal-500 rounded-full transition-all duration-300" style="width: 0%"></div>
+        </div>
+
+        <div class="grid grid-cols-2 sm:grid-cols-4 gap-2.5">
+          <div class="rounded-2xl bg-emerald-50/80 border border-emerald-100 p-3">
+            <div class="flex justify-between items-center text-[11px] font-bold text-emerald-800">
+              <span id="lblMacroProtein"></span>
+              <span id="valProtein">0 / 150g</span>
+            </div>
+            <div class="w-full h-1.5 bg-emerald-200/70 rounded-full mt-1.5 overflow-hidden">
+              <div id="barProtein" class="h-full bg-emerald-500 rounded-full" style="width: 0%"></div>
+            </div>
+          </div>
+
+          <div class="rounded-2xl bg-amber-50/80 border border-amber-100 p-3">
+            <div class="flex justify-between items-center text-[11px] font-bold text-amber-800">
+              <span id="lblMacroCarbs"></span>
+              <span id="valCarbs">0 / 200g</span>
+            </div>
+            <div class="w-full h-1.5 bg-amber-200/70 rounded-full mt-1.5 overflow-hidden">
+              <div id="barCarbs" class="h-full bg-amber-500 rounded-full" style="width: 0%"></div>
+            </div>
+          </div>
+
+          <div class="rounded-2xl bg-rose-50/80 border border-rose-100 p-3">
+            <div class="flex justify-between items-center text-[11px] font-bold text-rose-800">
+              <span id="lblMacroFat"></span>
+              <span id="valFat">0 / 65g</span>
+            </div>
+            <div class="w-full h-1.5 bg-rose-200/70 rounded-full mt-1.5 overflow-hidden">
+              <div id="barFat" class="h-full bg-rose-500 rounded-full" style="width: 0%"></div>
+            </div>
+          </div>
+
+          <div class="rounded-2xl bg-violet-50/80 border border-violet-100 p-3">
+            <div class="flex justify-between items-center text-[11px] font-bold text-violet-800">
+              <span id="lblMacroFiber"></span>
+              <span id="valFiber">0 / 30g</span>
+            </div>
+            <div class="w-full h-1.5 bg-violet-200/70 rounded-full mt-1.5 overflow-hidden">
+              <div id="barFiber" class="h-full bg-violet-500 rounded-full" style="width: 0%"></div>
+            </div>
+          </div>
+        </div>
+
+        <div class="flex flex-wrap items-center justify-between gap-2 pt-2 border-t border-slate-100">
+          <div class="flex items-center gap-2">
+            <button onclick="adjustWater(-250)" class="w-8 h-8 rounded-xl bg-sky-50 text-sky-700 font-bold border border-sky-200">-</button>
+            <span id="waterDisplay" class="text-xs font-extrabold text-sky-700 bg-sky-50 px-3 py-1.5 rounded-xl border border-sky-200">💧 0 ml</span>
+            <button onclick="adjustWater(250)" class="w-8 h-8 rounded-xl bg-sky-500 text-white font-bold shadow-sm">+250</button>
+          </div>
+          <button onclick="openScannerModal()" class="px-3.5 py-2 rounded-xl bg-gradient-to-r from-teal-600 to-emerald-600 text-white text-xs font-bold shadow flex items-center gap-1.5">
+            <span>📸</span> <span id="btnAiScanner"></span>
+          </button>
+        </div>
+      </section>
+
+      <div id="mealSlotsContainer" class="space-y-3"></div>
+    </div>
+
+    <!-- TAB 2: PRODUCTS DATABASE -->
+    <div id="tabProducts" class="hidden space-y-4">
+      <section class="bg-white rounded-3xl p-5 card-shadow border border-slate-100 space-y-3">
+        <div class="flex flex-wrap items-center justify-between gap-2">
+          <div>
+            <h2 id="lblProductsTitle" class="text-base font-extrabold text-slate-900"></h2>
+            <p id="lblProductsCount" class="text-xs text-slate-500"></p>
+          </div>
+          <div class="flex items-center gap-2">
+            <button onclick="openScannerModal()" class="px-3 py-2 rounded-xl bg-teal-50 text-teal-800 border border-teal-200 text-xs font-bold" id="btnScanProductTab"></button>
+            <button onclick="openProductEditorModal(null)" class="px-3.5 py-2 rounded-xl bg-teal-600 text-white text-xs font-bold shadow" id="btnNewProduct"></button>
+          </div>
+        </div>
+
+        <div class="grid grid-cols-1 sm:grid-cols-3 gap-2">
+          <input type="text" id="productDbSearch" oninput="renderProductsTab()" class="sm:col-span-2 w-full px-3.5 py-2.5 rounded-2xl bg-slate-100 text-sm focus:outline-none focus:ring-2 focus:ring-teal-500" />
+          <select id="productDbCategoryFilter" onchange="renderProductsTab()" class="w-full px-3 py-2.5 rounded-2xl bg-slate-100 text-xs font-bold text-slate-700 focus:outline-none"></select>
+        </div>
+      </section>
+
+      <div id="productsDbList" class="space-y-2"></div>
+    </div>
+
+    <!-- TAB 3: FRIDGE, FREEZER, PANTRY & MEAL PREP -->
+    <div id="tabFridge" class="hidden space-y-4">
+      <section class="bg-white rounded-3xl p-5 card-shadow border border-slate-100 space-y-3.5">
+        <div class="flex flex-wrap items-center justify-between gap-2">
+          <div>
+            <h2 id="lblMealPrepsTitle" class="text-base font-extrabold text-slate-900"></h2>
+            <p id="lblMealPrepsSub" class="text-xs text-slate-500"></p>
+          </div>
+          <button onclick="openMealPrepBuilderModal(null, false)" class="px-3.5 py-2 rounded-xl bg-amber-500 hover:bg-amber-600 text-slate-950 text-xs font-extrabold shadow" id="btnNewMealPrep"></button>
+        </div>
+
+        <div class="relative">
+          <input type="text" id="mealPrepSearchInput" oninput="renderFridgeTab()" onkeyup="renderFridgeTab()" class="w-full px-3.5 py-2.5 rounded-2xl bg-slate-100 text-xs sm:text-sm font-semibold focus:outline-none focus:ring-2 focus:ring-amber-500" />
+        </div>
+
+        <div id="mealPrepsList" class="space-y-3 max-h-[340px] overflow-y-auto custom-scroll pr-1"></div>
+      </section>
+
+      <section class="bg-white rounded-3xl p-5 card-shadow border border-teal-100 space-y-3.5">
+        <div class="flex flex-wrap items-center justify-between gap-2">
+          <div class="flex items-center gap-2">
+            <span class="w-8 h-8 rounded-xl bg-teal-50 border border-teal-200 flex items-center justify-center text-base">🧊</span>
+            <div>
+              <h2 id="lblFridgeOnlyTitle" class="text-base font-extrabold text-slate-900"></h2>
+              <p id="lblFridgeOnlySub" class="text-xs text-slate-500"></p>
+            </div>
+          </div>
+          <button onclick="openAddFridgeModal('fridge')" class="px-3 py-1.5 rounded-xl bg-teal-600 hover:bg-teal-700 text-white text-xs font-bold shadow" id="btnAddFridgeItem"></button>
+        </div>
+        <div id="fridgeOnlyList" class="space-y-2 max-h-[260px] overflow-y-auto custom-scroll pr-1"></div>
+      </section>
+
+      <section class="bg-white rounded-3xl p-5 card-shadow border border-sky-100 space-y-3.5">
+        <div class="flex flex-wrap items-center justify-between gap-2">
+          <div class="flex items-center gap-2">
+            <span class="w-8 h-8 rounded-xl bg-sky-50 border border-sky-200 flex items-center justify-center text-base">❄️</span>
+            <div>
+              <h2 id="lblFreezerOnlyTitle" class="text-base font-extrabold text-slate-900"></h2>
+              <p id="lblFreezerOnlySub" class="text-xs text-slate-500"></p>
+            </div>
+          </div>
+          <button onclick="openAddFridgeModal('freezer')" class="px-3 py-1.5 rounded-xl bg-sky-600 hover:bg-sky-700 text-white text-xs font-bold shadow" id="btnAddFreezerItem"></button>
+        </div>
+        <div id="freezerOnlyList" class="space-y-2 max-h-[260px] overflow-y-auto custom-scroll pr-1"></div>
+      </section>
+
+      <section class="bg-white rounded-3xl p-5 card-shadow border border-amber-100 space-y-3.5">
+        <div class="flex flex-wrap items-center justify-between gap-2">
+          <div class="flex items-center gap-2">
+            <span class="w-8 h-8 rounded-xl bg-amber-50 border border-amber-200 flex items-center justify-center text-base">🗄️</span>
+            <div>
+              <h2 id="lblPantryOnlyTitle" class="text-base font-extrabold text-slate-900"></h2>
+              <p id="lblPantryOnlySub" class="text-xs text-slate-500"></p>
+            </div>
+          </div>
+          <button onclick="openAddFridgeModal('pantry')" class="px-3 py-1.5 rounded-xl bg-amber-500 hover:bg-amber-600 text-slate-950 text-xs font-extrabold shadow" id="btnAddPantryItem"></button>
+        </div>
+        <div id="pantryOnlyList" class="space-y-2 max-h-[260px] overflow-y-auto custom-scroll pr-1"></div>
+      </section>
+    </div>
+
+    <!-- TAB 4: SPORT & PR TRACKER (MASTER REQUIREMENTS v7) -->
+    <div id="tabSport" class="hidden space-y-4">
+      <!-- 1. Full Workout Templates -->
+      <section class="bg-white rounded-3xl p-5 card-shadow border border-slate-100 space-y-3">
+        <div class="flex flex-wrap items-center justify-between gap-2">
+          <div>
+            <h2 id="lblWorkoutRoutinesTitle" class="text-base font-extrabold text-slate-900"></h2>
+            <p id="lblWorkoutRoutinesSub" class="text-xs text-slate-500"></p>
+          </div>
+          <button onclick="openRoutineBuilderModal(null)" class="px-3.5 py-2 rounded-xl bg-indigo-600 hover:bg-indigo-700 text-white text-xs font-bold shadow" id="btnNewRoutine"></button>
+        </div>
+        <div id="workoutRoutinesList" class="space-y-2.5 max-h-[300px] overflow-y-auto custom-scroll pr-1"></div>
+      </section>
+
+      <!-- 2. Logged Workouts & PR Tracker (Unified v7 Engine) -->
+      <section class="bg-white rounded-3xl p-5 card-shadow border border-slate-100 space-y-4">
+        <div class="flex flex-wrap items-center justify-between gap-2">
+          <div>
+            <h2 id="lblSportTitle" class="text-base font-extrabold text-slate-900"></h2>
+            <p id="lblSportSub" class="text-xs text-slate-500"></p>
+          </div>
+          <button onclick="openWorkoutModal(null)" class="px-3.5 py-2 rounded-xl bg-teal-600 hover:bg-teal-700 text-white text-xs font-bold shadow" id="btnLogWorkout"></button>
+        </div>
+        <div id="prSummaryBadges" class="flex gap-2 overflow-x-auto no-scrollbar pb-1"></div>
+        <div id="workoutsList" class="space-y-2.5 max-h-[440px] overflow-y-auto custom-scroll pr-1"></div>
+      </section>
+
+      <!-- 3. Searchable & Editable Exercise Database (Deduplicated + PR Config + Indicative Kcal/hr) -->
+      <section class="bg-white rounded-3xl p-5 card-shadow border border-slate-100 space-y-3">
+        <div class="flex flex-wrap items-center justify-between gap-2">
+          <div>
+            <h2 id="lblExerciseDbTitle" class="text-base font-extrabold text-slate-900"></h2>
+            <p id="lblExerciseDbSub" class="text-xs text-slate-500"></p>
+          </div>
+          <button onclick="openExerciseEditorModal(null)" class="px-3.5 py-2 rounded-xl bg-slate-900 hover:bg-slate-800 text-white text-xs font-bold shadow" id="btnAddDbExercise"></button>
+        </div>
+        <div class="grid grid-cols-1 sm:grid-cols-3 gap-2">
+          <input type="text" id="exerciseDbSearchInput" oninput="renderExerciseDatabaseList()" class="px-3 py-2 rounded-xl bg-slate-100 text-xs font-bold focus:outline-none focus:ring-2 focus:ring-teal-500" />
+          <select id="exerciseDbCategoryFilter" onchange="renderExerciseDatabaseList()" class="px-3 py-2 rounded-xl bg-slate-100 text-xs font-bold"></select>
+          <select id="exerciseDbTypeFilter" onchange="renderExerciseDatabaseList()" class="px-3 py-2 rounded-xl bg-slate-100 text-xs font-bold"></select>
+        </div>
+        <p id="lblKcalRefDisclaimer" class="text-[11px] text-slate-500 bg-slate-50 border border-slate-200/80 rounded-xl px-3 py-2"></p>
+        <div id="exerciseDatabaseList" class="space-y-1.5 max-h-[380px] overflow-y-auto custom-scroll pr-1"></div>
+      </section>
+    </div>
+
+ <!-- TAB 5: BODY -->
+    <div id="tabBody" class="hidden space-y-4">
+      <section class="bg-white rounded-3xl p-5 card-shadow border border-slate-100 space-y-4">
+        <div class="flex flex-wrap items-center justify-between gap-2">
+          <div>
+            <h2 id="lblCycleTitle" class="text-base font-extrabold text-slate-900"></h2>
+            <p id="lblCycleSub" class="text-xs text-slate-500"></p>
+          </div>
+          <button onclick="openCycleModal()" class="px-3.5 py-2 rounded-xl bg-rose-600 text-white text-xs font-bold shadow" id="btnLogCycle"></button>
+        </div>
+        <div id="cycleStatusCard" class="rounded-2xl bg-gradient-to-r from-rose-50 via-pink-50 to-amber-50 border border-rose-200/80 p-4 space-y-2"></div>
+        <div id="cycleHistoryList" class="space-y-1.5"></div>
+      </section>
+
+      <section class="bg-white rounded-3xl p-5 card-shadow border border-slate-100 space-y-4">
+        <div class="flex flex-wrap items-center justify-between gap-2">
+          <div>
+            <h2 id="lblBodyMeasureTitle" class="text-base font-extrabold text-slate-900"></h2>
+            <p id="lblBodyScheduleInfo" class="text-xs text-teal-700 font-semibold"></p>
+          </div>
+          <div class="flex items-center gap-2">
+            <button onclick="openBodyMeasurementModal('weight')" class="px-3.5 py-2 rounded-xl bg-teal-600 hover:bg-teal-700 text-white text-xs font-bold shadow" id="btnAddWeightMeasure"></button>
+            <button onclick="openBodyMeasurementModal('cm')" class="px-3.5 py-2 rounded-xl bg-slate-100 hover:bg-slate-200 text-slate-800 text-xs font-bold border border-slate-200" id="btnAddCmMeasure"></button>
+          </div>
+        </div>
+        <div id="bodyCycleWeightContext" class="hidden rounded-2xl bg-indigo-50/80 border border-indigo-200/80 px-3.5 py-2.5 text-xs font-semibold text-indigo-950"></div>
+        <div id="latestBodyMetricsGrid" class="grid grid-cols-2 sm:grid-cols-4 gap-2"></div>
+        <div id="bodyMeasurementsList" class="space-y-2"></div>
+      </section>
+
+      <section class="bg-white rounded-3xl p-5 card-shadow border border-slate-100 space-y-4">
+        <div class="flex flex-wrap items-center justify-between gap-2">
+          <h2 id="lblChartsSectionTitle" class="text-base font-extrabold text-slate-900"></h2>
+          <div class="grid grid-cols-3 gap-1 bg-slate-100 p-1 rounded-2xl">
+            <button type="button" onclick="setActiveChartTab('weight')" id="btnChartTabWeight" class="px-2.5 py-1.5 rounded-xl text-[11px] font-extrabold bg-white text-teal-700 shadow-2xs"></button>
+            <button type="button" onclick="setActiveChartTab('cm')" id="btnChartTabCm" class="px-2.5 py-1.5 rounded-xl text-[11px] font-bold text-slate-600"></button>
+            <button type="button" onclick="setActiveChartTab('pr')" id="btnChartTabPr" class="px-2.5 py-1.5 rounded-xl text-[11px] font-bold text-slate-600"></button>
+          </div>
+        </div>
+
+        <!-- 1. Gewicht + Cyclusachtergrond -->
+        <div id="chartPanelWeight" class="space-y-2.5">
+          <div class="flex flex-wrap items-center gap-2 text-[11px] font-bold text-slate-600">
+            <span class="inline-flex items-center gap-1"><span class="w-3 h-3 rounded-xs bg-rose-500/20 border border-rose-400/50"></span><span id="lblLegendMenstrual"></span></span>
+            <span class="inline-flex items-center gap-1"><span class="w-3 h-3 rounded-xs bg-sky-500/20 border border-sky-400/50"></span><span id="lblLegendFollicular"></span></span>
+            <span class="inline-flex items-center gap-1"><span class="w-3 h-3 rounded-xs bg-amber-500/20 border border-amber-400/50"></span><span id="lblLegendOvulation"></span></span>
+            <span class="inline-flex items-center gap-1"><span class="w-3 h-3 rounded-xs bg-indigo-500/20 border border-indigo-400/50"></span><span id="lblLegendLuteal"></span></span>
+          </div>
+          <div class="relative h-60 w-full">
+            <canvas id="weightCycleChartCanvas"></canvas>
+          </div>
+          <p id="weightChartEmptyMsg" class="hidden text-xs text-slate-400 italic text-center py-4"></p>
+        </div>
+
+        <!-- 2. Lichaamsmaten (cm) -->
+        <div id="chartPanelCm" class="hidden space-y-2.5">
+          <div class="flex items-center justify-between gap-2">
+            <label id="lblSelectCmMetric" for="cmMetricSelect" class="text-xs font-bold text-slate-700"></label>
+            <select id="cmMetricSelect" onchange="renderProgressCharts()" class="text-xs font-extrabold text-teal-800 bg-teal-50 border border-teal-200 rounded-xl px-3 py-1.5">
+              <option value="waist">Taille (cm)</option>
+              <option value="hips">Heupen (cm)</option>
+              <option value="chest">Borst (cm)</option>
+              <option value="thigh">Bovenbeen (cm)</option>
+              <option value="arm">Bovenarm (cm)</option>
+              <option value="neck">Nek (cm)</option>
+            </select>
+          </div>
+          <div class="relative h-60 w-full">
+            <canvas id="cmProgressChartCanvas"></canvas>
+          </div>
+          <p id="cmChartEmptyMsg" class="hidden text-xs text-slate-400 italic text-center py-4"></p>
+        </div>
+
+        <!-- 3. PR Progressie -->
+        <div id="chartPanelPr" class="hidden space-y-2.5">
+          <div class="flex items-center justify-between gap-2">
+            <label id="lblSelectPrExercise" for="prExerciseSelect" class="text-xs font-bold text-slate-700"></label>
+            <select id="prExerciseSelect" onchange="renderProgressCharts()" class="text-xs font-extrabold text-teal-800 bg-teal-50 border border-teal-200 rounded-xl px-3 py-1.5"></select>
+          </div>
+          <div class="relative h-60 w-full">
+            <canvas id="prProgressChartCanvas"></canvas>
+          </div>
+          <p id="prChartEmptyMsg" class="hidden text-xs text-slate-400 italic text-center py-4"></p>
+        </div>
+      </section>
+
+      <section class="bg-white rounded-3xl p-5 card-shadow border border-slate-100 space-y-4">
+        <div class="flex items-center justify-between">
+          <div>
+            <h2 id="lblPhotosTitle" class="text-base font-extrabold text-slate-900"></h2>
+            <p id="lblPhotosSub" class="text-xs text-slate-500"></p>
+          </div>
+          <label class="px-3.5 py-2 rounded-xl bg-emerald-600 text-white text-xs font-bold shadow cursor-pointer">
+            <span id="btnAddPhoto"></span>
+            <input type="file" accept="image/*" class="hidden" onchange="handleProgressPhotoUpload(event)" />
+          </label>
+        </div>
+
+        <div id="beforeAfterBox" class="hidden rounded-2xl bg-slate-50 border border-slate-200 p-3 space-y-2">
+          <h4 id="lblBeforeAfterTitle" class="text-xs font-extrabold text-slate-800 uppercase"></h4>
+          <div class="grid grid-cols-2 gap-2">
+            <div>
+              <select id="compareLeftSelect" onchange="renderBeforeAfter()" class="w-full text-[11px] font-bold bg-white border rounded-lg p-1.5 mb-1.5"></select>
+              <img id="compareLeftImg" src="" alt="Before" class="w-full h-44 object-cover rounded-xl bg-slate-200" />
+            </div>
+            <div>
+              <select id="compareRightSelect" onchange="renderBeforeAfter()" class="w-full text-[11px] font-bold bg-white border rounded-lg p-1.5 mb-1.5"></select>
+              <img id="compareRightImg" src="" alt="After" class="w-full h-44 object-cover rounded-xl bg-slate-200" />
+            </div>
+          </div>
+        </div>
+
+        <div id="photosGrid" class="grid grid-cols-2 sm:grid-cols-3 gap-3"></div>
+      </section>
+    </div>
+    <!-- TAB 6: GOALS -->
+    <div id="tabProgress" class="hidden space-y-4">
+      <section class="bg-white rounded-3xl p-5 card-shadow border border-slate-100 space-y-4">
+        <div class="flex items-center justify-between">
+          <div>
+            <h2 id="lblGoalsTitle" class="text-base font-extrabold text-slate-900"></h2>
+            <p id="lblGoalsSub" class="text-xs text-slate-500"></p>
+          </div>
+          <button onclick="openGoalModal(null)" class="px-3.5 py-2 rounded-xl bg-teal-600 text-white text-xs font-bold shadow" id="btnAddGoal"></button>
+        </div>
+        <div id="goalsList" class="space-y-3"></div>
+      </section>
+    </div>
+
+  </main>
+
+  <!-- ==================== BOTTOM NAVIGATION ==================== -->
+  <nav class="fixed bottom-0 inset-x-0 z-30 bg-white/95 backdrop-blur-md border-t border-slate-200">
+    <div class="max-w-3xl mx-auto grid grid-cols-7 py-1.5 px-0.5">
+      <button onclick="switchTab('dashboard')" id="navDashboard" class="flex flex-col items-center py-1 rounded-xl text-teal-600 font-extrabold text-[10px]">
+        <span class="text-base">🏠</span><span id="navLblDashboard" class="truncate max-w-full"></span>
+      </button>
+      <button onclick="switchTab('diary')" id="navDiary" class="flex flex-col items-center py-1 rounded-xl text-slate-500 font-semibold text-[10px]">
+        <span class="text-base">🍽️</span><span id="navLblDiary" class="truncate max-w-full"></span>
+      </button>
+      <button onclick="switchTab('products')" id="navProducts" class="flex flex-col items-center py-1 rounded-xl text-slate-500 font-semibold text-[10px]">
+        <span class="text-base">🥗</span><span id="navLblProducts" class="truncate max-w-full"></span>
+      </button>
+      <button onclick="switchTab('fridge')" id="navFridge" class="flex flex-col items-center py-1 rounded-xl text-slate-500 font-semibold text-[10px]">
+        <span class="text-base">🍱</span><span id="navLblFridge" class="truncate max-w-full"></span>
+      </button>
+      <button onclick="switchTab('sport')" id="navSport" class="flex flex-col items-center py-1 rounded-xl text-slate-500 font-semibold text-[10px]">
+        <span class="text-base">🏋️</span><span id="navLblSport" class="truncate max-w-full"></span>
+      </button>
+      <button onclick="switchTab('body')" id="navBody" class="flex flex-col items-center py-1 rounded-xl text-slate-500 font-semibold text-[10px]">
+        <span class="text-base">📏</span><span id="navLblBody" class="truncate max-w-full"></span>
+      </button>
+      <button onclick="switchTab('progress')" id="navProgress" class="flex flex-col items-center py-1 rounded-xl text-slate-500 font-semibold text-[10px]">
+        <span class="text-base">🎯</span><span id="navLblProgress" class="truncate max-w-full"></span>
+      </button>
+    </div>
+  </nav>
+
+  <!-- ==================== MODALS ==================== -->
+
+  <!-- 1. ADD FOOD / MEAL PREP TO DIARY SLOT MODAL -->
+ <!-- 1. ADD FOOD / MEAL PREP TO DIARY SLOT MODAL -->
+  <div id="addFoodModal" class="hidden fixed inset-0 z-50 bg-slate-900/60 backdrop-blur-xs flex items-end sm:items-center justify-center p-0 sm:p-4">
+    <div class="bg-white w-full max-w-lg rounded-t-3xl sm:rounded-3xl p-5 max-h-[90vh] flex flex-col space-y-3 shadow-2xl">
+      <div class="flex items-center justify-between gap-2">
+        <div class="flex-1 min-w-0">
+          <h3 id="addFoodModalTitle" class="font-extrabold text-slate-900 text-base"></h3>
+          <div class="flex items-center gap-2 mt-1">
+            <label id="lblSelectMealSlotModal" class="text-[11px] font-bold text-slate-500 whitespace-nowrap"></label>
+            <select id="addFoodMealSlotSelect" onchange="activeMealSlotIndex = Number(this.value)" class="text-xs font-extrabold text-teal-800 bg-teal-50 border border-teal-200 rounded-xl px-2.5 py-1 focus:outline-none"></select>
+          </div>
+        </div>
+        <button onclick="closeModal('addFoodModal')" class="w-8 h-8 rounded-full bg-slate-100 text-slate-600 font-bold shrink-0">✕</button>
+      </div>
+
+      <div class="grid grid-cols-3 gap-1.5 bg-slate-100 p-1 rounded-2xl">
+        <button onclick="setAddFoodSource('products')" id="btnSourceProducts" class="py-2 rounded-xl text-xs font-extrabold bg-white text-teal-700 shadow-2xs"></button>
+        <button onclick="setAddFoodSource('mealpreps')" id="btnSourceMealPreps" class="py-2 rounded-xl text-xs font-bold text-slate-600"></button>
+        <button onclick="setAddFoodSource('favorites')" id="btnSourceFavorites" class="py-2 rounded-xl text-xs font-bold text-slate-600"></button>
+      </div>
+
+      <div id="productFilterBar" class="grid grid-cols-1 sm:grid-cols-3 gap-2">
+        <input type="text" id="mealFoodSearch" oninput="renderMealFoodPicker()" class="sm:col-span-2 w-full px-3.5 py-2.5 rounded-2xl bg-slate-100 text-sm focus:outline-none focus:ring-2 focus:ring-teal-500" />
+        <select id="mealFoodCatFilter" onchange="renderMealFoodPicker()" class="w-full px-3 py-2.5 rounded-2xl bg-slate-100 text-xs font-bold text-slate-700"></select>
+      </div>
+
+      <div id="mealFoodPickerList" class="flex-1 overflow-y-auto space-y-2 pr-1 min-h-[200px]"></div>
+
+      <div id="selectedFoodBox" class="hidden rounded-2xl bg-teal-50 border border-teal-200 p-3.5 space-y-2.5">
+        <div class="flex justify-between items-center">
+          <span id="selectedFoodName" class="font-extrabold text-sm text-slate-900"></span>
+          <span id="selectedFoodPreviewMacros" class="text-xs font-bold text-teal-700"></span>
+        </div>
+        <div class="flex flex-wrap items-center gap-2">
+          <label id="lblGramsInput" class="text-xs font-bold text-slate-700"></label>
+          <input type="number" id="foodGramsInput" value="100" min="0.5" step="0.5" oninput="updateSelectedFoodPreview()" class="w-24 px-3 py-2 rounded-xl bg-white border border-teal-200 text-sm font-bold text-center" />
+          <label class="flex items-center gap-1.5 text-xs font-semibold text-slate-700 ml-auto cursor-pointer">
+            <input type="checkbox" id="deductFromFridgeCheck" checked onchange="toggleStockSourceSelector()" class="rounded text-teal-600" />
+            <span id="lblDeductFridge"></span>
+          </label>
+        </div>
+
+        <div id="stockSourceSelectorRow" class="flex items-center justify-between gap-2 text-xs bg-white/80 p-2 rounded-xl border border-teal-100">
+          <span id="lblDeductFromLocation" class="font-bold text-slate-700"></span>
+          <select id="deductFromLocationSelect" class="font-bold text-teal-800 bg-teal-50 rounded-lg px-2.5 py-1"></select>
+        </div>
+
+        <div class="flex items-center justify-between gap-2 text-xs bg-white/80 p-2 rounded-xl border border-teal-100">
+          <span id="lblConsumptionStatus" class="font-bold text-slate-700"></span>
+          <select id="mealConsumptionStatus" class="font-bold text-teal-800 bg-teal-50 rounded-lg px-2.5 py-1">
+            <option value="consumed" id="optStatusConsumed"></option>
+            <option value="planned" id="optStatusPlanned"></option>
+          </select>
+        </div>
+        <button onclick="confirmAddFoodToMeal()" class="w-full py-3 rounded-2xl bg-teal-600 text-white font-bold text-sm shadow" id="btnConfirmAddMeal"></button>
+      </div>
+    </div>
+  </div>
+
+  <!-- 2. MEAL PREP RECIPE BUILDER MODAL -->
+  <div id="mealPrepBuilderModal" class="hidden fixed inset-0 z-50 bg-slate-900/60 backdrop-blur-xs flex items-end sm:items-center justify-center p-0 sm:p-4">
+    <div class="bg-white w-full max-w-lg rounded-t-3xl sm:rounded-3xl p-5 max-h-[92vh] overflow-y-auto space-y-4 shadow-2xl">
+      <div class="flex items-center justify-between">
+        <h3 id="mealPrepBuilderTitle" class="font-extrabold text-slate-900 text-base"></h3>
+        <button onclick="closeModal('mealPrepBuilderModal')" class="w-8 h-8 rounded-full bg-slate-100 text-slate-600 font-bold">✕</button>
+      </div>
+
+      <input type="hidden" id="editPrepId" />
+
+      <div class="space-y-3">
+        <div>
+          <label id="lblPrepMealName" class="block text-xs font-bold text-slate-700 mb-1"></label>
+          <input type="text" id="prepMealNameInput" class="w-full px-3.5 py-2.5 rounded-2xl bg-slate-100 text-sm font-bold focus:outline-none focus:ring-2 focus:ring-amber-500" />
+        </div>
+
+        <div class="rounded-2xl bg-slate-50 p-3 border border-slate-200 space-y-2">
+          <label id="lblAddIngredientToPrep" class="block text-xs font-extrabold text-slate-700"></label>
+          <input type="text" id="prepIngSearch" oninput="renderPrepIngSearchResults()" class="w-full px-3 py-2 rounded-xl bg-white border border-slate-200 text-xs font-semibold" />
+          <div id="prepIngSearchResults" class="max-h-32 overflow-y-auto space-y-1"></div>
+        </div>
+
+        <div class="space-y-2">
+          <div class="flex justify-between items-center">
+            <span id="lblPrepIngredientsHeading" class="text-xs font-extrabold text-slate-800 uppercase"></span>
+            <span id="lblPrepTotalWeight" class="text-xs font-bold text-slate-500">0g</span>
+          </div>
+          <div id="prepBuilderIngredientsList" class="space-y-2"></div>
+        </div>
+
+        <div class="rounded-2xl bg-teal-50/70 border border-teal-200 p-3.5 space-y-2.5">
+          <div class="flex items-center justify-between gap-2">
+            <label id="lblPrepPortionsCount" class="text-xs font-extrabold text-teal-950"></label>
+            <input type="number" id="prepPortionsCountInput" value="1" min="1" max="50" oninput="onPrepPortionsChanged()" class="w-20 px-2.5 py-1.5 rounded-xl bg-white border border-teal-300 text-sm font-black text-center text-teal-900" />
+          </div>
+          <div class="grid grid-cols-2 gap-2 pt-1">
+            <div>
+              <label id="lblPrepFridgePortions" class="block text-[11px] font-bold text-slate-700 mb-1"></label>
+              <input type="number" id="prepFridgePortionsInput" value="0" min="0" max="50" class="w-full px-2.5 py-1.5 rounded-xl bg-white border border-slate-200 text-xs font-extrabold text-center" />
+            </div>
+            <div>
+              <label id="lblPrepFreezerPortions" class="block text-[11px] font-bold text-slate-700 mb-1"></label>
+              <input type="number" id="prepFreezerPortionsInput" value="0" min="0" max="50" class="w-full px-2.5 py-1.5 rounded-xl bg-white border border-slate-200 text-xs font-extrabold text-center" />
+            </div>
+          </div>
+        </div>
+
+        <div class="rounded-2xl bg-amber-50 border border-amber-200 p-3.5 space-y-1.5">
+          <div class="flex items-center justify-between">
+            <span id="lblPrepTotalMacrosTitle" class="text-xs font-extrabold text-amber-900"></span>
+            <span id="lblPrepPerPortionWeight" class="text-[11px] font-extrabold text-amber-800">0g / portie</span>
+          </div>
+          <div id="prepBuilderMacroSummary" class="text-xs font-extrabold text-amber-950">0 kcal • P: 0g • C: 0g • F: 0g • Fib: 0g</div>
+          <div id="prepBuilderBatchSummary" class="text-[11px] font-semibold text-amber-700"></div>
+        </div>
+      </div>
+
+      <div class="flex gap-2 pt-1">
+        <button onclick="closeModal('mealPrepBuilderModal')" class="flex-1 py-3 rounded-2xl bg-slate-100 text-slate-700 font-bold text-sm" id="btnCancelPrepBuilder"></button>
+        <button onclick="saveMealPrepRecipe()" class="flex-1 py-3 rounded-2xl bg-amber-500 text-slate-950 font-extrabold text-sm shadow" id="btnSavePrepBuilder"></button>
+      </div>
+    </div>
+  </div>
+
+  <!-- 2B. STORE MEAL PREP PORTIONS MODAL -->
+  <div id="storePrepModal" class="hidden fixed inset-0 z-50 bg-slate-900/60 backdrop-blur-xs flex items-end sm:items-center justify-center p-0 sm:p-4">
+    <div class="bg-white w-full max-w-md rounded-t-3xl sm:rounded-3xl p-5 space-y-3 shadow-2xl">
+      <div class="flex items-center justify-between">
+        <h3 id="storePrepModalTitle" class="font-extrabold text-slate-900 text-base"></h3>
+        <button onclick="closeModal('storePrepModal')" class="w-8 h-8 rounded-full bg-slate-100 text-slate-600 font-bold">✕</button>
+      </div>
+      <p id="storePrepMealLabel" class="text-xs font-extrabold text-amber-700"></p>
+      <input type="hidden" id="storePrepMealId" />
+      <div class="grid grid-cols-2 gap-2">
+        <div>
+          <label id="lblStorePortionCount" class="text-xs font-bold text-slate-700"></label>
+          <input type="number" id="storePortionCountInput" value="4" min="1" class="w-full px-3 py-2 rounded-xl bg-slate-100 text-sm font-bold mt-1" />
+        </div>
+        <div>
+          <label id="lblStoreLocation" class="text-xs font-bold text-slate-700"></label>
+          <select id="storePrepLocationSelect" class="w-full px-3 py-2 rounded-xl bg-slate-100 text-sm font-bold mt-1">
+            <option value="fridge" id="optStoreFridge"></option>
+            <option value="freezer" id="optStoreFreezer"></option>
+            <option value="pantry" id="optStorePantry"></option>
+          </select>
+        </div>
+      </div>
+      <button onclick="confirmStoreMealPrep()" class="w-full py-3 rounded-2xl bg-teal-600 text-white font-bold text-sm" id="btnConfirmStorePrep"></button>
+    </div>
+  </div>
+
+  <!-- 3. PRODUCT CREATE / EDIT MODAL -->
+  <div id="productEditorModal" class="hidden fixed inset-0 z-50 bg-slate-900/60 backdrop-blur-xs flex items-end sm:items-center justify-center p-0 sm:p-4">
+    <div class="bg-white w-full max-w-lg rounded-t-3xl sm:rounded-3xl p-5 max-h-[90vh] overflow-y-auto space-y-4 shadow-2xl">
+      <div class="flex items-center justify-between">
+        <h3 id="productEditorTitle" class="font-extrabold text-slate-900 text-base"></h3>
+        <button onclick="closeModal('productEditorModal')" class="w-8 h-8 rounded-full bg-slate-100 text-slate-600 font-bold">✕</button>
+      </div>
+
+      <input type="hidden" id="editProdId" />
+
+      <div class="space-y-3">
+        <div>
+          <label id="lblProdName" class="block text-xs font-bold text-slate-700 mb-1"></label>
+          <input type="text" id="editProdName" class="w-full px-3.5 py-2.5 rounded-2xl bg-slate-100 text-sm font-bold focus:outline-none focus:ring-2 focus:ring-teal-500" />
+        </div>
+
+        <div>
+          <label id="lblProdCategory" class="block text-xs font-bold text-slate-700 mb-1"></label>
+          <select id="editProdCategorySelect" onchange="toggleNewCategoryInput()" class="w-full px-3.5 py-2.5 rounded-2xl bg-slate-100 text-sm font-bold focus:outline-none"></select>
+        </div>
+
+        <div id="newCategoryInputWrap" class="hidden">
+          <label id="lblNewCategoryName" class="block text-xs font-bold text-teal-700 mb-1"></label>
+          <input type="text" id="editProdNewCategory" class="w-full px-3.5 py-2.5 rounded-2xl bg-teal-50 border border-teal-200 text-sm font-bold focus:outline-none" />
+        </div>
+
+        <p id="lblPer100gHint" class="text-xs font-extrabold text-slate-500 uppercase tracking-wide pt-1"></p>
+
+        <div class="grid grid-cols-3 gap-2.5">
+          <div><label class="text-[11px] font-bold text-slate-600">Kcal</label><input type="number" step="0.1" id="editProdKcal" class="w-full px-3 py-2 rounded-xl bg-slate-100 text-sm font-bold mt-0.5" /></div>
+          <div><label id="lblEditProt" class="text-[11px] font-bold text-emerald-700"></label><input type="number" step="0.1" id="editProdProt" class="w-full px-3 py-2 rounded-xl bg-emerald-50 text-sm font-bold mt-0.5" /></div>
+          <div><label id="lblEditCarbs" class="text-[11px] font-bold text-amber-700"></label><input type="number" step="0.1" id="editProdCarbs" class="w-full px-3 py-2 rounded-xl bg-amber-50 text-sm font-bold mt-0.5" /></div>
+          <div><label id="lblEditFat" class="text-[11px] font-bold text-rose-700"></label><input type="number" step="0.1" id="editProdFat" class="w-full px-3 py-2 rounded-xl bg-rose-50 text-sm font-bold mt-0.5" /></div>
+          <div><label id="lblEditFiber" class="text-[11px] font-bold text-violet-700"></label><input type="number" step="0.1" id="editProdFiber" class="w-full px-3 py-2 rounded-xl bg-violet-50 text-sm font-bold mt-0.5" /></div>
+          <div><label id="lblEditSalt" class="text-[11px] font-bold text-slate-600"></label><input type="number" step="0.01" id="editProdSalt" class="w-full px-3 py-2 rounded-xl bg-slate-100 text-sm font-bold mt-0.5" /></div>
+        </div>
+      </div>
+
+      <div class="flex gap-2 pt-2">
+        <button onclick="closeModal('productEditorModal')" class="flex-1 py-3 rounded-2xl bg-slate-100 text-slate-700 font-bold text-sm" id="btnCancelProdEdit"></button>
+        <button onclick="saveProductFromEditor()" class="flex-1 py-3 rounded-2xl bg-teal-600 text-white font-bold text-sm shadow" id="btnSaveProdEdit"></button>
+      </div>
+    </div>
+  </div>
+
+  <!-- 4. SETTINGS MODAL -->
+  <div id="settingsModal" class="hidden fixed inset-0 z-50 bg-slate-900/60 backdrop-blur-xs flex items-end sm:items-center justify-center p-0 sm:p-4">
+    <div class="bg-white w-full max-w-lg rounded-t-3xl sm:rounded-3xl p-5 max-h-[92vh] overflow-y-auto space-y-5 shadow-2xl">
+      <div class="flex items-center justify-between">
+        <h3 id="lblSettingsHeading" class="font-extrabold text-slate-900 text-base"></h3>
+        <button onclick="closeModal('settingsModal')" class="w-8 h-8 rounded-full bg-slate-100 text-slate-600 font-bold">✕</button>
+      </div>
+
+      <div id="settingsDashboardSection" class="rounded-2xl bg-teal-50/70 p-4 border border-teal-200/80 space-y-2.5">
+        <h4 id="lblDashWidgetsHeading" class="text-xs font-extrabold text-teal-950 uppercase"></h4>
+        <p id="lblDashWidgetsHint" class="text-[11px] text-teal-800"></p>
+        <div id="dashWidgetsCheckboxes" class="space-y-1.5 pt-1"></div>
+      </div>
+
+      <div class="rounded-2xl bg-indigo-50/70 p-4 border border-indigo-200/80 space-y-3">
+        <h4 id="lblBodyScheduleHeading" class="text-xs font-extrabold text-indigo-950 uppercase"></h4>
+        <div class="grid grid-cols-1 sm:grid-cols-2 gap-2.5">
+          <div>
+            <label id="lblWeighFreq" class="block text-[11px] font-bold text-slate-700 mb-1"></label>
+            <select id="settingWeighFreq" onchange="toggleScheduleDaySelectors()" class="w-full px-3 py-2 rounded-xl bg-white border border-indigo-200 text-xs font-bold">
+              <option value="daily" id="optFreqDaily"></option>
+              <option value="weekly" id="optFreqWeekly"></option>
+              <option value="monthly" id="optFreqMonthly"></option>
+            </select>
+          </div>
+          <div id="weighDayWrap">
+            <label id="lblWeighDay" class="block text-[11px] font-bold text-slate-700 mb-1"></label>
+            <select id="settingWeighDay" class="w-full px-3 py-2 rounded-xl bg-white border border-indigo-200 text-xs font-bold"></select>
+          </div>
+        </div>
+        <div class="grid grid-cols-1 sm:grid-cols-2 gap-2.5">
+          <div>
+            <label id="lblMeasureFreq" class="block text-[11px] font-bold text-slate-700 mb-1"></label>
+            <select id="settingMeasureFreq" onchange="toggleScheduleDaySelectors()" class="w-full px-3 py-2 rounded-xl bg-white border border-indigo-200 text-xs font-bold">
+              <option value="daily" id="optMeasFreqDaily"></option>
+              <option value="weekly" id="optMeasFreqWeekly"></option>
+              <option value="monthly" id="optMeasFreqMonthly"></option>
+            </select>
+          </div>
+          <div id="measureDayWrap">
+            <label id="lblMeasureDay" class="block text-[11px] font-bold text-slate-700 mb-1"></label>
+            <select id="settingMeasureDay" class="w-full px-3 py-2 rounded-xl bg-white border border-indigo-200 text-xs font-bold"></select>
+          </div>
+        </div>
+      </div>
+
+      <div class="rounded-2xl bg-rose-50/70 p-4 border border-rose-200/80 space-y-2.5">
+        <h4 id="lblCycleSettingsHeading" class="text-xs font-extrabold text-rose-950 uppercase"></h4>
+        <div class="grid grid-cols-2 gap-2.5">
+          <div>
+            <label id="lblAvgCycleLen" class="block text-[11px] font-bold text-slate-700 mb-1"></label>
+            <input type="number" id="settingCycleLength" value="28" min="20" max="45" class="w-full px-3 py-2 rounded-xl bg-white border border-rose-200 text-sm font-bold" />
+          </div>
+          <div>
+            <label id="lblAvgPeriodLen" class="block text-[11px] font-bold text-slate-700 mb-1"></label>
+            <input type="number" id="settingPeriodLength" value="5" min="2" max="10" class="w-full px-3 py-2 rounded-xl bg-white border border-rose-200 text-sm font-bold" />
+          </div>
+        </div>
+      </div>
+
+      <div class="grid grid-cols-1 sm:grid-cols-2 gap-3">
+        <div>
+          <label id="lblWaterGoalSetting" class="block text-xs font-bold text-slate-700 mb-1"></label>
+          <input type="number" id="settingWaterGoal" value="2500" class="w-full px-3.5 py-2.5 rounded-2xl bg-slate-100 text-sm font-bold" />
+        </div>
+        <div>
+          <label id="lblStepGoalSetting" class="block text-xs font-bold text-slate-700 mb-1"></label>
+          <input type="number" id="settingStepGoal" value="10000" step="500" class="w-full px-3.5 py-2.5 rounded-2xl bg-slate-100 text-sm font-bold" />
+        </div>
+      </div>
+
+      <div>
+        <label id="lblApiKeySetting" class="block text-xs font-bold text-slate-700 mb-1"></label>
+        <input type="password" id="settingGeminiKey" placeholder="AIzaSy..." class="w-full px-3.5 py-2.5 rounded-2xl bg-slate-100 text-sm font-mono" />
+        <p id="lblApiKeyHint" class="text-[11px] text-slate-500 mt-1"></p>
+      </div>
+
+      <div class="rounded-2xl bg-slate-50 p-4 border border-slate-200 space-y-2.5">
+        <div class="flex items-center justify-between">
+          <div>
+            <h4 id="lblCustomSlotsHeading" class="text-xs font-extrabold text-slate-800 uppercase"></h4>
+            <p id="lblDragHint" class="text-[11px] text-slate-500"></p>
+          </div>
+          <button onclick="addNewMealSlotRow()" class="px-2.5 py-1.5 rounded-xl bg-teal-600 text-white text-xs font-bold" id="btnAddSlotRow"></button>
+        </div>
+        <div id="sortableMealSlotsList" class="space-y-2"></div>
+      </div>
+
+      <div class="rounded-2xl bg-slate-50 p-4 border border-slate-200 space-y-2">
+        <h4 id="lblBackupHeading" class="text-xs font-extrabold text-slate-800 uppercase"></h4>
+        <div class="flex gap-2">
+          <button onclick="exportJsonBackup()" class="flex-1 py-2.5 rounded-xl bg-slate-800 text-white text-xs font-bold" id="btnExportBackup"></button>
+          <label class="flex-1 py-2.5 rounded-xl bg-white border border-slate-300 text-slate-800 text-xs font-bold text-center cursor-pointer">
+            <span id="btnImportBackup"></span>
+            <input type="file" accept=".json" class="hidden" onchange="importJsonBackup(event)" />
+          </label>
+        </div>
+      </div>
+
+      <div class="flex gap-2">
+        <button onclick="closeModal('settingsModal')" class="flex-1 py-3 rounded-2xl bg-slate-100 text-slate-700 font-bold text-sm" id="btnSettingsCancel"></button>
+        <button onclick="saveSettingsModal()" class="flex-1 py-3 rounded-2xl bg-teal-600 text-white font-bold text-sm shadow" id="btnSettingsSave"></button>
+      </div>
+    </div>
+  </div>
+
+  <!-- 5. AI LABEL SCANNER MODAL -->
+  <div id="scannerModal" class="hidden fixed inset-0 z-50 bg-slate-900/60 backdrop-blur-xs flex items-end sm:items-center justify-center p-0 sm:p-4">
+    <div class="bg-white w-full max-w-lg rounded-t-3xl sm:rounded-3xl p-5 max-h-[90vh] overflow-y-auto space-y-4 shadow-2xl">
+      <div class="flex items-center justify-between">
+        <h3 id="scannerModalTitle" class="font-extrabold text-slate-900 text-base"></h3>
+        <button onclick="closeModal('scannerModal')" class="w-8 h-8 rounded-full bg-slate-100 text-slate-600 font-bold">✕</button>
+      </div>
+      <p id="scannerDesc" class="text-xs text-slate-600 leading-relaxed"></p>
+
+      <label class="block w-full py-4 px-4 rounded-2xl border-2 border-dashed border-teal-300 bg-teal-50/60 text-center cursor-pointer hover:bg-teal-50 transition">
+        <span class="text-2xl block mb-1">📷</span>
+        <span id="scannerUploadBtnText" class="text-xs font-extrabold text-teal-800"></span>
+        <input type="file" accept="image/*" capture="environment" class="hidden" onchange="processLabelImageWithGemini(event)" />
+      </label>
+
+      <div id="scannerLoading" class="hidden text-center py-4 space-y-2">
+        <div class="w-8 h-8 border-4 border-teal-600 border-t-transparent rounded-full animate-spin mx-auto"></div>
+        <p id="scannerLoadingText" class="text-xs font-bold text-teal-700"></p>
+      </div>
+
+      <div id="scannerResultBox" class="hidden space-y-3 border-t border-slate-100 pt-3">
+        <div>
+          <label id="lblScanName" class="block text-xs font-bold text-slate-700 mb-1"></label>
+          <input type="text" id="scanProdName" class="w-full px-3 py-2 rounded-xl bg-slate-100 text-sm font-bold" />
+        </div>
+        <div>
+          <label id="lblScanCat" class="block text-xs font-bold text-slate-700 mb-1"></label>
+          <select id="scanProdCat" class="w-full px-3 py-2 rounded-xl bg-slate-100 text-sm font-bold"></select>
+        </div>
+        <div class="grid grid-cols-3 gap-2">
+          <div><label class="text-[11px] font-bold">Kcal</label><input type="number" step="0.1" id="scanKcal" class="w-full px-2.5 py-2 rounded-xl bg-slate-100 text-sm font-bold" /></div>
+          <div><label id="lblScanProt" class="text-[11px] font-bold"></label><input type="number" step="0.1" id="scanProt" class="w-full px-2.5 py-2 rounded-xl bg-emerald-50 text-sm font-bold" /></div>
+          <div><label id="lblScanCarbs" class="text-[11px] font-bold"></label><input type="number" step="0.1" id="scanCarbs" class="w-full px-2.5 py-2 rounded-xl bg-amber-50 text-sm font-bold" /></div>
+          <div><label id="lblScanFat" class="text-[11px] font-bold"></label><input type="number" step="0.1" id="scanFat" class="w-full px-2.5 py-2 rounded-xl bg-rose-50 text-sm font-bold" /></div>
+          <div><label id="lblScanFiber" class="text-[11px] font-bold"></label><input type="number" step="0.1" id="scanFiber" class="w-full px-2.5 py-2 rounded-xl bg-violet-50 text-sm font-bold" /></div>
+          <div><label id="lblScanSalt" class="text-[11px] font-bold"></label><input type="number" step="0.01" id="scanSalt" class="w-full px-2.5 py-2 rounded-xl bg-slate-100 text-sm font-bold" /></div>
+        </div>
+        <button onclick="saveScannedProduct()" class="w-full py-3 rounded-2xl bg-teal-600 text-white font-bold text-sm shadow" id="btnSaveScanned"></button>
+      </div>
+    </div>
+  </div>
+
+  <!-- 6. MACRO PROFILES & WEEKLY SCHEDULE MODAL -->
+  <div id="macroProfilesModal" class="hidden fixed inset-0 z-50 bg-slate-900/60 backdrop-blur-xs flex items-end sm:items-center justify-center p-0 sm:p-4">
+    <div class="bg-white w-full max-w-lg rounded-t-3xl sm:rounded-3xl p-5 max-h-[92vh] overflow-y-auto space-y-4 shadow-2xl">
+      <div class="flex items-center justify-between">
+        <h3 id="macroProfilesTitle" class="font-extrabold text-slate-900 text-base"></h3>
+        <button onclick="closeModal('macroProfilesModal')" class="w-8 h-8 rounded-full bg-slate-100 text-slate-600 font-bold">✕</button>
+      </div>
+
+      <div id="macroProfilesList" class="space-y-2.5"></div>
+
+      <div class="rounded-2xl bg-slate-50 p-4 border border-slate-200 space-y-3">
+        <div class="flex items-center justify-between">
+          <h4 id="lblNewProfileForm" class="text-xs font-extrabold text-slate-800 uppercase"></h4>
+          <button onclick="resetMacroProfileForm()" id="btnCancelEditProfile" class="hidden text-xs font-bold text-slate-500 underline"></button>
+        </div>
+        <input type="hidden" id="editMacroProfId" />
+        <input type="text" id="newProfName" class="w-full px-3 py-2 rounded-xl bg-white border border-slate-200 text-sm font-bold" />
+        <div class="grid grid-cols-2 sm:grid-cols-5 gap-2">
+          <div><label class="text-[10px] font-bold">Kcal</label><input type="number" id="newProfKcal" value="2000" class="w-full px-2 py-1.5 rounded-xl bg-white border text-xs font-bold" /></div>
+          <div><label id="lblProfProt" class="text-[10px] font-bold"></label><input type="number" id="newProfProt" value="150" class="w-full px-2 py-1.5 rounded-xl bg-white border text-xs font-bold" /></div>
+          <div><label id="lblProfCarbs" class="text-[10px] font-bold"></label><input type="number" id="newProfCarbs" value="200" class="w-full px-2 py-1.5 rounded-xl bg-white border text-xs font-bold" /></div>
+          <div><label id="lblProfFat" class="text-[10px] font-bold"></label><input type="number" id="newProfFat" value="65" class="w-full px-2 py-1.5 rounded-xl bg-white border text-xs font-bold" /></div>
+          <div><label id="lblProfFiber" class="text-[10px] font-bold"></label><input type="number" id="newProfFiber" value="30" class="w-full px-2 py-1.5 rounded-xl bg-white border text-xs font-bold" /></div>
+        </div>
+        <button onclick="saveMacroProfileForm()" class="w-full py-2.5 rounded-xl bg-teal-600 text-white text-xs font-bold" id="btnSaveMacroProfile"></button>
+      </div>
+
+      <div class="rounded-2xl bg-teal-50/70 p-4 border border-teal-100 space-y-2">
+        <h4 id="lblWeeklyScheduleTitle" class="text-xs font-extrabold text-teal-900 uppercase"></h4>
+        <div id="weeklyScheduleGrid" class="grid grid-cols-1 gap-1.5"></div>
+      </div>
+    </div>
+  </div>
+
+  <!-- 7. ADD FRIDGE RAW INGREDIENT MODAL -->
+  <div id="addFridgeModal" class="hidden fixed inset-0 z-50 bg-slate-900/60 backdrop-blur-xs flex items-end sm:items-center justify-center p-0 sm:p-4">
+    <div class="bg-white w-full max-w-lg rounded-t-3xl sm:rounded-3xl p-5 space-y-3 shadow-2xl">
+      <div class="flex items-center justify-between">
+        <h3 id="addFridgeTitle" class="font-extrabold text-slate-900 text-base"></h3>
+        <button onclick="closeModal('addFridgeModal')" class="w-8 h-8 rounded-full bg-slate-100 text-slate-600 font-bold">✕</button>
+      </div>
+      <select id="fridgeProductSelect" class="w-full px-3 py-2.5 rounded-xl bg-slate-100 text-sm font-bold"></select>
+      <div class="grid grid-cols-2 gap-2">
+        <div>
+          <label id="lblFridgeGrams" class="text-xs font-bold text-slate-700"></label>
+          <input type="number" id="fridgeGramsInput" value="500" class="w-full px-3 py-2 rounded-xl bg-slate-100 text-sm font-bold mt-1" />
+        </div>
+        <div>
+          <label id="lblFridgeLocation" class="text-xs font-bold text-slate-700"></label>
+          <select id="fridgeLocationSelect" class="w-full px-3 py-2 rounded-xl bg-slate-100 text-sm font-bold mt-1">
+            <option value="fridge" id="optLocFridge"></option>
+            <option value="freezer" id="optLocFreezer"></option>
+            <option value="pantry" id="optLocPantry"></option>
+          </select>
+        </div>
+      </div>
+      <button onclick="saveFridgeItem()" class="w-full py-3 rounded-2xl bg-teal-600 text-white font-bold text-sm" id="btnSaveFridge"></button>
+    </div>
+  </div>
+
+  <!-- 8. UNIFIED HYBRID WORKOUT LOGGING MODAL (SPORT-001 t/m SPORT-022) -->
+  <div id="workoutModal" class="hidden fixed inset-0 z-50 bg-slate-900/60 backdrop-blur-xs flex items-end sm:items-center justify-center p-0 sm:p-4">
+    <div class="bg-white w-full max-w-lg rounded-t-3xl sm:rounded-3xl p-5 max-h-[92vh] overflow-y-auto space-y-3.5 shadow-2xl">
+      <div class="flex items-center justify-between">
+        <h3 id="workoutModalTitle" class="font-extrabold text-slate-900 text-base"></h3>
+        <button onclick="closeModal('workoutModal')" class="w-8 h-8 rounded-full bg-slate-100 text-slate-600 font-bold">✕</button>
+      </div>
+
+      <input type="hidden" id="editWorkoutId" />
+
+      <!-- Exercise Selection -->
+      <div class="space-y-2">
+        <div class="flex items-center justify-between">
+          <label id="lblExerciseSelect" class="block text-xs font-bold text-slate-700"></label>
+          <button type="button" onclick="openExerciseEditorModal(null, true)" id="btnToggleNewExercise" class="text-xs font-extrabold text-teal-700 hover:underline"></button>
+        </div>
+        <div class="grid grid-cols-1 sm:grid-cols-2 gap-1.5">
+          <input type="text" id="workoutExSearchInput" oninput="filterWorkoutExerciseSelect()" onkeyup="filterWorkoutExerciseSelect()" class="px-3 py-2 rounded-xl bg-slate-50 border border-slate-200 text-xs font-bold focus:outline-none focus:ring-2 focus:ring-teal-500" />
+          <select id="workoutExCategoryFilter" onchange="filterWorkoutExerciseSelect()" class="px-3 py-2 rounded-xl bg-slate-50 border border-slate-200 text-xs font-bold"></select>
+        </div>
+        <select id="exerciseSelect" onchange="onWorkoutExerciseSelected()" class="w-full px-3 py-2.5 rounded-xl bg-slate-100 text-sm font-bold"></select>
+        <div id="selectedExerciseMetaBadge" class="text-[11px] font-bold text-slate-500"></div>
+        <p id="selectedExerciseLogicNote" class="hidden text-[11px] text-teal-800 bg-teal-50/80 border border-teal-200/80 rounded-xl px-2.5 py-1.5 leading-snug"></p>
+      </div>
+
+      <!-- DYNAMIC STANDARD FIELDS (Always Visible based on Exercise Template) -->
+      <div id="dynamicStandardFieldsArea" class="space-y-3"></div>
+
+      <!-- AUTOMATIC CALORIE ESTIMATE BADGE (Never manually entered - SPORT-017/020/022) -->
+      <div class="rounded-2xl bg-amber-50/90 border border-amber-200 p-3 flex items-center justify-between gap-2">
+        <div class="min-w-0">
+          <div id="lblAutoKcalTitle" class="text-[11px] font-extrabold text-amber-950 uppercase"></div>
+          <div id="lblAutoKcalHint" class="text-[10px] text-amber-800 leading-tight mt-0.5"></div>
+        </div>
+        <div class="text-right shrink-0">
+          <span id="autoEstimatedKcalBadge" class="px-3 py-1.5 rounded-xl bg-white border border-amber-300 text-sm font-black text-amber-900">~0 kcal</span>
+        </div>
+      </div>
+
+      <!-- EXPANDABLE 'EXTRA DETAILS' SECTION (SPORT-001 & SPORT-012) -->
+      <div class="rounded-2xl bg-slate-50 border border-slate-200 overflow-hidden">
+        <button type="button" onclick="toggleWorkoutExtraDetails()" class="w-full px-3.5 py-2.5 flex items-center justify-between text-xs font-extrabold text-slate-700 hover:bg-slate-100 transition">
+          <span id="lblExtraDetailsToggle"></span>
+          <span id="extraDetailsChevron" class="text-slate-400 font-black">▾</span>
+        </button>
+        <div id="workoutExtraDetailsBody" class="hidden p-3.5 pt-1 border-t border-slate-200/80 space-y-2.5"></div>
+      </div>
+
+      <button onclick="saveWorkoutLog()" class="w-full py-3 rounded-2xl bg-teal-600 hover:bg-teal-700 text-white font-bold text-sm shadow" id="btnSaveWorkout"></button>
+    </div>
+  </div>
+
+  <!-- 8B. FULL WORKOUT ROUTINE BUILDER MODAL -->
+  <div id="routineBuilderModal" class="hidden fixed inset-0 z-50 bg-slate-900/60 backdrop-blur-xs flex items-end sm:items-center justify-center p-0 sm:p-4">
+    <div class="bg-white w-full max-w-lg rounded-t-3xl sm:rounded-3xl p-5 max-h-[92vh] overflow-y-auto space-y-3.5 shadow-2xl">
+      <div class="flex items-center justify-between">
+        <h3 id="routineBuilderTitle" class="font-extrabold text-slate-900 text-base"></h3>
+        <button onclick="closeModal('routineBuilderModal')" class="w-8 h-8 rounded-full bg-slate-100 text-slate-600 font-bold">✕</button>
+      </div>
+
+      <input type="hidden" id="editRoutineId" />
+
+      <div>
+        <label id="lblRoutineName" class="block text-xs font-bold text-slate-700 mb-1"></label>
+        <input type="text" id="routineNameInput" class="w-full px-3.5 py-2.5 rounded-2xl bg-slate-100 text-sm font-bold focus:outline-none focus:ring-2 focus:ring-indigo-500" />
+      </div>
+
+      <div class="rounded-2xl bg-indigo-50/70 p-3 border border-indigo-200/80 space-y-2">
+        <label id="lblAddExToRoutine" class="block text-xs font-extrabold text-indigo-900"></label>
+        <div class="grid grid-cols-1 sm:grid-cols-2 gap-1.5">
+          <input type="text" id="routineExSearchInput" oninput="filterRoutineExerciseSelect()" onkeyup="filterRoutineExerciseSelect()" class="px-2.5 py-1.5 rounded-xl bg-white border border-indigo-200 text-xs font-bold" />
+          <select id="routineExCategoryFilter" onchange="filterRoutineExerciseSelect()" class="px-2.5 py-1.5 rounded-xl bg-white border border-indigo-200 text-xs font-bold"></select>
+        </div>
+        <div class="flex items-center gap-2">
+          <select id="routineExerciseSelect" class="flex-1 min-w-0 px-3 py-2 rounded-xl bg-white border border-indigo-200 text-xs font-bold"></select>
+          <button type="button" onclick="addExerciseToRoutine()" id="btnAddExToRoutine" class="px-3 py-2 rounded-xl bg-indigo-600 text-white text-xs font-extrabold shrink-0"></button>
+        </div>
+      </div>
+
+      <div id="routineExercisesList" class="space-y-2.5"></div>
+
+      <div class="flex gap-2 pt-1">
+        <button onclick="closeModal('routineBuilderModal')" class="flex-1 py-3 rounded-2xl bg-slate-100 text-slate-700 font-bold text-sm" id="btnCancelRoutine"></button>
+        <button onclick="saveWorkoutRoutine()" class="flex-1 py-3 rounded-2xl bg-indigo-600 text-white font-bold text-sm shadow" id="btnSaveRoutine"></button>
+      </div>
+    </div>
+  </div>
+
+  <!-- 8C. EXERCISE EDITOR & MANUAL PR CONFIGURATION MODAL (SPORT-009) -->
+  <div id="exerciseEditorModal" class="hidden fixed inset-0 z-50 bg-slate-900/60 backdrop-blur-xs flex items-end sm:items-center justify-center p-0 sm:p-4">
+    <div class="bg-white w-full max-w-md rounded-t-3xl sm:rounded-3xl p-5 max-h-[92vh] overflow-y-auto space-y-3.5 shadow-2xl">
+      <div class="flex items-center justify-between">
+        <h3 id="exerciseEditorModalTitle" class="font-extrabold text-slate-900 text-base"></h3>
+        <button onclick="closeModal('exerciseEditorModal')" class="w-8 h-8 rounded-full bg-slate-100 text-slate-600 font-bold">✕</button>
+      </div>
+      <input type="hidden" id="editExerciseOriginalName" />
+      <input type="hidden" id="returnToWorkoutAfterExSave" value="0" />
+      <div>
+        <label id="lblEditExerciseName" class="block text-xs font-bold text-slate-700 mb-1"></label>
+        <input type="text" id="editExerciseNameInput" class="w-full px-3.5 py-2.5 rounded-2xl bg-slate-100 text-sm font-bold focus:outline-none focus:ring-2 focus:ring-teal-500" />
+      </div>
+      <div class="grid grid-cols-2 gap-2">
+        <div>
+          <label id="lblEditExerciseCategory" class="block text-xs font-bold text-slate-700 mb-1"></label>
+          <select id="editExerciseCategorySelect" class="w-full px-3 py-2.5 rounded-2xl bg-slate-100 text-xs font-bold"></select>
+        </div>
+        <div>
+          <label id="lblEditExerciseType" class="block text-xs font-bold text-slate-700 mb-1"></label>
+          <select id="editExerciseTypeSelect" onchange="onEditorTypeChanged()" class="w-full px-3 py-2.5 rounded-2xl bg-slate-100 text-xs font-bold"></select>
+        </div>
+      </div>
+
+      <div class="grid grid-cols-2 gap-2">
+        <div>
+          <label id="lblEditExerciseRegMethod" class="block text-xs font-bold text-slate-700 mb-1"></label>
+          <select id="editExerciseRegMethodSelect" onchange="renderPrConfigCheckboxes()" class="w-full px-3 py-2 rounded-xl bg-slate-100 text-xs font-bold"></select>
+        </div>
+        <div>
+          <label id="lblEditExerciseKcalRate" class="block text-xs font-bold text-slate-700 mb-1"></label>
+          <input type="number" id="editExerciseKcalRateInput" value="280" min="50" max="1500" step="10" class="w-full px-3 py-2 rounded-xl bg-slate-100 text-xs font-bold" />
+        </div>
+      </div>
+
+      <!-- Manual PR Metric Selection (SPORT-009: Suggestions only; user selects manually) -->
+      <div class="rounded-2xl bg-amber-50/80 border border-amber-200 p-3 space-y-2">
+        <div id="lblPrConfigHeading" class="text-xs font-extrabold text-amber-950"></div>
+        <p id="lblPrConfigHint" class="text-[11px] text-amber-800 leading-snug"></p>
+        <div id="prMetricCheckboxesContainer" class="grid grid-cols-1 gap-1.5 pt-1"></div>
+      </div>
+
+      <div class="flex gap-2 pt-1">
+        <button onclick="closeModal('exerciseEditorModal')" class="flex-1 py-3 rounded-2xl bg-slate-100 text-slate-700 font-bold text-sm" id="btnCancelExerciseEdit"></button>
+        <button onclick="saveExerciseDefinition()" class="flex-1 py-3 rounded-2xl bg-teal-600 text-white font-bold text-sm shadow" id="btnSaveExerciseEdit"></button>
+      </div>
+    </div>
+  </div>
+
+  <!-- 8D. QUICK LOG WORKOUT ROUTINE MODAL FROM DASHBOARD -->
+  <div id="quickLogRoutineModal" class="hidden fixed inset-0 z-50 bg-slate-900/60 backdrop-blur-xs flex items-end sm:items-center justify-center p-0 sm:p-4">
+    <div class="bg-white w-full max-w-md rounded-t-3xl sm:rounded-3xl p-5 max-h-[88vh] overflow-y-auto space-y-3.5 shadow-2xl">
+      <div class="flex items-center justify-between">
+        <h3 id="quickLogRoutineModalTitle" class="font-extrabold text-slate-900 text-base"></h3>
+        <button onclick="closeModal('quickLogRoutineModal')" class="w-8 h-8 rounded-full bg-slate-100 text-slate-600 font-bold">✕</button>
+      </div>
+      <p id="quickLogRoutineSub" class="text-xs text-slate-500"></p>
+      <div id="quickLogRoutinesList" class="space-y-2"></div>
+      <button onclick="closeModal('quickLogRoutineModal'); openRoutineBuilderModal(null);" id="btnCreateNewRoutineFromDash" class="w-full py-3 rounded-2xl bg-indigo-600 hover:bg-indigo-700 text-white font-extrabold text-xs shadow"></button>
+    </div>
+  </div>
+
+  <!-- 9. BODY MEASUREMENT (WEIGHT & CM) MODAL -->
+  <div id="bodyMeasurementModal" class="hidden fixed inset-0 z-50 bg-slate-900/60 backdrop-blur-xs flex items-end sm:items-center justify-center p-0 sm:p-4">
+    <div class="bg-white w-full max-w-lg rounded-t-3xl sm:rounded-3xl p-5 max-h-[92vh] overflow-y-auto space-y-4 shadow-2xl">
+      <div class="flex items-center justify-between">
+        <h3 id="bodyMeasureModalTitle" class="font-extrabold text-slate-900 text-base"></h3>
+        <button onclick="closeModal('bodyMeasurementModal')" class="w-8 h-8 rounded-full bg-slate-100 text-slate-600 font-bold">✕</button>
+      </div>
+
+      <div class="grid grid-cols-2 gap-2.5">
+        <div>
+          <label id="lblMeasDate" class="block text-[11px] font-bold text-slate-600 mb-1"></label>
+          <input type="date" id="measDateInput" class="w-full px-3 py-2 rounded-xl bg-slate-100 text-xs font-bold" />
+        </div>
+        <div>
+          <label id="lblMeasWeight" class="block text-[11px] font-bold text-teal-700 mb-1"></label>
+          <input type="number" step="0.1" id="measWeightInput" placeholder="72.5" class="w-full px-3 py-2 rounded-xl bg-teal-50 border border-teal-200 text-sm font-extrabold" />
+        </div>
+      </div>
+
+      <div class="grid grid-cols-2 sm:grid-cols-3 gap-2.5">
+        <div><label id="lblMeasWaist" class="block text-[11px] font-bold text-slate-600 mb-1"></label><input type="number" step="0.5" id="measWaistInput" class="w-full px-3 py-2 rounded-xl bg-slate-100 text-sm font-bold" /></div>
+        <div><label id="lblMeasHips" class="block text-[11px] font-bold text-slate-600 mb-1"></label><input type="number" step="0.5" id="measHipsInput" class="w-full px-3 py-2 rounded-xl bg-slate-100 text-sm font-bold" /></div>
+        <div><label id="lblMeasChest" class="block text-[11px] font-bold text-slate-600 mb-1"></label><input type="number" step="0.5" id="measChestInput" class="w-full px-3 py-2 rounded-xl bg-slate-100 text-sm font-bold" /></div>
+        <div><label id="lblMeasThigh" class="block text-[11px] font-bold text-slate-600 mb-1"></label><input type="number" step="0.5" id="measThighInput" class="w-full px-3 py-2 rounded-xl bg-slate-100 text-sm font-bold" /></div>
+        <div><label id="lblMeasArm" class="block text-[11px] font-bold text-slate-600 mb-1"></label><input type="number" step="0.5" id="measArmInput" class="w-full px-3 py-2 rounded-xl bg-slate-100 text-sm font-bold" /></div>
+        <div><label id="lblMeasNeck" class="block text-[11px] font-bold text-slate-600 mb-1"></label><input type="number" step="0.5" id="measNeckInput" class="w-full px-3 py-2 rounded-xl bg-slate-100 text-sm font-bold" /></div>
+      </div>
+
+      <button onclick="saveBodyMeasurement()" class="w-full py-3 rounded-2xl bg-teal-600 text-white font-bold text-sm shadow" id="btnSaveBodyMeasure"></button>
+    </div>
+  </div>
+
+  <!-- 10. MENSTRUAL CYCLE LOG MODAL -->
+  <div id="cycleModal" class="hidden fixed inset-0 z-50 bg-slate-900/60 backdrop-blur-xs flex items-end sm:items-center justify-center p-0 sm:p-4">
+    <div class="bg-white w-full max-w-md rounded-t-3xl sm:rounded-3xl p-5 space-y-3 shadow-2xl">
+      <div class="flex items-center justify-between">
+        <h3 id="cycleModalTitle" class="font-extrabold text-slate-900 text-base"></h3>
+        <button onclick="closeModal('cycleModal')" class="w-8 h-8 rounded-full bg-slate-100 text-slate-600 font-bold">✕</button>
+      </div>
+      <div>
+        <label id="lblCycleStartDate" class="block text-xs font-bold text-slate-700 mb-1"></label>
+        <input type="date" id="cycleStartDateInput" class="w-full px-3 py-2.5 rounded-xl bg-slate-100 text-sm font-bold" />
+      </div>
+      <div class="grid grid-cols-2 gap-2">
+        <div>
+          <label id="lblCycleFlow" class="block text-xs font-bold text-slate-700 mb-1"></label>
+          <select id="cycleFlowSelect" class="w-full px-3 py-2.5 rounded-xl bg-slate-100 text-xs font-bold">
+            <option value="light" id="optFlowLight"></option>
+            <option value="medium" selected id="optFlowMedium"></option>
+            <option value="heavy" id="optFlowHeavy"></option>
+          </select>
+        </div>
+        <div>
+          <label id="lblCycleEnergy" class="block text-xs font-bold text-slate-700 mb-1"></label>
+          <select id="cycleEnergySelect" class="w-full px-3 py-2.5 rounded-xl bg-slate-100 text-xs font-bold">
+            <option value="high" id="optEnergyHigh"></option>
+            <option value="normal" selected id="optEnergyNormal"></option>
+            <option value="low" id="optEnergyLow"></option>
+          </select>
+        </div>
+      </div>
+      <div>
+        <label id="lblCycleNotes" class="block text-xs font-bold text-slate-700 mb-1"></label>
+        <input type="text" id="cycleNotesInput" class="w-full px-3 py-2 rounded-xl bg-slate-100 text-xs font-semibold" />
+      </div>
+      <button onclick="saveCycleEntry()" class="w-full py-3 rounded-2xl bg-rose-600 text-white font-bold text-sm shadow" id="btnSaveCycle"></button>
+    </div>
+  </div>
+
+  <!-- 11. ADD / EDIT GOAL MODAL -->
+  <div id="goalModal" class="hidden fixed inset-0 z-50 bg-slate-900/60 backdrop-blur-xs flex items-end sm:items-center justify-center p-0 sm:p-4">
+    <div class="bg-white w-full max-w-lg rounded-t-3xl sm:rounded-3xl p-5 space-y-3 shadow-2xl">
+      <div class="flex items-center justify-between">
+        <h3 id="goalModalTitle" class="font-extrabold text-slate-900 text-base"></h3>
+        <button onclick="closeModal('goalModal')" class="w-8 h-8 rounded-full bg-slate-100 text-slate-600 font-bold">✕</button>
+      </div>
+
+      <input type="hidden" id="editGoalId" />
+
+      <div>
+        <label id="lblGoalType" class="block text-xs font-bold text-slate-700 mb-1"></label>
+        <select id="goalTypeSelect" onchange="toggleGoalTypeFields()" class="w-full px-3 py-2.5 rounded-xl bg-slate-100 text-xs font-bold">
+          <option value="habit" id="optGoalTypeHabit"></option>
+          <option value="counter" id="optGoalTypeCounter"></option>
+          <option value="weight" id="optGoalTypeWeight"></option>
+          <option value="waist" id="optGoalTypeWaist"></option>
+          <option value="exercise" id="optGoalTypeExercise"></option>
+        </select>
+      </div>
+
+      <div id="goalTitleWrap">
+        <label id="lblGoalTitleInput" class="block text-[11px] font-bold text-slate-600 mb-1"></label>
+        <input type="text" id="goalTitleInput" class="w-full px-3.5 py-2.5 rounded-xl bg-slate-100 text-sm font-bold" />
+      </div>
+
+      <div id="goalExerciseFields" class="hidden space-y-2.5 rounded-2xl bg-indigo-50/70 p-3 border border-indigo-200/80">
+        <div>
+          <label id="lblGoalExerciseSelect" class="block text-[11px] font-bold text-indigo-900 mb-1"></label>
+          <select id="goalExerciseSelect" class="w-full px-3 py-2 rounded-xl bg-white border border-indigo-200 text-xs font-bold text-slate-800"></select>
+        </div>
+        <div class="grid grid-cols-2 gap-2">
+          <div>
+            <label id="lblGoalExerciseReps" class="block text-[11px] font-bold text-indigo-900 mb-1"></label>
+            <input type="number" step="1" min="1" id="goalExerciseRepsInput" placeholder="8" class="w-full px-3 py-2 rounded-xl bg-white border border-indigo-200 text-sm font-bold" />
+          </div>
+          <div>
+            <label id="lblGoalExerciseWeight" class="block text-[11px] font-bold text-indigo-900 mb-1"></label>
+            <input type="number" step="0.5" min="0" id="goalExerciseWeightInput" placeholder="50" class="w-full px-3 py-2 rounded-xl bg-white border border-indigo-200 text-sm font-bold" />
+          </div>
+        </div>
+      </div>
+
+      <div id="goalCounterFields" class="hidden grid grid-cols-2 gap-2">
+        <div>
+          <label id="lblGoalCounterTarget" class="block text-[11px] font-bold text-teal-700 mb-1"></label>
+          <input type="number" step="1" id="goalCounterTargetInput" placeholder="10" class="w-full px-3 py-2 rounded-xl bg-teal-50 border border-teal-200 text-sm font-bold" />
+        </div>
+        <div>
+          <label id="lblGoalCounterUnit" class="block text-[11px] font-bold text-slate-600 mb-1"></label>
+          <input type="text" id="goalCounterUnitInput" placeholder="min / glazen / pag." class="w-full px-3 py-2 rounded-xl bg-slate-100 text-sm font-bold" />
+        </div>
+      </div>
+
+      <div id="goalNumericFields" class="hidden grid grid-cols-2 gap-2">
+        <div>
+          <label id="lblGoalStartVal" class="block text-[11px] font-bold text-slate-600 mb-1"></label>
+          <input type="number" step="0.1" id="goalStartValInput" class="w-full px-3 py-2 rounded-xl bg-slate-100 text-sm font-bold" />
+        </div>
+        <div>
+          <label id="lblGoalTargetVal" class="block text-[11px] font-bold text-teal-700 mb-1"></label>
+          <input type="number" step="0.1" id="goalTargetValInput" class="w-full px-3 py-2 rounded-xl bg-teal-50 border border-teal-200 text-sm font-bold" />
+        </div>
+      </div>
+
+      <div class="grid grid-cols-2 gap-2 items-end">
+        <div id="goalFreqWrap">
+          <label id="lblGoalFreq" class="block text-[11px] font-bold text-slate-600 mb-1"></label>
+          <select id="goalFreqSelect" onchange="updateGoalDateLabel()" class="w-full px-3 py-2.5 rounded-xl bg-slate-100 text-xs font-bold">
+            <option value="daily" id="optGoalDaily"></option>
+            <option value="weekly" id="optGoalWeekly"></option>
+            <option value="monthly" id="optGoalMonthly"></option>
+            <option value="deadline" id="optGoalDeadline"></option>
+          </select>
+        </div>
+        <div id="goalDateWrap">
+          <label id="lblGoalDate" class="block text-[11px] font-bold text-slate-600 mb-1"></label>
+          <input type="date" id="goalDateInput" class="w-full px-3 py-2.5 rounded-xl bg-slate-100 text-xs font-bold" />
+        </div>
+      </div>
+      <p id="lblGoalDateHint" class="text-[11px] text-slate-500 leading-snug"></p>
+      <button onclick="saveGoal()" class="w-full py-3 rounded-2xl bg-teal-600 text-white font-bold text-sm" id="btnSaveGoal"></button>
+    </div>
+  </div>
+
+  <!-- ==================== FIREBASE + APPLICATION SCRIPT ==================== -->
+<script type="module" src="./js/main.js"></script>
+<script>
+  if ("serviceWorker" in navigator) {
+    window.addEventListener("load", () => {
+      navigator.serviceWorker.register("./service-worker.js");
+    });
+  }
+</script>
+</body>
+</html>
