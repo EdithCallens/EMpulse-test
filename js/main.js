@@ -3402,7 +3402,89 @@ function formatWorkoutSetsSummary(w) {
   return `${w.sets || 1} × ${w.reps || 0} @ ${w.weight || 0}kg`;
 }
 
-window.openWorkoutModal = function (workoutId = null) {
+function renderWorkoutChallengeSelector(selectedChallengeId = '') {
+    const container = document.getElementById('workoutChallengeContainer');
+    if (!container) return;
+
+    if (typeof ensureChallengesInitialized === 'function') {
+        ensureChallengesInitialized();
+    }
+
+    const activeChallenges = Array.isArray(userData.challenges)
+        ? userData.challenges.filter(c => !c.archived)
+        : [];
+
+    if (activeChallenges.length === 0) {
+        container.innerHTML = '';
+        container.classList.add('hidden');
+        return;
+    }
+
+    const langStrings = (typeof I18N !== 'undefined' && typeof currentLang !== 'undefined' && I18N[currentLang])
+        ? I18N[currentLang]
+        : {};
+
+    const labelText = langStrings.optionalChallengeLabel || 'Koppel aan challenge (optioneel)';
+    const noneText = langStrings.regularSessionOption || 'Geen challenge / losse sessie';
+
+    const optionsHtml = activeChallenges.map(ch => {
+        const id = String(ch.id);
+        const title = escapeHtml(ch.title || ch.name || 'Challenge');
+        const unit = ch.unit ? ` (${escapeHtml(ch.unit)})` : '';
+        const selectedAttr = id === String(selectedChallengeId) ? 'selected' : '';
+        return `<option value="${escapeHtml(id)}" ${selectedAttr}>${title}${unit}</option>`;
+    }).join('');
+
+    container.innerHTML = `
+        <label for="workoutChallengeSelect" class="block text-xs font-semibold uppercase tracking-wider text-slate-500 mb-1">
+            ${escapeHtml(labelText)}
+        </label>
+        <select id="workoutChallengeSelect" class="w-full px-3.5 py-2.5 rounded-xl border border-slate-200 bg-white text-sm font-medium text-slate-800 focus:outline-none focus:ring-2 focus:ring-emerald-500">
+            <option value="">${escapeHtml(noneText)}</option>
+            ${optionsHtml}
+        </select>
+    `;
+    container.classList.remove('hidden');
+}
+function extractChallengeContribution(challenge, workoutData) {
+    if (!challenge) return 0;
+
+    const unit = (challenge.unit || '').toLowerCase();
+    const distance = parseFloat(workoutData.distance || workoutData.distanceKm || 0) || 0;
+    const durationMin = parseFloat(workoutData.duration || workoutData.durationMin || workoutData.minutes || 0) || 0;
+    const steps = parseFloat(workoutData.steps || 0) || 0;
+    const volume = parseFloat(workoutData.totalVolume || workoutData.volume || 0) || 0;
+
+    if (unit.includes('stap') || unit.includes('step')) {
+        return steps > 0 ? steps : 0;
+    }
+    if (unit === 'km' || unit.includes('afstand') || unit.includes('distance')) {
+        return distance > 0 ? distance : 0;
+    }
+    if (unit.includes('min') || unit.includes('uur') || unit.includes('duur') || unit.includes('time')) {
+        return unit.includes('uur') || unit.includes('hour') ? durationMin / 60 : durationMin;
+    }
+    if (unit.includes('kg') || unit.includes('volume')) {
+        return volume > 0 ? volume : 0;
+    }
+
+    // Standaard: 1 voltooide sessie/training
+    return 1;
+}
+
+function applyChallengeDelta(challengeId, delta) {
+    if (!challengeId || !delta) return;
+    ensureChallengesInitialized();
+
+    const challenge = userData.challenges.find(c => c.id === challengeId);
+    if (!challenge) return;
+
+    const current = parseFloat(challenge.current || challenge.progress || 0) || 0;
+    const updated = Math.max(0, Number((current + delta).toFixed(2)));
+    challenge.current = updated;
+    challenge.progress = updated;
+}
+window.openWorkoutModal = function (workoutId = null, preselectedChallengeId = "") {
   const t = I18N[currentLang];
   populateExerciseFilterDropdowns();
   document.getElementById("workoutExSearchInput").value = "";
@@ -3411,6 +3493,7 @@ window.openWorkoutModal = function (workoutId = null) {
 
   let initRounds = 0, initWork = 30, initRest = 30;
   let initMins = 30;
+  let initChallengeId = preselectedChallengeId || "";
 
   if (workoutId) {
     const w = userData.workouts.find(item => String(item.id) === String(workoutId));
@@ -3424,6 +3507,8 @@ window.openWorkoutModal = function (workoutId = null) {
     }
     document.getElementById("exerciseSelect").value = w.exercise;
     initMins = Number(w.durationMinutes || w.reps || 30);
+    initChallengeId = w.challengeId || "";
+
     if (Array.isArray(w.setsDetail) && w.setsDetail.length > 0) {
       tempWorkoutSets = w.setsDetail.map(s => ({ reps: Number(s.reps || 0), weight: Number(s.weight || 0) }));
     } else {
@@ -3440,6 +3525,8 @@ window.openWorkoutModal = function (workoutId = null) {
     tempWorkoutSets = [{ reps: 10, weight: 20 }];
   }
 
+  renderWorkoutChallengeDropdown(initChallengeId, t);
+
   onWorkoutExerciseSelected();
   const minsInput = document.getElementById("cardioMinutesInput");
   if (minsInput) minsInput.value = initMins;
@@ -3452,6 +3539,43 @@ window.openWorkoutModal = function (workoutId = null) {
   updateAutoEstimatedKcal();
   document.getElementById("workoutModal")?.classList.remove("hidden");
 };
+
+function renderWorkoutChallengeDropdown(selectedChallengeId = "", t = I18N[currentLang]) {
+  const container = document.getElementById("workoutChallengeContainer");
+  if (!container) return;
+
+  const activeChallenges = Array.isArray(userData.challenges)
+    ? userData.challenges.filter(c => !c.archived)
+    : [];
+
+  if (activeChallenges.length === 0) {
+    container.innerHTML = "";
+    container.classList.add("hidden");
+    return;
+  }
+
+  const labelText = t?.optionalChallengeLabel || "Challenge koppelen (optioneel)";
+  const noneText = t?.regularSessionOption || "Geen challenge / losse sessie";
+
+  const optionsHtml = activeChallenges.map(ch => {
+    const id = String(ch.id);
+    const title = escapeHtml(ch.title || ch.name || "Challenge");
+    const unit = ch.unit ? ` (${escapeHtml(ch.unit)})` : "";
+    const selectedAttr = id === String(selectedChallengeId) ? "selected" : "";
+    return `<option value="${escapeHtml(id)}" ${selectedAttr}>${title}${unit}</option>`;
+  }).join("");
+
+  container.innerHTML = `
+    <label for="workoutChallengeSelect" class="block text-xs font-semibold uppercase tracking-wider text-slate-500 mb-1">
+      ${escapeHtml(labelText)}
+    </label>
+    <select id="workoutChallengeSelect" class="w-full px-3.5 py-2.5 rounded-xl border border-slate-200 bg-white text-sm font-medium text-slate-800 focus:outline-none focus:ring-2 focus:ring-emerald-500">
+      <option value="">${escapeHtml(noneText)}</option>
+      ${optionsHtml}
+    </select>
+  `;
+  container.classList.remove("hidden");
+}
 
 window.saveWorkoutLog = async function () {
   const editId = document.getElementById("editWorkoutId")?.value || "";
