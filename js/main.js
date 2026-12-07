@@ -3429,12 +3429,6 @@ function getChallengeTxt() {
 
 function getChallengeMetricMeta(metricType) {
   const tx = getChallengeTxt();
-  const metricOptions = ["steps", "distance_km", "duration_min"]
-  .map((mType) => {
-    const m = getChallengeMetricMeta(mType);
-    return `<option value="${escapeHtml(mType)}">${escapeHtml(m.label)} (${escapeHtml(m.unit)})</option>`;
-  })
-  .join("");
   switch (metricType) {
     case "steps":
       return {
@@ -4223,8 +4217,16 @@ window.renderChallengesSection = function () {
   const allChallenges = Array.isArray(userData.challenges) ? userData.challenges : [];
   const active = allChallenges.filter((c) => c.status !== "archived" && !c.archived);
   const archived = allChallenges.filter((c) => c.status === "archived" || c.archived);
+
   const exerciseOptions = getAllExerciseObjects()
     .map((ex) => `<option value="${escapeHtml(ex.name)}">${escapeHtml(ex.name)} (${escapeHtml(ex.category)})</option>`)
+    .join("");
+
+  const metricOptions = ["steps", "distance_km", "duration_min"]
+    .map((mType) => {
+      const m = getChallengeMetricMeta(mType);
+      return `<option value="${escapeHtml(mType)}">${escapeHtml(m.label)} (${escapeHtml(m.unit)})</option>`;
+    })
     .join("");
 
   const renderCard = (ch) => {
@@ -4285,6 +4287,79 @@ window.renderChallengesSection = function () {
   };
 
   root.innerHTML = `
+    <div class="rounded-2xl bg-white border border-slate-200 p-3.5 space-y-3">
+      <div class="flex items-center justify-between gap-2">
+        <h3 class="text-sm font-extrabold text-slate-900">🏅 ${escapeHtml(tx.heading || "Challenges")}</h3>
+        <button type="button" onclick="toggleNewChallengeForm()" class="px-2.5 py-1 rounded-xl bg-amber-500 hover:bg-amber-600 text-slate-950 text-xs font-extrabold">
+          ${escapeHtml(tx.newChallengeBtn || "+")}
+        </button>
+      </div>
+
+      <div id="newChallengeFormBox" class="hidden rounded-2xl bg-slate-50 border border-slate-200 p-3 space-y-2.5 text-xs">
+        <div class="font-extrabold text-slate-800">${escapeHtml(tx.createTitle || "")}</div>
+        <div>
+          <label class="block text-[11px] font-bold text-slate-600 mb-1">${escapeHtml(tx.titleLabel || "")}</label>
+          <input type="text" id="newChallengeTitleInput" placeholder="${escapeHtml(tx.titlePlaceholder || "")}" class="w-full px-3 py-1.5 rounded-xl bg-white border border-slate-200 text-xs font-bold" />
+        </div>
+        <div class="grid grid-cols-1 sm:grid-cols-2 gap-2">
+          <div>
+            <label class="block text-[11px] font-bold text-slate-600 mb-1">${escapeHtml(tx.exerciseLabel || "")}</label>
+            <select id="newChallengeExerciseSelect" class="w-full px-2.5 py-1.5 rounded-xl bg-white border border-slate-200 text-xs font-bold">
+              ${exerciseOptions}
+            </select>
+          </div>
+          <div>
+            <label class="block text-[11px] font-bold text-slate-600 mb-1">${escapeHtml(tx.metricLabel || "")}</label>
+            <select id="newChallengeMetricSelect" class="w-full px-2.5 py-1.5 rounded-xl bg-white border border-slate-200 text-xs font-bold">
+              ${metricOptions}
+            </select>
+          </div>
+        </div>
+        <div class="grid grid-cols-2 gap-2">
+          <div>
+            <label class="block text-[11px] font-bold text-slate-600 mb-1">${escapeHtml(tx.targetMinutesLabel || "")}</label>
+            <input type="number" id="newChallengeMinutesInput" min="1" placeholder="15" class="w-full px-2.5 py-1.5 rounded-xl bg-white border border-slate-200 text-xs font-bold" />
+          </div>
+          <div>
+            <label class="block text-[11px] font-bold text-slate-600 mb-1">${escapeHtml(tx.targetInclineLabel || "")}</label>
+            <input type="number" id="newChallengeInclineInput" step="0.5" min="0" placeholder="8" class="w-full px-2.5 py-1.5 rounded-xl bg-white border border-slate-200 text-xs font-bold" />
+          </div>
+        </div>
+        <div class="flex justify-end gap-1.5 pt-1">
+          <button type="button" onclick="toggleNewChallengeForm(false)" class="px-3 py-1.5 rounded-xl bg-white border border-slate-200 text-slate-700 font-bold text-xs">
+            ${escapeHtml(tx.cancelBtn || "Cancel")}
+          </button>
+          <button type="button" onclick="createChallengeFromForm()" class="px-3 py-1.5 rounded-xl bg-teal-600 hover:bg-teal-700 text-white font-extrabold text-xs">
+            ${escapeHtml(tx.saveChallengeBtn || "Save")}
+          </button>
+        </div>
+      </div>
+
+      <div class="space-y-2">
+        ${
+          active.length
+            ? active.map(renderCard).join("")
+            : `<p class="text-xs text-slate-400 italic py-2 text-center">${escapeHtml(tx.noActiveChallenges || "")}</p>`
+        }
+      </div>
+
+      ${
+        archived.length
+          ? `<details class="pt-1">
+               <summary class="cursor-pointer text-xs font-bold text-slate-500 hover:text-slate-700">
+                 📦 ${escapeHtml(tx.archivedHeading || "")} (${archived.length})
+               </summary>
+               <div class="space-y-2 mt-2">
+                 ${archived.map(renderCard).join("")}
+               </div>
+             </details>`
+          : ""
+      }
+    </div>
+  `;
+};
+
+root.innerHTML = `
     <div class="rounded-2xl bg-white border border-slate-200 p-3.5 space-y-3">
       <div class="flex items-center justify-between gap-2">
         <h3 class="text-sm font-extrabold text-slate-900">🏅 ${escapeHtml(tx.heading || "Challenges")}</h3>
