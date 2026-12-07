@@ -490,6 +490,13 @@ export const I18N = {
     intRounds: "Rondes",
 intWork: "Inspanning",
 intRest: "Rust",
+  
+metricStepsLabel: "Trappen / treden",
+metricStepsUnit: "trappen",
+metricDistanceLabel: "Afstand",
+metricDistanceUnit: "km",
+metricDurationLabel: "Duur",
+metricDurationUnit: "min",
   },
   en: {
     authSubtitle: "Sign in with your personal Google Account to sync your dashboard, meals, meal preps, cycle, body measurements, and fitness goals securely in the cloud.",
@@ -968,7 +975,13 @@ intRest: "Rust",
     intRounds: "Rounds",
 intWork: "Work",
 intRest: "Rest",
-
+metricStepsLabel: "Steps / stairs",
+metricStepsUnit: "steps",
+metricDistanceLabel: "Distance",
+metricDistanceUnit: "km",
+metricDurationLabel: "Duration",
+metricDurationUnit: "min",
+    
 challenges: {
   heading: "Challenges",
   newChallengeBtn: "+ New challenge",
