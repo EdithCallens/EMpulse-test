@@ -283,6 +283,20 @@ export const I18N = {
       cardio_steps: "Cardio — duur & stappen (continu/interval)",
       cardio_dance: "Cardio — duur & intensiteit (Low/Mod/High)"
     },
+    challenges: {
+  heading: "Challenges",
+  newChallengeBtn: "+ Nieuwe challenge",
+  createTitle: "Nieuwe challenge aanmaken",
+  titleLabel: "Naam van de challenge",
+  titlePlaceholder: "Bijv. 30 dagen 10 km wandelen",
+  metricLabel: "Type doel",
+  targetMinutesLabel: "Doel (minuten)",
+  targetInclineLabel: "Doel helling (%)",
+  cancelBtn: "Annuleren",
+  saveChallengeBtn: "Challenge opslaan",
+  toastChallengeSaved: "Challenge opgeslagen!",
+  toastChallengeArchived: "Challenge gearchiveerd."
+},
     cycleTitle: "Menstruatiecyclus & Hormonale Impact",
     cycleSub: "Begrijp de invloed van je cyclusfase op kracht, hongergevoel, vochtretentie en de weegschaal.",
     logCycleBtn: "+ Start menstruatie loggen",
@@ -473,6 +487,9 @@ export const I18N = {
     regularSessionOption: "— Gewone sessie (geen challenge) —",
     placeholderSteps: "Bijv. 1250",
     placeholderDistance: "Bijv. 2.4",
+    intRounds: "Rondes",
+intWork: "Inspanning",
+intRest: "Rust",
   },
   en: {
     authSubtitle: "Sign in with your personal Google Account to sync your dashboard, meals, meal preps, cycle, body measurements, and fitness goals securely in the cloud.",
@@ -948,6 +965,24 @@ export const I18N = {
     regularSessionOption: "— Regular session (no challenge) —",
     placeholderSteps: "E.g. 1250",
     placeholderDistance: "E.g. 2.4",
+    intRounds: "Rounds",
+intWork: "Work",
+intRest: "Rest",
+
+challenges: {
+  heading: "Challenges",
+  newChallengeBtn: "+ New challenge",
+  createTitle: "Create new challenge",
+  titleLabel: "Challenge title",
+  titlePlaceholder: "E.g. 30 days 10 km walking",
+  metricLabel: "Goal type",
+  targetMinutesLabel: "Target (minutes)",
+  targetInclineLabel: "Target incline (%)",
+  cancelBtn: "Cancel",
+  saveChallengeBtn: "Save challenge",
+  toastChallengeSaved: "Challenge saved!",
+  toastChallengeArchived: "Challenge archived."
+},
   }
 };
 
