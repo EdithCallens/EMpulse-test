@@ -21,7 +21,7 @@ jobs:
       - name: Checkout productie repository
         uses: actions/checkout@v4
         with:
-          repository: edithcallens/EMpulse
+          repository: EdithCallens/EMpulse
           token: ${{ secrets.PROD_REPO_TOKEN }}
           path: prod-repo
           fetch-depth: 0
@@ -31,11 +31,12 @@ jobs:
           rsync -av --delete \
             --exclude='.git/' \
             --exclude='.github/' \
-            --exclude='config/firebase.js'
-            test-repo/ prod-repo/
+            ./test-repo/ ./prod-repo/
 
       - name: Commit en push naar productie
         working-directory: prod-repo
+        env:
+          COMMIT_MSG: ${{ inputs.commit_message }}
         run: |
           git config user.name "github-actions[bot]"
           git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
@@ -43,6 +44,6 @@ jobs:
           if git diff --staged --quiet; then
             echo "Geen wijzigingen om naar productie te pushen."
           else
-            git commit -m "${{ inputs.commit_message }}"
+            git commit -m "$COMMIT_MSG"
             git push origin main
           fi
