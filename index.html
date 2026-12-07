@@ -724,7 +724,7 @@
     </div>
   </div>
 
-  <!-- 4. SETTINGS MODAL -->
+<!-- 4. SETTINGS MODAL -->
   <div id="settingsModal" class="hidden fixed inset-0 z-50 bg-slate-900/60 backdrop-blur-xs flex items-end sm:items-center justify-center p-0 sm:p-4">
     <div class="bg-white w-full max-w-lg rounded-t-3xl sm:rounded-3xl p-5 max-h-[92vh] overflow-y-auto space-y-5 shadow-2xl">
       <div class="flex items-center justify-between">
@@ -823,13 +823,23 @@
         </div>
       </div>
 
+      <div class="rounded-2xl bg-indigo-50/70 p-4 border border-indigo-200/80 flex items-center justify-between gap-3">
+        <div class="space-y-0.5">
+          <h4 id="lblHelpCardTitle" class="text-xs font-extrabold text-indigo-950 uppercase">Help &amp; Data-overzicht</h4>
+          <p id="lblHelpCardDesc" class="text-[11px] text-indigo-800">Handleiding, veelgestelde vragen en waar gegevens worden opgeslagen.</p>
+        </div>
+        <a href="./help.html" id="btnOpenHelpPage"
+           class="shrink-0 px-3.5 py-2 rounded-xl bg-indigo-600 hover:bg-indigo-700 text-white text-xs font-bold transition shadow-xs">
+          Openen →
+        </a>
+      </div>
+
       <div class="flex gap-2">
         <button onclick="closeModal('settingsModal')" class="flex-1 py-3 rounded-2xl bg-slate-100 text-slate-700 font-bold text-sm" id="btnSettingsCancel"></button>
         <button onclick="saveSettingsModal()" class="flex-1 py-3 rounded-2xl bg-teal-600 text-white font-bold text-sm shadow" id="btnSettingsSave"></button>
       </div>
     </div>
   </div>
-
   <!-- 5. AI LABEL SCANNER MODAL -->
   <div id="scannerModal" class="hidden fixed inset-0 z-50 bg-slate-900/60 backdrop-blur-xs flex items-end sm:items-center justify-center p-0 sm:p-4">
     <div class="bg-white w-full max-w-lg rounded-t-3xl sm:rounded-3xl p-5 max-h-[90vh] overflow-y-auto space-y-4 shadow-2xl">

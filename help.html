@@ -1,0 +1,568 @@
+<!DOCTYPE html>
+<html lang="nl">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>EMpulse — Help &amp; Data-overzicht</title>
+  <script src="https://cdn.tailwindcss.com"></script>
+  <link rel="preconnect" href="https://fonts.googleapis.com" />
+  <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin />
+  <link href="https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600;700;800&display=swap" rel="stylesheet" />
+  <style>
+    body {
+      font-family: 'Inter', -apple-system, BlinkMacSystemFont, sans-serif;
+      background-color: #f8fafc;
+      color: #0f172a;
+    }
+    details > summary {
+      list-style: none;
+    }
+    details > summary::-webkit-details-marker {
+      display: none;
+    }
+    details[open] summary .chevron {
+      transform: rotate(180deg);
+    }
+    .chevron {
+      transition: transform 0.2s ease;
+    }
+  </style>
+</head>
+<body class="min-h-screen pb-16">
+  <!-- Top Header -->
+  <header class="sticky top-0 z-30 bg-white/95 backdrop-blur border-b border-slate-200">
+    <div class="max-w-4xl mx-auto px-4 py-3.5 flex items-center justify-between gap-3">
+      <div class="flex items-center gap-3">
+        <a href="./index.html" id="backLink"
+           class="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-xl bg-slate-100 hover:bg-slate-200 text-slate-700 text-sm font-semibold transition">
+          <span>←</span>
+          <span data-i18n="backBtn">Terug naar app</span>
+        </a>
+        <div>
+          <h1 class="text-lg sm:text-xl font-extrabold tracking-tight text-slate-900" data-i18n="pageTitle">
+            EMpulse Help &amp; Uitleg
+          </h1>
+          <p class="text-xs text-slate-500" data-i18n="pageSubtitle">
+            Handleiding, veelgestelde vragen &amp; overzicht van gegevensopslag
+          </p>
+        </div>
+      </div>
+
+      <!-- Language Switch -->
+      <div class="inline-flex rounded-xl bg-slate-100 p-1 border border-slate-200">
+        <button type="button" id="btnLangNl" onclick="switchHelpLang('nl')"
+                class="px-2.5 py-1 rounded-lg text-xs font-bold transition bg-white text-slate-900 shadow-sm">
+          NL
+        </button>
+        <button type="button" id="btnLangEn" onclick="switchHelpLang('en')"
+                class="px-2.5 py-1 rounded-lg text-xs font-bold transition text-slate-500 hover:text-slate-800">
+          EN
+        </button>
+      </div>
+    </div>
+  </header>
+
+  <main class="max-w-4xl mx-auto px-4 pt-6 space-y-8">
+    <!-- Quick Navigation Pills -->
+    <nav class="flex flex-wrap gap-2">
+      <a href="#snelstart" class="px-3 py-1.5 rounded-full bg-emerald-50 text-emerald-700 border border-emerald-200 text-xs font-semibold hover:bg-emerald-100 transition" data-i18n="navStart">🚀 Snelstart &amp; Installatie</a>
+      <a href="#onderdelen" class="px-3 py-1.5 rounded-full bg-sky-50 text-sky-700 border border-sky-200 text-xs font-semibold hover:bg-sky-100 transition" data-i18n="navModules">🧭 Alle onderdelen uitgelegd</a>
+      <a href="#faq" class="px-3 py-1.5 rounded-full bg-amber-50 text-amber-700 border border-amber-200 text-xs font-semibold hover:bg-amber-100 transition" data-i18n="navFaq">❓ Veelgestelde vragen</a>
+      <a href="#data-opslag" class="px-3 py-1.5 rounded-full bg-indigo-50 text-indigo-700 border border-indigo-200 text-xs font-semibold hover:bg-indigo-100 transition" data-i18n="navData">🗄️ Waar &amp; hoe wordt data opgeslagen?</a>
+    </nav>
+
+    <!-- Search Bar -->
+    <div class="relative">
+      <input type="search" id="helpSearchInput" oninput="filterHelpSections()"
+             placeholder="Zoek in de handleiding (bijv. favorieten, cyclus, PR, backup, Firebase...)"
+             data-i18n-placeholder="searchPlaceholder"
+             class="w-full px-4 py-3 pl-10 rounded-2xl bg-white border border-slate-200 shadow-sm text-sm focus:outline-none focus:ring-2 focus:ring-emerald-500" />
+      <span class="absolute left-3.5 top-3.5 text-slate-400 text-sm">🔍</span>
+    </div>
+
+    <!-- SECTION 1: SNELSTART & INSTALLATIE -->
+    <section id="snelstart" class="help-card bg-white rounded-3xl border border-slate-200 p-5 sm:p-6 shadow-sm space-y-4">
+      <div class="flex items-center gap-2.5">
+        <span class="w-9 h-9 rounded-2xl bg-emerald-100 text-emerald-700 flex items-center justify-center text-lg">🚀</span>
+        <div>
+          <h2 class="text-base sm:text-lg font-extrabold text-slate-900" data-i18n="sec1Title">1. Snelstart &amp; Installeren als App (PWA)</h2>
+          <p class="text-xs text-slate-500" data-i18n="sec1Sub">Gebruik EMpulse op volledig scherm op je smartphone of laptop</p>
+        </div>
+      </div>
+
+      <div class="grid sm:grid-cols-2 gap-4 text-sm text-slate-700">
+        <div class="rounded-2xl bg-slate-50 border border-slate-200/80 p-4 space-y-2">
+          <h3 class="font-bold text-slate-900" data-i18n="androidTitle">📱 Android / Samsung (Chrome &amp; Samsung Internet)</h3>
+          <ol class="list-decimal list-inside space-y-1 text-xs sm:text-sm text-slate-600" data-i18n-html="androidSteps">
+            <li>Open EMpulse in <strong>Google Chrome</strong> of <strong>Samsung Internet</strong>.</li>
+            <li>Tik rechtsboven op <strong>⋮</strong> (Chrome) of rechtsonder op <strong>≡</strong> (Samsung Internet).</li>
+            <li>Kies <strong>App installeren</strong> of <strong>Toevoegen aan startscherm</strong>.</li>
+            <li>Bevestig met <strong>Installeren</strong>. De app opent voortaan zonder adresbalk.</li>
+          </ol>
+        </div>
+
+        <div class="rounded-2xl bg-slate-50 border border-slate-200/80 p-4 space-y-2">
+          <h3 class="font-bold text-slate-900" data-i18n="iosTitle">🍎 iPhone / iPad (Safari)</h3>
+          <ol class="list-decimal list-inside space-y-1 text-xs sm:text-sm text-slate-600" data-i18n-html="iosSteps">
+            <li>Open EMpulse in <strong>Safari</strong> (niet binnen een chat-app zoals WhatsApp/Messenger).</li>
+            <li>Tik onderaan op het <strong>Deel-icoon</strong> (vierkantje met pijltje omhoog).</li>
+            <li>Scroll omlaag en tik op <strong>Zet op beginscherm</strong>.</li>
+            <li>Tik rechtsboven op <strong>Voeg toe</strong>.</li>
+          </ol>
+        </div>
+      </div>
+
+      <div class="rounded-2xl bg-emerald-50/70 border border-emerald-200 p-3.5 text-xs sm:text-sm text-emerald-900" data-i18n-html="firstStepsTip">
+        <strong>Eerste keer inloggen:</strong> Meld je eenmalig aan met je Google-account. Stel daarna bij <strong>Instellingen (⚙️)</strong> je dagelijkse calorie-, macro-, water- en stappendoelen in en kies je gewenste maaltijdmomenten.
+      </div>
+    </section>
+
+    <!-- SECTION 2: ALLE ONDERDELEN UITGELEGD -->
+    <section id="onderdelen" class="help-card bg-white rounded-3xl border border-slate-200 p-5 sm:p-6 shadow-sm space-y-4">
+      <div class="flex items-center gap-2.5">
+        <span class="w-9 h-9 rounded-2xl bg-sky-100 text-sky-700 flex items-center justify-center text-lg">🧭</span>
+        <div>
+          <h2 class="text-base sm:text-lg font-extrabold text-slate-900" data-i18n="sec2Title">2. Alle onderdelen van EMpulse uitgelegd</h2>
+          <p class="text-xs text-slate-500" data-i18n="sec2Sub">Overzicht van alle tabbladen en slimme functies</p>
+        </div>
+      </div>
+
+      <div class="grid sm:grid-cols-2 gap-4">
+        <div class="rounded-2xl border border-slate-200 p-4 space-y-1.5">
+          <h3 class="font-bold text-slate-900 text-sm" data-i18n="modDashTitle">📊 Dashboard &amp; Dagscore</h3>
+          <p class="text-xs sm:text-sm text-slate-600" data-i18n="modDashDesc">
+            Toont je dagelijkse calorie- en macrobalans (eiwitten, koolhydraten, vetten, vezels), waterinname, stappen, actieve streak en persoonlijke doelen. Via de instellingen kies je welke widgets zichtbaar zijn.
+          </p>
+        </div>
+
+        <div class="rounded-2xl border border-slate-200 p-4 space-y-1.5">
+          <h3 class="font-bold text-slate-900 text-sm" data-i18n="modFoodTitle">🥗 Voedingsdagboek &amp; ⭐ Favorieten</h3>
+          <p class="text-xs sm:text-sm text-slate-600" data-i18n="modFoodDesc">
+            Log voeding per maaltijdmoment (zoals Ontbijt, Lunch, Diner, Snacks). Eet je vaak dezelfde combinatie? Bewaar een eetmoment met één tik als <strong>⭐ Favoriet</strong> en voeg het een volgende dag direct vanuit het tabblad <em>Favorieten</em> toe.
+          </p>
+        </div>
+
+        <div class="rounded-2xl border border-slate-200 p-4 space-y-1.5">
+          <h3 class="font-bold text-slate-900 text-sm" data-i18n="modPrepTitle">🥡 Meal Prep &amp; Voorraadbeheer</h3>
+          <p class="text-xs sm:text-sm text-slate-600" data-i18n="modPrepDesc">
+            Stel samengestelde gerechten of meal-prep porties samen en verdeel ze over <strong>Koelkast</strong>, <strong>Diepvries</strong> of <strong>Voorraadkast</strong>. Wanneer je een item vanuit je voorraad logt in je dagboek, wordt het gewicht automatisch afgetrokken (en hersteld als je het verwijdert).
+          </p>
+        </div>
+
+        <div class="rounded-2xl border border-slate-200 p-4 space-y-1.5">
+          <h3 class="font-bold text-slate-900 text-sm" data-i18n="modSportTitle">🏋️ Trainingen, Routines &amp; PR's</h3>
+          <p class="text-xs sm:text-sm text-slate-600" data-i18n="modSportDesc">
+            Log losse kracht- en cardio-oefeningen of start een opgeslagen trainingsroutine. EMpulse berekent automatisch het hoogste gewicht per oefening als <strong>Personal Record (PR)</strong> en maakt een schatting van je verbrande kilocalorieën.
+          </p>
+        </div>
+
+        <div class="rounded-2xl border border-slate-200 p-4 space-y-1.5">
+          <h3 class="font-bold text-slate-900 text-sm" data-i18n="modBodyTitle">⚖️ Body, Grafieken &amp; Cycluscontext</h3>
+          <p class="text-xs sm:text-sm text-slate-600" data-i18n="modBodyDesc">
+            Gebruik de aparte knoppen <strong>+ Gewicht</strong> en <strong>+ Centimeters</strong> om snel te meten zonder telkens alles in te vullen. Bekijk je voortgang in interactieve grafieken voor gewicht (met cyclusfasen op de achtergrond), omtrekmaten én PR-progressie per krachtoefening.
+          </p>
+        </div>
+
+        <div class="rounded-2xl border border-slate-200 p-4 space-y-1.5">
+          <h3 class="font-bold text-slate-900 text-sm" data-i18n="modDbTitle">🏷️ Productdatabase &amp; AI-labelscanner</h3>
+          <p class="text-xs sm:text-sm text-slate-600" data-i18n="modDbDesc">
+            Zoek in honderden basisproducten of voeg zelf nieuwe producten toe. Met een persoonlijke Gemini API-sleutel (in te stellen bij Instellingen) kun je een foto van een voedingsetiket scannen om de waarden per 100g automatisch in te vullen.
+          </p>
+        </div>
+      </div>
+    </section>
+
+    <!-- SECTION 3: VEELGESTELDE VRAGEN (FAQ) -->
+    <section id="faq" class="help-card bg-white rounded-3xl border border-slate-200 p-5 sm:p-6 shadow-sm space-y-4">
+      <div class="flex items-center gap-2.5">
+        <span class="w-9 h-9 rounded-2xl bg-amber-100 text-amber-700 flex items-center justify-center text-lg">❓</span>
+        <div>
+          <h2 class="text-base sm:text-lg font-extrabold text-slate-900" data-i18n="sec3Title">3. Veelgestelde vragen &amp; tips</h2>
+          <p class="text-xs text-slate-500" data-i18n="sec3Sub">Klik op een vraag om het antwoord te openen</p>
+        </div>
+      </div>
+
+      <div class="divide-y divide-slate-200 border border-slate-200 rounded-2xl overflow-hidden">
+        <details class="group p-4 bg-white open:bg-slate-50/60">
+          <summary class="flex items-center justify-between cursor-pointer font-bold text-sm text-slate-900">
+            <span data-i18n="faq1Q">Waarom verschijnt een oefening nog niet in de PR-progressiegrafiek?</span>
+            <span class="chevron text-slate-400 ml-2">▼</span>
+          </summary>
+          <p class="mt-2.5 text-xs sm:text-sm text-slate-600 leading-relaxed" data-i18n="faq1A">
+            Om een lijn met progressie te kunnen tekenen, heeft EMpulse voor die krachtoefening metingen op <strong>minimaal 2 verschillende dagen</strong> nodig met een gewicht groter dan 0 kg. Cardio-oefeningen worden automatisch uitgesloten van deze kracht-PR grafiek.
+          </p>
+        </details>
+
+        <details class="group p-4 bg-white open:bg-slate-50/60">
+          <summary class="flex items-center justify-between cursor-pointer font-bold text-sm text-slate-900">
+            <span data-i18n="faq2Q">Ik zie een update nog niet in mijn geïnstalleerde app. Hoe ververs ik?</span>
+            <span class="chevron text-slate-400 ml-2">▼</span>
+          </summary>
+          <p class="mt-2.5 text-xs sm:text-sm text-slate-600 leading-relaxed" data-i18n="faq2A">
+            Omdat een web-app bestanden lokaal bewaart om snel te starten, helpt het om de app volledig weg te vegen uit je openstaande apps en opnieuw te openen. Werkt dat nog niet? Open EMpulse dan één keer in je browser en ververs de pagina. Je gegevens blijven altijd veilig bewaard in de cloud.
+          </p>
+        </details>
+
+        <details class="group p-4 bg-white open:bg-slate-50/60">
+          <summary class="flex items-center justify-between cursor-pointer font-bold text-sm text-slate-900">
+            <span data-i18n="faq3Q">Kan ik mijn gegevens meenemen naar een andere telefoon of laptop?</span>
+            <span class="chevron text-slate-400 ml-2">▼</span>
+          </summary>
+          <p class="mt-2.5 text-xs sm:text-sm text-slate-600 leading-relaxed" data-i18n="faq3A">
+            Ja! Zodra je op een ander toestel inlogt met hetzelfde Google-account, worden al jouw dagboeklogs, gewichten, maten, voorraad, routines en instellingen automatisch uit Firebase opgehaald. Enkel je gekozen taal en eventuele Gemini API-sleutel staan per toestel lokaal opgeslagen.
+          </p>
+        </details>
+
+        <details class="group p-4 bg-white open:bg-slate-50/60">
+          <summary class="flex items-center justify-between cursor-pointer font-bold text-sm text-slate-900">
+            <span data-i18n="faq4Q">Hoe kan ik zelf een reservekopie (backup) downloaden?</span>
+            <span class="chevron text-slate-400 ml-2">▼</span>
+          </summary>
+          <p class="mt-2.5 text-xs sm:text-sm text-slate-600 leading-relaxed" data-i18n="faq4A">
+            In het instellingenmenu (⚙️) kun je een volledige JSON-export downloaden met al jouw gebruikersgegevens en zelf toegevoegde producten. Bewaar dit bestand op je toestel of Google Drive als extra persoonlijke back-up.
+          </p>
+        </details>
+      </div>
+    </section>
+
+    <!-- SECTION 4: OVERZICHT VAN DATA-OPSLAG -->
+    <section id="data-opslag" class="help-card bg-white rounded-3xl border border-slate-200 p-5 sm:p-6 shadow-sm space-y-5">
+      <div class="flex items-center gap-2.5">
+        <span class="w-9 h-9 rounded-2xl bg-indigo-100 text-indigo-700 flex items-center justify-center text-lg">🗄️</span>
+        <div>
+          <h2 class="text-base sm:text-lg font-extrabold text-slate-900" data-i18n="sec4Title">4. Transparant overzicht: waar &amp; hoe wordt data opgeslagen?</h2>
+          <p class="text-xs text-slate-500" data-i18n="sec4Sub">De technische architectuur van EMpulse in 4 duidelijke lagen</p>
+        </div>
+      </div>
+
+      <div class="grid gap-4">
+        <!-- Layer 1 -->
+        <div class="rounded-2xl border-l-4 border-l-emerald-500 border border-slate-200 bg-slate-50/60 p-4 space-y-2">
+          <div class="flex flex-wrap items-center justify-between gap-2">
+            <h3 class="font-extrabold text-sm sm:text-base text-slate-900" data-i18n="layer1Title">1. Lokaal op het toestel (localStorage &amp; browser-cache)</h3>
+            <span class="px-2.5 py-0.5 rounded-full text-[11px] font-bold bg-emerald-100 text-emerald-800" data-i18n="layer1Badge">Alleen op dit apparaat</span>
+          </div>
+          <ul class="list-disc list-inside space-y-1 text-xs sm:text-sm text-slate-700" data-i18n-html="layer1List">
+            <li><strong>Taalvoorkeur (<code>empulse_lang</code>):</strong> Bewaart of je de interface in het Nederlands (<code>nl</code>) of Engels (<code>en</code>) bekijkt.</li>
+            <li><strong>Offline reservekopie (<code>empulse_v4_&lt;uid&gt;</code>):</strong> Lokale cache van jouw persoonlijke profiel- en dagboekdata als snelle terugvaloptie bij wegvallend internet.</li>
+            <li><strong>Persoonlijke Gemini API-sleutel (<code>empulse_gemini_api_key</code>):</strong> Wordt uitsluitend lokaal op jouw toestel bewaard voor de AI-labelscanner en nooit gedeeld met andere gebruikers of de cloud.</li>
+            <li><strong>PWA-bestanden:</strong> HTML-, JS- en opmaakbestanden worden door de browser gecachet voor snelle laadtijden.</li>
+          </ul>
+        </div>
+
+        <!-- Layer 2 -->
+        <div class="rounded-2xl border-l-4 border-l-sky-500 border border-slate-200 bg-slate-50/60 p-4 space-y-2">
+          <div class="flex flex-wrap items-center justify-between gap-2">
+            <h3 class="font-extrabold text-sm sm:text-base text-slate-900" data-i18n="layer2Title">2. In Firebase op gebruikersniveau (users/&lt;uid&gt;)</h3>
+            <span class="px-2.5 py-0.5 rounded-full text-[11px] font-bold bg-sky-100 text-sky-800" data-i18n="layer2Badge">Privé per gebruiker (Cloud)</span>
+          </div>
+          <ul class="list-disc list-inside space-y-1 text-xs sm:text-sm text-slate-700" data-i18n-html="layer2List">
+            <li><strong>Profiel &amp; doelen:</strong> Jouw calorie-, macro-, water- en stappendoelen, maaltijdsleuven (<code>mealSlots</code>), zichtbare dashboard-widgets en cyclusgegevens.</li>
+            <li><strong>Dagelijkse logs &amp; metingen:</strong> Alle ingevoerde maaltijden per datum, gewichtsmetingen, lichaamsmaten in centimeters en trainingen (inclusief sets, gewichten en PR's).</li>
+            <li><strong>Voorraad, meal prep &amp; favorieten:</strong> Jouw koelkast-, diepvries- en voorraadkastitems, samengestelde meal-prep recepten, eigen doelen en <strong>⭐ Favoriete maaltijden</strong>.</li>
+            <li><strong>Eigen producten (<code>customProducts</code>):</strong> Producten die je zelf hebt aangemaakt of bewerkt.</li>
+          </ul>
+        </div>
+
+        <!-- Layer 3 -->
+        <div class="rounded-2xl border-l-4 border-l-amber-500 border border-slate-200 bg-slate-50/60 p-4 space-y-2">
+          <div class="flex flex-wrap items-center justify-between gap-2">
+            <h3 class="font-extrabold text-sm sm:text-base text-slate-900" data-i18n="layer3Title">3. In Firebase voor alle ingelogde gebruikers (shared_products &amp; shared_exercises)</h3>
+            <span class="px-2.5 py-0.5 rounded-full text-[11px] font-bold bg-amber-100 text-amber-800" data-i18n="layer3Badge">Gedeelde Cloud-bibliotheek</span>
+          </div>
+          <ul class="list-disc list-inside space-y-1 text-xs sm:text-sm text-slate-700" data-i18n-html="layer3List">
+            <li><strong>Gedeelde producten (<code>shared_products</code>):</strong> Wanneer een gebruiker een nieuw product toevoegt of bewaart, wordt dit ook in deze gedeelde collectie geplaatst zodat alle gebruikers er direct gebruik van kunnen maken.</li>
+            <li><strong>Gedeelde oefeningen (<code>shared_exercises</code> / <code>exercises</code>):</strong> Aanvullende kracht- en cardio-oefeningen in de cloud die bij het opstarten voor iedereen worden ingeladen.</li>
+          </ul>
+        </div>
+
+        <!-- Layer 4 -->
+        <div class="rounded-2xl border-l-4 border-l-indigo-500 border border-slate-200 bg-slate-50/60 p-4 space-y-2">
+          <div class="flex flex-wrap items-center justify-between gap-2">
+            <h3 class="font-extrabold text-sm sm:text-base text-slate-900" data-i18n="layer4Title">4. Vast ingeladen vanuit de applicatiebestanden (.js)</h3>
+            <span class="px-2.5 py-0.5 rounded-full text-[11px] font-bold bg-indigo-100 text-indigo-800" data-i18n="layer4Badge">Standaard in de app-code</span>
+          </div>
+          <ul class="list-disc list-inside space-y-1 text-xs sm:text-sm text-slate-700" data-i18n-html="layer4List">
+            <li><strong>Basis productcatalogus (<code>data/products.js</code>):</strong> De vaste startlijst met honderden standaardproducten en voedingswaarden wordt bij elke start ingeladen; cloud- en eigen producten worden daarbovenop samengevoegd.</li>
+            <li><strong>Vertalingen &amp; categorieën (<code>data/i18n.js</code>):</strong> Alle Nederlandse en Engelse interface-teksten en categorienormalisaties.</li>
+            <li><strong>App-logica &amp; standaard oefeningen (<code>main.js</code> &amp; <code>data/exercises.js</code>):</strong> Berekeningen voor macro's, grafieken, dagscores, voorraad-aftrek en de standaard oefeningenbibliotheek.</li>
+          </ul>
+        </div>
+      </div>
+
+      <!-- Summary Table -->
+      <div class="overflow-x-auto rounded-2xl border border-slate-200">
+        <table class="w-full text-left border-collapse text-xs sm:text-sm">
+          <thead>
+            <tr class="bg-slate-100 text-slate-800 border-b border-slate-200">
+              <th class="py-2.5 px-3 font-bold" data-i18n="tblCol1">Opslaglaag</th>
+              <th class="py-2.5 px-3 font-bold" data-i18n="tblCol2">Locatie / Sleutel</th>
+              <th class="py-2.5 px-3 font-bold" data-i18n="tblCol3">Zichtbaarheid</th>
+              <th class="py-2.5 px-3 font-bold" data-i18n="tblCol4">Blijft bewaard bij nieuw toestel?</th>
+            </tr>
+          </thead>
+          <tbody class="divide-y divide-slate-200 bg-white text-slate-700">
+            <tr>
+              <td class="py-2.5 px-3 font-semibold" data-i18n="tblR1C1">1. Lokaal toestel</td>
+              <td class="py-2.5 px-3"><code>localStorage</code></td>
+              <td class="py-2.5 px-3" data-i18n="tblR1C3">Alleen dit apparaat</td>
+              <td class="py-2.5 px-3" data-i18n="tblR1C4">Nee (toestelgebonden)</td>
+            </tr>
+            <tr>
+              <td class="py-2.5 px-3 font-semibold" data-i18n="tblR2C1">2. Firebase Gebruiker</td>
+              <td class="py-2.5 px-3"><code>users/&lt;uid&gt;</code></td>
+              <td class="py-2.5 px-3" data-i18n="tblR2C3">Alleen jouw account</td>
+              <td class="py-2.5 px-3" data-i18n="tblR2C4">Ja, automatisch na inloggen</td>
+            </tr>
+            <tr>
+              <td class="py-2.5 px-3 font-semibold" data-i18n="tblR3C1">3. Firebase Gedeeld</td>
+              <td class="py-2.5 px-3"><code>shared_products</code> / <code>shared_exercises</code></td>
+              <td class="py-2.5 px-3" data-i18n="tblR3C3">Alle EMpulse-gebruikers</td>
+              <td class="py-2.5 px-3" data-i18n="tblR3C4">Ja, voor iedereen</td>
+            </tr>
+            <tr>
+              <td class="py-2.5 px-3 font-semibold" data-i18n="tblR4C1">4. Codebestanden</td>
+              <td class="py-2.5 px-3"><code>products.js</code>, <code>i18n.js</code>, <code>main.js</code></td>
+              <td class="py-2.5 px-3" data-i18n="tblR4C3">Alle EMpulse-gebruikers</td>
+              <td class="py-2.5 px-3" data-i18n="tblR4C4">Ja, vast onderdeel van de app</td>
+            </tr>
+          </tbody>
+        </table>
+      </div>
+    </section>
+  </main>
+
+  <script>
+    const HELP_I18N = {
+      nl: {
+        backBtn: "Terug naar app",
+        pageTitle: "EMpulse Help & Uitleg",
+        pageSubtitle: "Handleiding, veelgestelde vragen & overzicht van gegevensopslag",
+        navStart: "🚀 Snelstart & Installatie",
+        navModules: "🧭 Alle onderdelen uitgelegd",
+        navFaq: "❓ Veelgestelde vragen",
+        navData: "🗄️ Waar & hoe wordt data opgeslagen?",
+        searchPlaceholder: "Zoek in de handleiding (bijv. favorieten, cyclus, PR, backup, Firebase...)",
+        sec1Title: "1. Snelstart & Installeren als App (PWA)",
+        sec1Sub: "Gebruik EMpulse op volledig scherm op je smartphone of laptop",
+        androidTitle: "📱 Android / Samsung (Chrome & Samsung Internet)",
+        androidSteps: `
+          <li>Open EMpulse in <strong>Google Chrome</strong> of <strong>Samsung Internet</strong>.</li>
+          <li>Tik rechtsboven op <strong>⋮</strong> (Chrome) of rechtsonder op <strong>≡</strong> (Samsung Internet).</li>
+          <li>Kies <strong>App installeren</strong> of <strong>Toevoegen aan startscherm</strong>.</li>
+          <li>Bevestig met <strong>Installeren</strong>. De app opent voortaan zonder adresbalk.</li>`,
+        iosTitle: "🍎 iPhone / iPad (Safari)",
+        iosSteps: `
+          <li>Open EMpulse in <strong>Safari</strong> (niet binnen een chat-app zoals WhatsApp/Messenger).</li>
+          <li>Tik onderaan op het <strong>Deel-icoon</strong> (vierkantje met pijltje omhoog).</li>
+          <li>Scroll omlaag en tik op <strong>Zet op beginscherm</strong>.</li>
+          <li>Tik rechtsboven op <strong>Voeg toe</strong>.</li>`,
+        firstStepsTip: `<strong>Eerste keer inloggen:</strong> Meld je eenmalig aan met je Google-account. Stel daarna bij <strong>Instellingen (⚙️)</strong> je dagelijkse calorie-, macro-, water- en stappendoelen in en kies je gewenste maaltijdmomenten.`,
+        sec2Title: "2. Alle onderdelen van EMpulse uitgelegd",
+        sec2Sub: "Overzicht van alle tabbladen en slimme functies",
+        modDashTitle: "📊 Dashboard & Dagscore",
+        modDashDesc: "Toont je dagelijkse calorie- en macrobalans (eiwitten, koolhydraten, vetten, vezels), waterinname, stappen, actieve streak en persoonlijke doelen. Via de instellingen kies je welke widgets zichtbaar zijn.",
+        modFoodTitle: "🥗 Voedingsdagboek & ⭐ Favorieten",
+        modFoodDesc: "Log voeding per maaltijdmoment (zoals Ontbijt, Lunch, Diner, Snacks). Eet je vaak dezelfde combinatie? Bewaar een eetmoment met één tik als ⭐ Favoriet en voeg het een volgende dag direct vanuit het tabblad Favorieten toe.",
+        modPrepTitle: "🥡 Meal Prep & Voorraadbeheer",
+        modPrepDesc: "Stel samengestelde gerechten of meal-prep porties samen en verdeel ze over Koelkast, Diepvries of Voorraadkast. Wanneer je een item vanuit je voorraad logt in je dagboek, wordt het gewicht automatisch afgetrokken (en hersteld als je het verwijdert).",
+        modSportTitle: "🏋️ Trainingen, Routines & PR's",
+        modSportDesc: "Log losse kracht- en cardio-oefeningen of start een opgeslagen trainingsroutine. EMpulse berekent automatisch het hoogste gewicht per oefening als Personal Record (PR) en maakt een schatting van je verbrande kilocalorieën.",
+        modBodyTitle: "⚖️ Body, Grafieken & Cycluscontext",
+        modBodyDesc: "Gebruik de aparte knoppen + Gewicht en + Centimeters om snel te meten zonder telkens alles in te vullen. Bekijk je voortgang in interactieve grafieken voor gewicht (met cyclusfasen op de achtergrond), omtrekmaten én PR-progressie per krachtoefening.",
+        modDbTitle: "🏷️ Productdatabase & AI-labelscanner",
+        modDbDesc: "Zoek in honderden basisproducten of voeg zelf nieuwe producten toe. Met een persoonlijke Gemini API-sleutel (in te stellen bij Instellingen) kun je een foto van een voedingsetiket scannen om de waarden per 100g automatisch in te vullen.",
+        sec3Title: "3. Veelgestelde vragen & tips",
+        sec3Sub: "Klik op een vraag om het antwoord te openen",
+        faq1Q: "Waarom verschijnt een oefening nog niet in de PR-progressiegrafiek?",
+        faq1A: "Om een lijn met progressie te kunnen tekenen, heeft EMpulse voor die krachtoefening metingen op minimaal 2 verschillende dagen nodig met een gewicht groter dan 0 kg. Cardio-oefeningen worden automatisch uitgesloten van deze kracht-PR grafiek.",
+        faq2Q: "Ik zie een update nog niet in mijn geïnstalleerde app. Hoe ververs ik?",
+        faq2A: "Omdat een web-app bestanden lokaal bewaart om snel te starten, helpt het om de app volledig weg te vegen uit je openstaande apps en opnieuw te openen. Werkt dat nog niet? Open EMpulse dan één keer in je browser en ververs de pagina. Je gegevens blijven altijd veilig bewaard in de cloud.",
+        faq3Q: "Kan ik mijn gegevens meenemen naar een andere telefoon of laptop?",
+        faq3A: "Ja! Zodra je op een ander toestel inlogt met hetzelfde Google-account, worden al jouw dagboeklogs, gewichten, maten, voorraad, routines en instellingen automatisch uit Firebase opgehaald. Enkel je gekozen taal en eventuele Gemini API-sleutel staan per toestel lokaal opgeslagen.",
+        faq4Q: "Hoe kan ik zelf een reservekopie (backup) downloaden?",
+        faq4A: "In het instellingenmenu (⚙️) kun je een volledige JSON-export downloaden met al jouw gebruikersgegevens en zelf toegevoegde producten. Bewaar dit bestand op je toestel of Google Drive als extra persoonlijke back-up.",
+        sec4Title: "4. Transparant overzicht: waar & hoe wordt data opgeslagen?",
+        sec4Sub: "De technische architectuur van EMpulse in 4 duidelijke lagen",
+        layer1Title: "1. Lokaal op het toestel (localStorage & browser-cache)",
+        layer1Badge: "Alleen op dit apparaat",
+        layer1List: `
+          <li><strong>Taalvoorkeur (<code>empulse_lang</code>):</strong> Bewaart of je de interface in het Nederlands (<code>nl</code>) of Engels (<code>en</code>) bekijkt.</li>
+          <li><strong>Offline reservekopie (<code>empulse_v4_&lt;uid&gt;</code>):</strong> Lokale cache van jouw persoonlijke profiel- en dagboekdata als snelle terugvaloptie bij wegvallend internet.</li>
+          <li><strong>Persoonlijke Gemini API-sleutel (<code>empulse_gemini_api_key</code>):</strong> Wordt uitsluitend lokaal op jouw toestel bewaard voor de AI-labelscanner en nooit gedeeld met andere gebruikers of de cloud.</li>
+          <li><strong>PWA-bestanden:</strong> HTML-, JS- en opmaakbestanden worden door de browser gecachet voor snelle laadtijden.</li>`,
+        layer2Title: "2. In Firebase op gebruikersniveau (users/<uid>)",
+        layer2Badge: "Privé per gebruiker (Cloud)",
+        layer2List: `
+          <li><strong>Profiel &amp; doelen:</strong> Jouw calorie-, macro-, water- en stappendoelen, maaltijdsleuven (<code>mealSlots</code>), zichtbare dashboard-widgets en cyclusgegevens.</li>
+          <li><strong>Dagelijkse logs &amp; metingen:</strong> Alle ingevoerde maaltijden per datum, gewichtsmetingen, lichaamsmaten in centimeters en trainingen (inclusief sets, gewichten en PR's).</li>
+          <li><strong>Voorraad, meal prep &amp; favorieten:</strong> Jouw koelkast-, diepvries- en voorraadkastitems, samengestelde meal-prep recepten, eigen doelen en <strong>⭐ Favoriete maaltijden</strong>.</li>
+          <li><strong>Eigen producten (<code>customProducts</code>):</strong> Producten die je zelf hebt aangemaakt of bewerkt.</li>`,
+        layer3Title: "3. In Firebase voor alle ingelogde gebruikers (shared_products & shared_exercises)",
+        layer3Badge: "Gedeelde Cloud-bibliotheek",
+        layer3List: `
+          <li><strong>Gedeelde producten (<code>shared_products</code>):</strong> Wanneer een gebruiker een nieuw product toevoegt of bewaart, wordt dit ook in deze gedeelde collectie geplaatst zodat alle gebruikers er direct gebruik van kunnen maken.</li>
+          <li><strong>Gedeelde oefeningen (<code>shared_exercises</code> / <code>exercises</code>):</strong> Aanvullende kracht- en cardio-oefeningen in de cloud die bij het opstarten voor iedereen worden ingeladen.</li>`,
+        layer4Title: "4. Vast ingeladen vanuit de applicatiebestanden (.js)",
+        layer4Badge: "Standaard in de app-code",
+        layer4List: `
+          <li><strong>Basis productcatalogus (<code>data/products.js</code>):</strong> De vaste startlijst met honderden standaardproducten en voedingswaarden wordt bij elke start ingeladen; cloud- en eigen producten worden daarbovenop samengevoegd.</li>
+          <li><strong>Vertalingen &amp; categorieën (<code>data/i18n.js</code>):</strong> Alle Nederlandse en Engelse interface-teksten en categorienormalisaties.</li>
+          <li><strong>App-logica &amp; standaard oefeningen (<code>main.js</code> &amp; <code>data/exercises.js</code>):</strong> Berekeningen voor macro's, grafieken, dagscores, voorraad-aftrek en de standaard oefeningenbibliotheek.</li>`,
+        tblCol1: "Opslaglaag",
+        tblCol2: "Locatie / Sleutel",
+        tblCol3: "Zichtbaarheid",
+        tblCol4: "Blijft bewaard bij nieuw toestel?",
+        tblR1C1: "1. Lokaal toestel",
+        tblR1C3: "Alleen dit apparaat",
+        tblR1C4: "Nee (toestelgebonden)",
+        tblR2C1: "2. Firebase Gebruiker",
+        tblR2C3: "Alleen jouw account",
+        tblR2C4: "Ja, automatisch na inloggen",
+        tblR3C1: "3. Firebase Gedeeld",
+        tblR3C3: "Alle EMpulse-gebruikers",
+        tblR3C4: "Ja, voor iedereen",
+        tblR4C1: "4. Codebestanden",
+        tblR4C3: "Alle EMpulse-gebruikers",
+        tblR4C4: "Ja, vast onderdeel van de app"
+      },
+      en: {
+        backBtn: "Back to app",
+        pageTitle: "EMpulse Help & Guide",
+        pageSubtitle: "User manual, FAQ & data storage architecture overview",
+        navStart: "🚀 Quick Start & Install",
+        navModules: "🧭 App Features Explained",
+        navFaq: "❓ FAQ",
+        navData: "🗄️ Where & how is data stored?",
+        searchPlaceholder: "Search the help guide (e.g., favorites, cycle, PR, backup, Firebase...)",
+        sec1Title: "1. Quick Start & Install as App (PWA)",
+        sec1Sub: "Run EMpulse full-screen on your phone or laptop",
+        androidTitle: "📱 Android / Samsung (Chrome & Samsung Internet)",
+        androidSteps: `
+          <li>Open EMpulse in <strong>Google Chrome</strong> or <strong>Samsung Internet</strong>.</li>
+          <li>Tap <strong>⋮</strong> at the top right (Chrome) or <strong>≡</strong> at the bottom right (Samsung Internet).</li>
+          <li>Select <strong>Install app</strong> or <strong>Add to Home screen</strong>.</li>
+          <li>Confirm with <strong>Install</strong>. The app now opens full-screen without an address bar.</li>`,
+        iosTitle: "🍎 iPhone / iPad (Safari)",
+        iosSteps: `
+          <li>Open EMpulse in <strong>Safari</strong> (not inside an in-app browser like WhatsApp/Messenger).</li>
+          <li>Tap the <strong>Share icon</strong> at the bottom (square with upward arrow).</li>
+          <li>Scroll down and tap <strong>Add to Home Screen</strong>.</li>
+          <li>Tap <strong>Add</strong> in the top right corner.</li>`,
+        firstStepsTip: `<strong>First sign-in:</strong> Log in once with your Google account. Then open <strong>Settings (⚙️)</strong> to configure your daily calorie, macro, water, and step goals as well as your preferred meal slots.`,
+        sec2Title: "2. All EMpulse Features Explained",
+        sec2Sub: "Overview of every tab and smart capability",
+        modDashTitle: "📊 Dashboard & Daily Score",
+        modDashDesc: "Displays your daily calorie and macro balance (protein, carbs, fat, fiber), water intake, steps, active streak, and personal goals. Customize visible widgets anytime in Settings.",
+        modFoodTitle: "🥗 Food Diary & ⭐ Favorites",
+        modFoodDesc: "Log food per meal slot (Breakfast, Lunch, Dinner, Snacks). Eat the same combo often? Save a meal slot with one tap as a ⭐ Favorite and re-add it later from the Favorites tab.",
+        modPrepTitle: "🥡 Meal Prep & Inventory",
+        modPrepDesc: "Create multi-ingredient recipes or meal-prep portions and store them in Fridge, Freezer, or Pantry. Logging an item from stock automatically deducts the weight (and restores it if deleted).",
+        modSportTitle: "🏋️ Workouts, Routines & PRs",
+        modSportDesc: "Log individual strength and cardio exercises or launch a saved workout routine. EMpulse automatically tracks your heaviest lift per exercise as a Personal Record (PR) and estimates calories burned.",
+        modBodyTitle: "⚖️ Body, Charts & Cycle Context",
+        modBodyDesc: "Use the separate + Weight and + Centimeters buttons for quick logging without re-entering every measurement. Track progress in interactive charts for weight (with cycle phases in the background), body measurements, and strength PR progression.",
+        modDbTitle: "🏷️ Product Database & AI Label Scanner",
+        modDbDesc: "Search hundreds of built-in products or add custom items. With a personal Gemini API key (configured in Settings), snap a photo of any nutrition label to auto-fill values per 100g.",
+        sec3Title: "3. Frequently Asked Questions & Tips",
+        sec3Sub: "Click a question to expand the answer",
+        faq1Q: "Why doesn't an exercise appear in the PR progression chart yet?",
+        faq1A: "To plot a progression line, EMpulse requires strength logs for that exercise on at least 2 different dates with a weight greater than 0 kg. Cardio exercises are automatically excluded from the strength PR chart.",
+        faq2Q: "I don't see a new update in my installed app yet. How do I refresh?",
+        faq2A: "Because a PWA caches files locally for speed, swipe the app completely closed from your recent apps switcher and reopen it. If needed, open EMpulse once in your browser and refresh the page. Your data always remains safely stored in the cloud.",
+        faq3Q: "Can I access my data on another phone or laptop?",
+        faq3A: "Yes! As soon as you sign in on another device with the same Google account, all your food logs, weights, measurements, stock, routines, and settings are automatically loaded from Firebase. Only your selected language and optional Gemini API key are stored locally per device.",
+        faq4Q: "How can I download a personal backup?",
+        faq4A: "Inside the Settings menu (⚙️), you can download a full JSON backup containing all your user data and custom products. Keep this file on your device or Google Drive as an extra personal backup.",
+        sec4Title: "4. Transparent Overview: Where & How Is Data Stored?",
+        sec4Sub: "EMpulse's storage architecture across 4 clear layers",
+        layer1Title: "1. Locally on the device (localStorage & browser cache)",
+        layer1Badge: "This device only",
+        layer1List: `
+          <li><strong>Language preference (<code>empulse_lang</code>):</strong> Remembers whether you view the interface in Dutch (<code>nl</code>) or English (<code>en</code>).</li>
+          <li><strong>Offline cache (<code>empulse_v4_&lt;uid&gt;</code>):</strong> Local snapshot of your profile and diary data as an offline fallback when connectivity drops.</li>
+          <li><strong>Personal Gemini API key (<code>empulse_gemini_api_key</code>):</strong> Stored strictly locally on your device for the AI nutrition label scanner and never shared with other users or the cloud.</li>
+          <li><strong>PWA assets:</strong> HTML, JS, and styling files cached by the browser for fast startup.</li>`,
+        layer2Title: "2. In Firebase at user level (users/<uid>)",
+        layer2Badge: "Private per user (Cloud)",
+        layer2List: `
+          <li><strong>Profile &amp; goals:</strong> Your calorie, macro, water, and step targets, meal slots (<code>mealSlots</code>), visible dashboard widgets, and cycle data.</li>
+          <li><strong>Daily logs &amp; measurements:</strong> All logged meals by date, weight entries, body measurements in centimeters, and workouts (including sets, weights, and PRs).</li>
+          <li><strong>Inventory, meal prep &amp; favorites:</strong> Your fridge, freezer, and pantry stock, meal-prep recipes, personal goals, and <strong>⭐ Favorite meals</strong>.</li>
+          <li><strong>Custom products (<code>customProducts</code>):</strong> Products you created or customized yourself.</li>`,
+        layer3Title: "3. In Firebase for all signed-in users (shared_products & shared_exercises)",
+        layer3Badge: "Shared Cloud Library",
+        layer3List: `
+          <li><strong>Shared products (<code>shared_products</code>):</strong> When a user adds or saves a new product, it is also written to this shared collection so all users can use it immediately.</li>
+          <li><strong>Shared exercises (<code>shared_exercises</code> / <code>exercises</code>):</strong> Additional strength and cardio exercises in the cloud loaded for everyone on startup.</li>`,
+        layer4Title: "4. Bundled statically in the application files (.js)",
+        layer4Badge: "Built into app code",
+        layer4List: `
+          <li><strong>Base product catalog (<code>data/products.js</code>):</strong> The core list of hundreds of default products and nutrition values loaded on every startup; cloud and custom products merge on top.</li>
+          <li><strong>Translations &amp; categories (<code>data/i18n.js</code>):</strong> All Dutch and English UI labels and category normalization rules.</li>
+          <li><strong>App logic &amp; default exercises (<code>main.js</code> &amp; <code>data/exercises.js</code>):</strong> Calculations for macros, charts, daily scores, stock deduction, and the default exercise catalog.</li>`,
+        tblCol1: "Storage Layer",
+        tblCol2: "Location / Key",
+        tblCol3: "Visibility",
+        tblCol4: "Preserved on a new device?",
+        tblR1C1: "1. Local device",
+        tblR1C3: "This device only",
+        tblR1C4: "No (device-specific)",
+        tblR2C1: "2. Firebase User",
+        tblR2C3: "Your account only",
+        tblR2C4: "Yes, automatically after sign-in",
+        tblR3C1: "3. Firebase Shared",
+        tblR3C3: "All EMpulse users",
+        tblR3C4: "Yes, for everyone",
+        tblR4C1: "4. Code files",
+        tblR4C3: "All EMpulse users",
+        tblR4C4: "Yes, built into the app"
+      }
+    };
+
+    function switchHelpLang(lang) {
+      const dict = HELP_I18N[lang] || HELP_I18N.nl;
+      document.documentElement.lang = lang;
+
+      document.querySelectorAll("[data-i18n]").forEach(el => {
+        const key = el.getAttribute("data-i18n");
+        if (dict[key] !== undefined) el.textContent = dict[key];
+      });
+      document.querySelectorAll("[data-i18n-html]").forEach(el => {
+        const key = el.getAttribute("data-i18n-html");
+        if (dict[key] !== undefined) el.innerHTML = dict[key];
+      });
+      document.querySelectorAll("[data-i18n-placeholder]").forEach(el => {
+        const key = el.getAttribute("data-i18n-placeholder");
+        if (dict[key] !== undefined) el.placeholder = dict[key];
+      });
+
+      const btnNl = document.getElementById("btnLangNl");
+      const btnEn = document.getElementById("btnLangEn");
+      if (lang === "en") {
+        btnEn.className = "px-2.5 py-1 rounded-lg text-xs font-bold transition bg-white text-slate-900 shadow-sm";
+        btnNl.className = "px-2.5 py-1 rounded-lg text-xs font-bold transition text-slate-500 hover:text-slate-800";
+      } else {
+        btnNl.className = "px-2.5 py-1 rounded-lg text-xs font-bold transition bg-white text-slate-900 shadow-sm";
+        btnEn.className = "px-2.5 py-1 rounded-lg text-xs font-bold transition text-slate-500 hover:text-slate-800";
+      }
+    }
+
+    function filterHelpSections() {
+      const q = (document.getElementById("helpSearchInput")?.value || "").toLowerCase().trim();
+      document.querySelectorAll(".help-card").forEach(card => {
+        if (!q) {
+          card.style.display = "";
+          return;
+        }
+        const match = card.textContent.toLowerCase().includes(q);
+        card.style.display = match ? "" : "none";
+      });
+    }
+
+    // Automatically match language chosen in EMpulse (localStorage empulse_lang)
+    const savedLang = localStorage.getItem("empulse_lang");
+    switchHelpLang(savedLang === "en" ? "en" : "nl");
+  </script>
+</body>
+</html>
