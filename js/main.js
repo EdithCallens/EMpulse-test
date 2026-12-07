@@ -1,0 +1,5050 @@
+import {
+  auth, db, googleProvider,
+  signInWithPopup, signInWithRedirect, getRedirectResult,
+  setPersistence, browserLocalPersistence, onAuthStateChanged, signOut,
+  doc, getDoc, setDoc, collection, getDocs
+} from "./config/firebase.js";
+
+import {
+  I18N, CATEGORY_TRANSLATIONS, getCategoryLabel, normalizeCategory
+} from "./data/i18n.js";
+
+import {
+  EXCEL_PRODUCTS_286, ALL_DEFAULT_PRODUCTS
+} from "./data/products.js";
+
+import {
+  DEFAULT_EXERCISES_CATALOG, EXERCISE_CATEGORIES, EXERCISE_TYPES,
+  normalizeExerciseCategory, normalizeExerciseType
+} from "./data/exercises.js";
+
+// ==================== 4. APP STATE ====================
+let currentLang = localStorage.getItem("empulse_lang") || "nl";
+let currentUser = null;
+let activeTab = "dashboard";
+let selectedDate = new Date().toISOString().slice(0, 10);
+let activeMealSlotIndex = 0;
+let addFoodSourceMode = "products";
+let selectedFoodForMeal = null;
+let tempPrepIngredients = [];
+let tempRoutineExercises = [];
+
+// Seed productsMap once in memory; Cloud shared_products & userData.customProducts merge non-destructively on top!
+let productsMap = new Map();
+ALL_DEFAULT_PRODUCTS.forEach(p => productsMap.set(p.id, { ...p }));
+let exercisesMap = new Map();
+DEFAULT_EXERCISES_CATALOG.forEach(ex => exercisesMap.set(ex.id, { ...ex }));
+
+const DEFAULT_DASHBOARD_WIDGETS = {
+  dailyScore: true,
+  streak: true,
+  steps: true,
+  dailyGoals: true,
+  macros: true,
+  quickActions: true,
+  cycle: true,
+  body: true,
+  goals: true,
+  fridge: true,
+  sport: true,
+  prs: true
+};
+
+const DEFAULT_WIDGET_ORDER = [
+  "dailyScore",
+  "streak",
+  "steps",
+  "dailyGoals",
+  "macros",
+  "quickActions",
+  "cycle",
+  "body",
+  "goals",
+  "fridge",
+  "sport",
+  "prs"
+];
+
+let tempWorkoutSets = [{ reps: 10, weight: 20 }];
+let tempWidgetOrder = [...DEFAULT_WIDGET_ORDER];
+let workoutExtraDetailsOpen = false;
+
+let userData = {
+  schemaVersion: 5,
+  lang: currentLang,
+  waterGoal: 2500,
+  stepGoal: 10000,
+  customExercises: [],
+  exerciseCatalogOverrides: {},
+  customProducts: {},
+  workoutRoutines: [],
+  mealSlots: ["Breakfast 1", "Morning snack", "Lunch", "Afternoon snack", "Dinner", "Evening snack", "Breakfast 2"],
+  macroProfiles: [
+    { id: "prof_standard", name: "Standaard / Standard", kcal: 2100, protein: 155, carbs: 210, fat: 65, fiber: 30 },
+    { id: "prof_training", name: "Trainingsdag / Training Day", kcal: 2450, protein: 170, carbs: 275, fat: 70, fiber: 35 },
+    { id: "prof_rest", name: "Rustdag / Rest Day", kcal: 1850, protein: 150, carbs: 155, fat: 65, fiber: 28 }
+  ],
+  weeklySchedule: { 0: "prof_rest", 1: "prof_training", 2: "prof_standard", 3: "prof_training", 4: "prof_standard", 5: "prof_training", 6: "prof_rest" },
+  days: {},
+  mealPreps: [],
+  fridge: [],
+  workouts: [],
+  goals: [],
+  photos: [],
+  bodyMeasurements: [],
+  bodySchedule: {
+    weighFreq: "weekly",
+    weighDay: 1,
+    measureFreq: "monthly",
+    measureDay: 1
+  },
+  cycleSettings: {
+    avgCycleLength: 28,
+    avgPeriodLength: 5
+  },
+  cycleLogs: [],
+  dashboardWidgets: { ...DEFAULT_DASHBOARD_WIDGETS },
+  dashboardWidgetOrder: [...DEFAULT_WIDGET_ORDER]
+};
+
+// ==================== 5. INITIALIZATION & STRICT GOOGLE AUTH ====================
+function detectInAppBrowser() {
+  const ua = navigator.userAgent || navigator.vendor || window.opera || "";
+  return /FBAN|FBAV|Instagram|WhatsApp|Line|Snapchat|Twitter|MicroMessenger/i.test(ua);
+}
+
+async function initApp() {
+  localStorage.removeItem("empulse_demo_active");
+  localStorage.removeItem("empulse_v3_demo");
+  applyStaticTranslations();
+
+  if (detectInAppBrowser()) {
+    document.getElementById("inAppBrowserWarning")?.classList.remove("hidden");
+  }
+
+  try {
+    await setPersistence(auth, browserLocalPersistence);
+  } catch (err) {
+    console.warn("Auth persistence warning:", err);
+  }
+
+  try {
+    await getRedirectResult(auth);
+  } catch (err) {
+    console.error("Redirect sign-in error:", err);
+    showAuthError(err);
+  }
+
+  onAuthStateChanged(auth, async (user) => {
+    if (user) {
+      currentUser = user;
+      await loadCloudUserData(user);
+      await loadSharedProductsFromCloud();
+      await loadSharedExercisesFromCloud();
+      enterMainApp();
+    } else {
+      currentUser = null;
+      document.getElementById("splashScreen")?.classList.add("hidden");
+      document.getElementById("authScreen")?.classList.remove("hidden");
+    }
+  });
+}
+
+window.loginWithGoogle = async function (mode = "popup") {
+  const errBox = document.getElementById("authErrorBox");
+  errBox?.classList.add("hidden");
+
+  try {
+    await setPersistence(auth, browserLocalPersistence);
+    if (mode === "redirect") {
+      await signInWithRedirect(auth, googleProvider);
+      return;
+    }
+    await signInWithPopup(auth, googleProvider);
+  } catch (err) {
+    console.warn("Google Sign-In error:", err.code, err.message);
+    const autoRedirectCodes = [
+      "auth/popup-blocked",
+      "auth/popup-closed-by-user",
+      "auth/cancelled-popup-request",
+      "auth/operation-not-supported-in-this-environment"
+    ];
+    if (autoRedirectCodes.includes(err.code)) {
+      showToast(I18N[currentLang].popupBlockedRedirect, "bg-teal-600");
+      try {
+        await signInWithRedirect(auth, googleProvider);
+        return;
+      } catch (redirErr) {
+        showAuthError(redirErr);
+        return;
+      }
+    }
+    showAuthError(err);
+  }
+};
+
+function showAuthError(err) {
+  const errBox = document.getElementById("authErrorBox");
+  if (!errBox) return;
+  errBox.classList.remove("hidden");
+  const code = err?.code || "unknown";
+  const msg = err?.message || String(err);
+  errBox.innerHTML = `
+    <div class="font-extrabold">⚠️ Google Login (${code})</div>
+    <div>${msg}</div>
+    <div class="text-[11px] opacity-90 pt-1">${I18N[currentLang].authErrorDomain}</div>
+  `;
+}
+
+window.copyAppUrl = function () {
+  const url = window.location.href;
+  const tmp = document.createElement("textarea");
+  tmp.value = url;
+  document.body.appendChild(tmp);
+  tmp.select();
+  document.execCommand("copy");
+  document.body.removeChild(tmp);
+  showToast(I18N[currentLang].urlCopied, "bg-emerald-600");
+};
+
+window.toggleUserMenu = function () {
+  document.getElementById("userMenuDropdown")?.classList.toggle("hidden");
+};
+
+window.logoutUser = async function () {
+  document.getElementById("userMenuDropdown")?.classList.add("hidden");
+  if (currentUser) {
+    await signOut(auth);
+  }
+  currentUser = null;
+  document.getElementById("authScreen")?.classList.remove("hidden");
+};
+
+function enterMainApp() {
+  document.getElementById("splashScreen")?.classList.add("hidden");
+  document.getElementById("authScreen")?.classList.add("hidden");
+
+  const displayName = currentUser.displayName || currentUser.email || "Google User";
+  const email = currentUser.email || "";
+
+  const cloudStatusText = document.getElementById("cloudStatusText");
+  if (cloudStatusText) cloudStatusText.textContent = I18N[currentLang].cloudMode;
+  const userSubtitle = document.getElementById("userSubtitle");
+  if (userSubtitle) userSubtitle.textContent = displayName;
+  const menuUserName = document.getElementById("menuUserName");
+  if (menuUserName) menuUserName.textContent = displayName;
+  const menuUserEmail = document.getElementById("menuUserEmail");
+  if (menuUserEmail) menuUserEmail.textContent = email;
+
+  const avatarImg = document.getElementById("userAvatarImg");
+  const avatarFallback = document.getElementById("userAvatarFallback");
+  if (avatarImg && avatarFallback) {
+    if (currentUser.photoURL) {
+      avatarImg.src = currentUser.photoURL;
+      avatarImg.classList.remove("hidden");
+      avatarFallback.classList.add("hidden");
+    } else {
+      avatarImg.classList.add("hidden");
+      avatarFallback.classList.remove("hidden");
+      avatarFallback.textContent = (displayName[0] || "U").toUpperCase();
+    }
+  }
+
+  const datePicker = document.getElementById("datePicker");
+  if (datePicker) datePicker.value = selectedDate;
+  switchTab("dashboard");
+}
+
+// ==================== 6. NON-DESTRUCTIVE FIRESTORE CLOUD SYNC ====================
+async function loadCloudUserData(user) {
+  const cacheKey = `empulse_v4_${user.uid}`;
+  const legacyCacheKey = `empulse_v3_${user.uid}`;
+  try {
+    const userRef = doc(db, "users", user.uid);
+    const snap = await getDoc(userRef);
+    if (snap.exists()) {
+      userData = migrateUserData(snap.data());
+      if (userData.lang && (userData.lang === "nl" || userData.lang === "en")) {
+        currentLang = userData.lang;
+        localStorage.setItem("empulse_lang", currentLang);
+        applyStaticTranslations();
+      }
+      localStorage.setItem(cacheKey, JSON.stringify(userData));
+    } else {
+      const legacyRaw = localStorage.getItem(legacyCacheKey) || localStorage.getItem("empulse_data");
+      if (legacyRaw) {
+        userData = migrateUserData(JSON.parse(legacyRaw));
+      }
+      userData.lang = currentLang;
+      await saveUserData();
+    }
+  } catch (e) {
+    console.error("Firestore read error, falling back to offline cache:", e);
+    const cached = localStorage.getItem(cacheKey) || localStorage.getItem(legacyCacheKey);
+    if (cached) userData = migrateUserData(JSON.parse(cached));
+  }
+
+  if (userData.customProducts && typeof userData.customProducts === "object") {
+    Object.values(userData.customProducts).forEach(p => {
+      if (p && p.id) productsMap.set(p.id, { ...p, category: normalizeCategory(p.category) });
+    });
+  }
+}
+
+async function loadSharedProductsFromCloud() {
+  try {
+    const snap = await getDocs(collection(db, "shared_products"));
+    snap.forEach((docSnap) => {
+      const p = docSnap.data();
+      if (p && p.id) productsMap.set(p.id, { ...p, category: normalizeCategory(p.category) });
+    });
+  } catch (e) {
+    console.warn("Shared products fetch warning:", e);
+  }
+  if (userData.customProducts && typeof userData.customProducts === "object") {
+    Object.values(userData.customProducts).forEach(p => {
+      if (p && p.id) productsMap.set(p.id, { ...p, category: normalizeCategory(p.category) });
+    });
+  }
+}
+
+async function loadSharedExercisesFromCloud() {
+  exercisesMap.clear();
+  try {
+    const snap = await getDocs(collection(db, "shared_exercises"));
+    snap.forEach((docSnap) => {
+      const data = docSnap.data();
+      const name = String(data?.name || docSnap.id || "").trim();
+      if (name) {
+        exercisesMap.set(name.toLowerCase(), {
+          id: docSnap.id,
+          name,
+          category: data.category || "Core / Functional",
+          type: data.type || "Compound",
+          kcalRate: Number(data.kcalRate || 280),
+          regMethod: data.regMethod || "",
+          prMetrics: Array.isArray(data.prMetrics) ? data.prMetrics : [],
+          isDefault: false
+        });
+      }
+    });
+  } catch (e) {
+    console.warn("Shared exercises fetch warning:", e);
+  }
+
+  if (exercisesMap.size === 0) {
+    try {
+      const altSnap = await getDocs(collection(db, "exercises"));
+      altSnap.forEach((docSnap) => {
+        const data = docSnap.data();
+        const name = String(data?.name || docSnap.id || "").trim();
+        if (name) {
+          exercisesMap.set(name.toLowerCase(), {
+            id: docSnap.id,
+            name,
+            category: data.category || "Core / Functional",
+            type: data.type || "Compound",
+            kcalRate: Number(data.kcalRate || 280),
+            regMethod: data.regMethod || "",
+            prMetrics: Array.isArray(data.prMetrics) ? data.prMetrics : [],
+            isDefault: false
+          });
+        }
+      });
+    } catch (e) {
+      console.warn("Alternative exercises collection fetch warning:", e);
+    }
+  }
+}
+
+async function saveExerciseToSharedCloud(exObj, origName = "") {
+  if (!exObj || !exObj.name) return;
+  if (origName && origName.toLowerCase() !== exObj.name.toLowerCase()) {
+    exercisesMap.delete(origName.toLowerCase());
+  }
+  exercisesMap.set(exObj.name.toLowerCase(), {
+    name: exObj.name,
+    category: exObj.category || "Core / Functional",
+    type: exObj.type || "Compound",
+    kcalRate: Number(exObj.kcalRate || 280),
+    regMethod: exObj.regMethod || "",
+    prMetrics: Array.isArray(exObj.prMetrics) ? exObj.prMetrics : [],
+    isDefault: false
+  });
+
+  if (currentUser) {
+    try {
+      const docId = exObj.name.toLowerCase().replace(/[^a-z0-9]+/g, "_").replace(/^_|_$/g, "") || `ex_${Date.now()}`;
+      await setDoc(doc(db, "shared_exercises", docId), {
+        id: docId,
+        name: exObj.name,
+        category: exObj.category || "Core / Functional",
+        type: exObj.type || "Compound",
+        kcalRate: Number(exObj.kcalRate || 280),
+        regMethod: exObj.regMethod || "",
+        prMetrics: Array.isArray(exObj.prMetrics) ? exObj.prMetrics : [],
+        updatedAt: new Date().toISOString()
+      }, { merge: true });
+    } catch (e) {
+      console.warn("Shared exercises collection write warning (saved safely in user profile):", e);
+    }
+  }
+}
+
+function migrateUserData(raw) {
+  const merged = { ...userData, ...raw, schemaVersion: 5 };
+  if (!Array.isArray(merged.mealSlots) || merged.mealSlots.length === 0) {
+    merged.mealSlots = ["Breakfast 1", "Morning snack", "Lunch", "Afternoon snack", "Dinner", "Evening snack", "Breakfast 2"];
+  }
+  if (!Array.isArray(merged.macroProfiles) || merged.macroProfiles.length === 0) {
+    merged.macroProfiles = userData.macroProfiles;
+  }
+  if (!merged.days) merged.days = {};
+  if (!Array.isArray(merged.mealPreps)) merged.mealPreps = [];
+  if (!Array.isArray(merged.fridge)) merged.fridge = [];
+  merged.fridge = merged.fridge.map(item => ({
+    kind: item.kind || "product",
+    ...item
+  }));
+  if (!Array.isArray(merged.workouts)) merged.workouts = [];
+  if (!Array.isArray(merged.workoutRoutines)) merged.workoutRoutines = [];
+  if (!Array.isArray(merged.goals)) merged.goals = [];
+  if (!Array.isArray(merged.photos)) merged.photos = [];
+  if (!Array.isArray(merged.bodyMeasurements)) merged.bodyMeasurements = [];
+  if (!merged.bodySchedule) merged.bodySchedule = { weighFreq: "weekly", weighDay: 1, measureFreq: "monthly", measureDay: 1 };
+  if (!merged.cycleSettings) merged.cycleSettings = { avgCycleLength: 28, avgPeriodLength: 5 };
+  if (!Array.isArray(merged.cycleLogs)) merged.cycleLogs = [];
+  merged.dashboardWidgets = { ...DEFAULT_DASHBOARD_WIDGETS, ...(merged.dashboardWidgets || {}) };
+  const savedOrder = Array.isArray(merged.dashboardWidgetOrder) ? merged.dashboardWidgetOrder : [];
+  const completeOrder = [...savedOrder.filter(k => DEFAULT_WIDGET_ORDER.includes(k))];
+  DEFAULT_WIDGET_ORDER.forEach(k => { if (!completeOrder.includes(k)) completeOrder.push(k); });
+  merged.dashboardWidgetOrder = completeOrder;
+  if (!merged.stepGoal || Number(merged.stepGoal) <= 0) merged.stepGoal = 10000;
+  if (!Array.isArray(merged.customExercises)) merged.customExercises = [];
+  if (!merged.exerciseCatalogOverrides || typeof merged.exerciseCatalogOverrides !== "object") merged.exerciseCatalogOverrides = {};
+  if (!merged.customProducts || typeof merged.customProducts !== "object") merged.customProducts = {};
+  return merged;
+}
+
+async function saveUserData(showSavedToast = false) {
+  if (!currentUser) return;
+  userData.schemaVersion = 5;
+  userData.lang = currentLang;
+  localStorage.setItem(`empulse_v4_${currentUser.uid}`, JSON.stringify(userData));
+  try {
+    await setDoc(doc(db, "users", currentUser.uid), userData, { merge: true });
+    if (showSavedToast) showToast(I18N[currentLang].toastSaved, "bg-emerald-600");
+  } catch (e) {
+    console.error("Cloud save error:", e);
+    showToast("Cloud sync warning: " + e.message, "bg-rose-600");
+  }
+}
+
+async function saveProductToSharedCloud(productObj) {
+  productsMap.set(productObj.id, productObj);
+  if (!userData.customProducts) userData.customProducts = {};
+  userData.customProducts[productObj.id] = productObj;
+  await saveUserData(false);
+  if (currentUser) {
+    try {
+      await setDoc(doc(db, "shared_products", productObj.id), productObj, { merge: true });
+    } catch (e) {
+      console.warn("Shared products collection write warning (saved safely in user profile):", e);
+    }
+  }
+}
+
+// ==================== 7. LANGUAGE SWITCHING ====================
+window.setLanguage = async function (lang) {
+  currentLang = lang;
+  localStorage.setItem("empulse_lang", lang);
+  applyStaticTranslations();
+  if (currentUser) {
+    renderAllViews();
+    await saveUserData(false);
+  }
+};
+
+function applyStaticTranslations() {
+  const t = I18N[currentLang];
+
+  ["authLangNl", "topLangNl"].forEach(id => {
+    const el = document.getElementById(id);
+    if (el) el.className = currentLang === "nl"
+      ? "px-2.5 py-1 rounded-lg text-xs font-extrabold bg-teal-600 text-white shadow-xs"
+      : "px-2.5 py-1 rounded-lg text-xs font-bold text-slate-500 hover:text-slate-800";
+  });
+  ["authLangEn", "topLangEn"].forEach(id => {
+    const el = document.getElementById(id);
+    if (el) el.className = currentLang === "en"
+      ? "px-2.5 py-1 rounded-lg text-xs font-extrabold bg-teal-600 text-white shadow-xs"
+      : "px-2.5 py-1 rounded-lg text-xs font-bold text-slate-500 hover:text-slate-800";
+  });
+
+  const mapText = {
+    authSubtitle: t.authSubtitle,
+    googleBtnText: t.googleBtn,
+    altRedirectBtn: t.altRedirectBtn,
+    persistentLoginHint: t.persistentHint,
+    inAppTitle: t.inAppTitle,
+    inAppDesc: t.inAppDesc,
+    btnCopyUrl: t.copyUrlBtn,
+    logoutBtn: t.logout,
+    navLblDashboard: t.navDashboard,
+    navLblDiary: t.navDiary,
+    navLblProducts: t.navProducts,
+    navLblFridge: t.navFridge,
+    navLblSport: t.navSport,
+    navLblBody: t.navBody,
+    navLblProgress: t.navProgress,
+    lblDashboardWelcome: t.dashboardWelcome,
+    lblDashboardSub: t.dashboardSub,
+    btnCustomizeDash: t.customizeDash,
+    btnReminderGoBody: t.reminderGoBody,
+    lblActiveProfile: t.activeProfile,
+    btnManageProfiles: t.manageProfiles,
+    lblDailyMacros: t.dailyMacros,
+    lblMacroProtein: t.protein,
+    lblMacroCarbs: t.carbs,
+    lblMacroFat: t.fat,
+    lblMacroFiber: t.fiber,
+    btnAiScanner: t.aiScanner,
+    btnScanProductTab: t.scanShortBtn,
+    lblProductsTitle: t.productsTitle,
+    btnNewProduct: t.newProduct,
+    addFoodModalTitle: t.addFoodModalTitle,
+    btnSourceProducts: t.sourceProductsTab,
+    btnSourceMealPreps: t.sourceMealPrepsTab,
+    lblDeductFridge: t.deductFridge,
+    lblDeductFromLocation: t.deductFromLocationLabel,
+    lblConsumptionStatus: t.consumptionStatusLabel,
+    optStatusConsumed: t.statusConsumedOpt,
+    optStatusPlanned: t.statusPlannedOpt,
+    btnConfirmAddMeal: t.confirmAddMeal,
+    lblMealPrepsTitle: t.mealPrepsTitle,
+    lblMealPrepsSub: t.mealPrepsSub,
+    btnNewMealPrep: t.newMealPrepBtn,
+    lblPrepMealName: t.prepMealNameLabel,
+    lblAddIngredientToPrep: t.addIngredientToPrepLabel,
+    lblPrepIngredientsHeading: t.prepIngredientsHeading,
+    lblPrepTotalMacrosTitle: t.prepTotalMacrosTitle,
+    btnCancelPrepBuilder: t.cancel,
+    btnSavePrepBuilder: t.save,
+    storePrepModalTitle: t.storePrepModalTitle,
+    lblStorePortionCount: t.storePortionCount,
+    lblStoreLocation: t.storeLocation,
+    optStoreFridge: t.locFridge,
+    optStoreFreezer: t.locFreezer,
+    optStorePantry: t.locPantry,
+    btnConfirmStorePrep: t.save,
+    lblProdName: t.prodNameLabel,
+    lblProdCategory: t.prodCatLabel,
+    lblNewCategoryName: t.newCatNameLabel,
+    lblPer100gHint: t.per100gHint,
+    lblEditProt: `${t.protein} (g)`,
+    lblEditCarbs: `${t.carbs} (g)`,
+    lblEditFat: `${t.fat} (g)`,
+    lblEditFiber: `${t.fiber} (g)`,
+    lblEditSalt: `${t.salt} (g)`,
+    btnCancelProdEdit: t.cancel,
+    btnSaveProdEdit: t.save,
+    lblSettingsHeading: t.settingsHeading,
+    lblDashWidgetsHeading: t.dashWidgetsHeading,
+    lblDashWidgetsHint: t.dashWidgetsHintUpdated || t.dashWidgetsHint,
+    lblBodyScheduleHeading: t.bodyScheduleHeading,
+    lblWeighFreq: t.weighFreqLabel,
+    lblMeasureFreq: t.measureFreqLabel,
+    optFreqDaily: t.freqDaily,
+    optFreqWeekly: t.freqWeekly,
+    optFreqMonthly: t.freqMonthly,
+    optMeasFreqDaily: t.freqDaily,
+    optMeasFreqWeekly: t.freqWeekly,
+    optMeasFreqMonthly: t.freqMonthly,
+    lblCycleSettingsHeading: t.cycleSettingsHeading,
+    lblAvgCycleLen: t.avgCycleLen,
+    lblAvgPeriodLen: t.avgPeriodLen,
+    lblWaterGoalSetting: t.waterGoalSetting,
+    lblStepGoalSetting: t.stepGoalSetting,
+    lblSelectMealSlotModal: t.selectMealSlotLabel,
+    btnToggleNewExercise: t.toggleNewExerciseBtn,
+    lblAutoKcalTitle: t.autoKcalTitle || "Automatische schatting / Auto Estimate",
+    lblAutoKcalHint: t.autoKcalHint || "Indicatieve kcal op basis van oefening, duur of sets",
+    lblExtraDetailsToggle: t.extraDetailsToggle || "Extra details / intervals",
+    lblEditExerciseRegMethod: t.exerciseRegMethodLabel || "Registratie / Logging",
+    lblEditExerciseKcalRate: t.exerciseKcalRateLabel || "Kcal / uur (indicatief)",
+    lblPrConfigHeading: t.prConfigHeading || "PR-metingen / PR Metrics",
+    lblPrConfigHint: t.prConfigHint || "Selecteer welke metrics als PR gelden",
+    lblPrepPortionsCount: t.prepPortionsLabel,
+    lblPrepFridgePortions: t.prepStoreFridgePortions,
+    lblPrepFreezerPortions: t.prepStoreFreezerPortions,
+    lblExerciseDbTitle: t.exerciseDatabaseTitle,
+    lblExerciseDbSub: t.exerciseDatabaseSub,
+    btnAddDbExercise: t.toggleNewExerciseBtn,
+    lblEditExerciseName: t.exerciseNameLabel,
+    lblEditExerciseCategory: t.exerciseCategoryLabel,
+    lblEditExerciseType: t.exerciseTypeLabel,
+    btnCancelExerciseEdit: t.cancel,
+    btnSaveExerciseEdit: t.save,
+    lblCardioDuration: t.cardioDurationLabel,
+    lblCardioMinutesUnit: t.cardioMinutesUnit,
+    quickLogRoutineModalTitle: t.quickLogRoutineModalTitle,
+    quickLogRoutineSub: t.quickLogRoutineSub,
+    btnCreateNewRoutineFromDash: t.createNewRoutineDashBtn,
+    optGoalTypeCounter: t.goalTypeCounter,
+    lblGoalCounterTarget: t.goalCounterTargetLabel,
+    lblGoalCounterUnit: t.goalCounterUnitLabel,
+    lblApiKeySetting: t.apiKeySetting,
+    lblApiKeyHint: t.apiKeyHint,
+    lblCustomSlotsHeading: t.customSlotsHeading,
+    lblDragHint: t.dragHint,
+    btnAddSlotRow: t.addSlotRow,
+    lblBackupHeading: t.backupHeading,
+    btnExportBackup: t.exportBackup,
+    btnImportBackup: t.importBackup,
+    btnSettingsCancel: t.cancel,
+    btnSettingsSave: t.save,
+    lblFridgeOnlyTitle: t.fridgeOnlyTitle,
+    lblFridgeOnlySub: t.fridgeOnlySub,
+    btnAddFridgeItem: t.addStockItemBtn,
+    lblFreezerOnlyTitle: t.freezerOnlyTitle,
+    lblFreezerOnlySub: t.freezerOnlySub,
+    btnAddFreezerItem: t.addStockItemBtn,
+    lblPantryOnlyTitle: t.pantryOnlyTitle,
+    lblPantryOnlySub: t.pantryOnlySub,
+    btnAddPantryItem: t.addStockItemBtn,
+    addFridgeTitle: t.addFridgeTitle,
+    lblFridgeGrams: t.fridgeGrams,
+    lblFridgeLocation: t.fridgeLocation,
+    optLocFridge: t.locFridge,
+    optLocFreezer: t.locFreezer,
+    optLocPantry: t.locPantry,
+    btnSaveFridge: t.save,
+    lblWorkoutRoutinesTitle: t.workoutRoutinesTitle,
+    lblWorkoutRoutinesSub: t.workoutRoutinesSub,
+    btnNewRoutine: t.newRoutineBtn,
+    lblRoutineName: t.routineNameLabel,
+    lblAddExToRoutine: t.addExToRoutineLabel,
+    btnAddExToRoutine: t.addExToRoutineBtn,
+    btnCancelRoutine: t.cancel,
+    btnSaveRoutine: t.save,
+    lblSportTitle: t.sportTitle,
+    lblSportSub: t.sportSub,
+    btnLogWorkout: t.logWorkoutBtn,
+    lblExerciseSelect: t.exerciseSelect,
+    btnSaveWorkout: t.saveWorkout,
+    lblCycleTitle: t.cycleTitle,
+    lblCycleSub: t.cycleSub,
+    btnLogCycle: t.logCycleBtn,
+    cycleModalTitle: t.cycleModalTitle,
+    lblCycleStartDate: t.cycleStartDate,
+    lblCycleFlow: t.cycleFlow,
+    lblCycleEnergy: t.cycleEnergy,
+    lblCycleNotes: t.cycleNotes,
+    optFlowLight: t.flowLight,
+    optFlowMedium: t.flowMedium,
+    optFlowHeavy: t.flowHeavy,
+    optEnergyHigh: t.energyHigh,
+    optEnergyNormal: t.energyNormal,
+    optEnergyLow: t.energyLow,
+    btnSaveCycle: t.save,
+    lblBodyMeasureTitle: t.bodyMeasureTitle,
+    btnAddWeightMeasure: t.addWeightBtn,
+    btnAddCmMeasure: t.addCmBtn,
+    bodyMeasureModalTitle: t.bodyMeasureModalTitle,
+    lblMeasDate: t.measDateLabel,
+    lblMeasWeight: t.measWeightLabel,
+    lblMeasWaist: `${t.latestWaist} (cm)`,
+    lblMeasHips: `${t.latestHips} (cm)`,
+    lblMeasChest: `${t.latestChest} (cm)`,
+    lblMeasThigh: `${t.latestThigh} (cm)`,
+    lblMeasArm: `${t.latestArm} (cm)`,
+    lblMeasNeck: `${t.latestNeck} (cm)`,
+    btnSaveBodyMeasure: t.save,
+    lblGoalsTitle: t.goalsTitle,
+    lblGoalsSub: t.goalsSub,
+    btnAddGoal: t.addGoalBtn,
+    lblGoalType: t.goalTypeLabel,
+    optGoalTypeHabit: t.goalTypeHabit,
+    optGoalTypeWeight: t.goalTypeWeight,
+    optGoalTypeWaist: t.goalTypeWaist,
+    optGoalTypeExercise: t.goalTypeExercise,
+    lblGoalTitleInput: t.goalTitleLabel,
+    lblGoalExerciseSelect: t.goalExerciseSelectLabel,
+    lblGoalExerciseReps: t.goalExerciseRepsLabel,
+    lblGoalExerciseWeight: t.goalExerciseWeightLabel,
+    lblGoalFreq: t.goalFreqLabel,
+    lblGoalStartVal: t.goalStartVal,
+    lblGoalTargetVal: t.goalTargetVal,
+    optGoalDaily: t.goalDaily,
+    optGoalWeekly: t.goalWeekly,
+    optGoalMonthly: t.goalMonthly,
+    optGoalDeadline: t.goalDeadline,
+    btnSaveGoal: t.save,
+    lblPhotosTitle: t.photosTitle,
+    lblPhotosSub: t.photosSub,
+    btnAddPhoto: t.addPhotoBtn,
+    lblBeforeAfterTitle: t.beforeAfterTitle,
+    scannerModalTitle: t.scannerTitle,
+    scannerDesc: t.scannerDesc,
+    scannerUploadBtnText: t.scannerUploadBtn,
+    scannerLoadingText: t.scannerLoading,
+    lblScanName: t.prodNameLabel,
+    lblScanCat: t.prodCatLabel,
+    lblScanProt: t.protein,
+    lblScanCarbs: t.carbs,
+    lblScanFat: t.fat,
+    lblScanFiber: t.fiber,
+    lblScanSalt: t.salt,
+    btnSaveScanned: t.saveScannedBtn,
+    macroProfilesTitle: t.macroProfilesTitle,
+    lblProfProt: t.protein,
+    lblProfCarbs: t.carbs,
+    lblProfFat: t.fat,
+    lblProfFiber: t.fiber,
+    lblWeeklyScheduleTitle: t.weeklyScheduleTitle
+  };
+
+  Object.entries(mapText).forEach(([id, txt]) => {
+    const el = document.getElementById(id);
+    if (el && txt !== undefined) el.textContent = txt;
+  });
+
+  const placeholders = {
+    productDbSearch: t.searchPlaceholder,
+    mealFoodSearch: t.searchPlaceholder,
+    exerciseDbSearchInput: t.exerciseSearchPlaceholder,
+    workoutExSearchInput: t.exerciseSearchPlaceholder,
+    routineExSearchInput: t.exerciseSearchPlaceholder,
+    prepIngSearch: t.searchPlaceholder,
+    mealPrepSearchInput: t.mealPrepSearchPlaceholder,
+    goalTitleInput: t.goalPlaceholder,
+    newProfName: t.profileNamePlaceholder,
+    newExerciseNameInput: t.newExercisePlaceholder,
+    routineNameInput: t.routineNamePlaceholder
+  };
+  Object.entries(placeholders).forEach(([id, ph]) => {
+    const el = document.getElementById(id);
+    if (el && ph) el.placeholder = ph;
+  });
+}
+
+// ==================== 8. NAVIGATION & DATE HELPERS ====================
+window.switchTab = function (tab) {
+  activeTab = tab;
+  const allTabs = ["dashboard", "diary", "products", "fridge", "sport", "body", "progress"];
+  allTabs.forEach(k => {
+    const panel = document.getElementById("tab" + k.charAt(0).toUpperCase() + k.slice(1));
+    if (panel) panel.classList.toggle("hidden", k !== tab);
+    const navBtn = document.getElementById("nav" + k.charAt(0).toUpperCase() + k.slice(1));
+    if (navBtn) {
+      navBtn.className = k === tab
+        ? "flex flex-col items-center py-1 rounded-xl text-teal-600 font-extrabold text-[10px] bg-teal-50/90"
+        : "flex flex-col items-center py-1 rounded-xl text-slate-500 font-semibold text-[10px]";
+    }
+  });
+
+  const showDateBar = (tab === "dashboard" || tab === "diary" || tab === "sport");
+  document.getElementById("dateProfileBar")?.classList.toggle("hidden", !showDateBar);
+  document.getElementById("diaryProfileSubbar")?.classList.toggle("hidden", tab !== "diary");
+  renderAllViews();
+};
+
+window.changeDate = function (delta) {
+  const d = new Date(selectedDate + "T12:00:00");
+  d.setDate(d.getDate() + delta);
+  selectedDate = d.toISOString().slice(0, 10);
+  const picker = document.getElementById("datePicker");
+  if (picker) picker.value = selectedDate;
+  renderAllViews();
+};
+
+window.selectDate = function (val) {
+  if (!val) return;
+  selectedDate = val;
+  renderAllViews();
+};
+
+function getDayRecord(dateStr) {
+  if (!userData.days[dateStr]) {
+    const dow = new Date(dateStr + "T12:00:00").getDay();
+    const defaultProf = userData.weeklySchedule?.[dow] || userData.macroProfiles[0]?.id || "prof_standard";
+    userData.days[dateStr] = { profileId: defaultProf, waterMl: 0, steps: 0, dailyGoalsProgress: {}, meals: {} };
+  }
+  if (typeof userData.days[dateStr].steps !== "number") userData.days[dateStr].steps = 0;
+  if (!userData.days[dateStr].dailyGoalsProgress) userData.days[dateStr].dailyGoalsProgress = {};
+  return userData.days[dateStr];
+}
+
+function updateReadableDateHeader() {
+  const dObj = new Date(selectedDate + "T12:00:00");
+  const el = document.getElementById("dateReadable");
+  if (el) {
+    el.textContent = dObj.toLocaleDateString(currentLang === "nl" ? "nl-BE" : "en-US", {
+      weekday: "long", day: "numeric", month: "long", year: "numeric"
+    });
+  }
+}
+
+function renderAllViews() {
+  updateReadableDateHeader();
+  populateCategoryDropdowns();
+  renderDashboardTab();
+  renderDiaryTab();
+  renderProductsTab();
+  renderFridgeTab();
+  renderSportTab();
+  renderBodyTab();
+  renderProgressTab();
+}
+
+// ==================== 9. CUSTOMIZABLE FRONT DASHBOARD ====================
+function calculateDayTotals(dateStr) {
+  const day = getDayRecord(dateStr);
+  const activeProf = userData.macroProfiles.find(p => p.id === day.profileId) || userData.macroProfiles[0];
+  let totKcal = 0, totProt = 0, totCarbs = 0, totFat = 0, totFiber = 0;
+  userData.mealSlots.forEach((_, idx) => {
+    const items = day.meals[String(idx)] || [];
+    items.forEach(item => {
+      totKcal += Number(item.kcal || 0);
+      totProt += Number(item.protein || 0);
+      totCarbs += Number(item.carbs || 0);
+      totFat += Number(item.fat || 0);
+      totFiber += Number(item.fiber || 0);
+    });
+  });
+  return { day, activeProf, totKcal, totProt, totCarbs, totFat, totFiber };
+}
+
+function isScheduledDayMatch(dateStr, freq, dayVal) {
+  const d = new Date(dateStr + "T12:00:00");
+  if (freq === "daily") return true;
+  if (freq === "weekly") return d.getDay() === Number(dayVal);
+  if (freq === "monthly") return d.getDate() === Number(dayVal);
+  return false;
+}
+
+function hasFoodLoggedOnDate(dateStr) {
+  const day = userData.days?.[dateStr];
+  if (!day || !day.meals) return false;
+  return Object.values(day.meals).some(arr => Array.isArray(arr) && arr.length > 0);
+}
+
+function hasSportLoggedOnDate(dateStr) {
+  const hasWorkout = Array.isArray(userData.workouts) && userData.workouts.some(w => w.date === dateStr);
+  const daySteps = Number(userData.days?.[dateStr]?.steps || 0);
+  const stepTarget = Number(userData.stepGoal || 10000);
+  return hasWorkout || daySteps >= stepTarget;
+}
+
+function computeNutritionStreak(refDateStr) {
+  let streak = 0;
+  const d = new Date(refDateStr + "T12:00:00");
+  const todayComplete = hasFoodLoggedOnDate(refDateStr);
+  if (todayComplete) streak = 1;
+  let cursor = new Date(d);
+  cursor.setDate(cursor.getDate() - 1);
+  while (true) {
+    const ds = cursor.toISOString().slice(0, 10);
+    if (hasFoodLoggedOnDate(ds)) {
+      streak++;
+      cursor.setDate(cursor.getDate() - 1);
+    } else {
+      break;
+    }
+  }
+  return { streak, todayComplete };
+}
+
+function computeDailyHealthScore(dateStr) {
+  const day = getDayRecord(dateStr);
+  const { activeProf, totKcal, totProt, totFiber } = calculateDayTotals(dateStr);
+
+  let nutritionPts = 0;
+  if (totKcal > 0) {
+    const kcalRatio = totKcal / Math.max(1, activeProf.kcal);
+    if (kcalRatio >= 0.8 && kcalRatio <= 1.1) nutritionPts += 15;
+    else if (kcalRatio >= 0.6 && kcalRatio <= 1.25) nutritionPts += 10;
+    else nutritionPts += 5;
+
+    const protRatio = Math.min(1, totProt / Math.max(1, activeProf.protein));
+    nutritionPts += Math.round(protRatio * 15);
+
+    const fiberRatio = Math.min(1, totFiber / Math.max(1, activeProf.fiber || 25));
+    nutritionPts += Math.round(fiberRatio * 10);
+  }
+
+  const waterRatio = Math.min(1, (day.waterMl || 0) / Math.max(1, userData.waterGoal || 2500));
+  const waterPts = Math.round(waterRatio * 30);
+
+  let sportPts = 0;
+  const hasWorkout = userData.workouts.some(w => w.date === dateStr);
+  const stepRatio = Math.min(1, (day.steps || 0) / Math.max(1, userData.stepGoal || 10000));
+  if (hasWorkout) {
+    sportPts = Math.min(30, 22 + Math.round(stepRatio * 8));
+  } else {
+    sportPts = Math.round(stepRatio * 25);
+  }
+
+  const totalPct = Math.min(100, nutritionPts + waterPts + sportPts);
+  return { totalPct, nutritionPts, waterPts, sportPts };
+}
+
+window.adjustDailySteps = async function (delta) {
+  const day = getDayRecord(selectedDate);
+  day.steps = Math.max(0, Number(day.steps || 0) + delta);
+  await saveUserData(false);
+  renderDashboardTab();
+};
+
+window.setDailyStepsDirect = async function (val) {
+  const day = getDayRecord(selectedDate);
+  day.steps = Math.max(0, Number(val || 0));
+  await saveUserData(false);
+  renderDashboardTab();
+};
+
+window.toggleDailyGoalDoneOnDate = async function (goalId) {
+  const day = getDayRecord(selectedDate);
+  if (!day.dailyGoalsProgress) day.dailyGoalsProgress = {};
+  const curr = day.dailyGoalsProgress[goalId];
+  const isDone = typeof curr === "object" ? !!curr.done : !!curr;
+  day.dailyGoalsProgress[goalId] = { done: !isDone, value: !isDone ? 1 : 0 };
+  await saveUserData(false);
+  renderDashboardTab();
+  renderProgressTab();
+};
+
+window.adjustDailyGoalCounterOnDate = async function (goalId, delta, targetVal) {
+  const day = getDayRecord(selectedDate);
+  if (!day.dailyGoalsProgress) day.dailyGoalsProgress = {};
+  const curr = day.dailyGoalsProgress[goalId];
+  const prevVal = typeof curr === "object" ? Number(curr.value || 0) : (curr ? Number(targetVal || 1) : 0);
+  const nextVal = Math.max(0, prevVal + delta);
+  day.dailyGoalsProgress[goalId] = {
+    value: nextVal,
+    done: targetVal > 0 ? nextVal >= targetVal : nextVal > 0
+  };
+  await saveUserData(false);
+  renderDashboardTab();
+  renderProgressTab();
+};
+
+function computeStrengthPRList() {
+  const prByExercise = new Map();
+  (userData.workouts || []).forEach(w => {
+    if (!w || !w.exercise) return;
+    const meta = getExerciseMeta(w.exercise);
+    if (w.isCardio || meta.type === "Cardio") return;
+
+    let bestWeight = 0;
+    let bestReps = 0;
+    if (Array.isArray(w.setsDetail) && w.setsDetail.length > 0) {
+      w.setsDetail.forEach(s => {
+        const wt = Number(s.weight || 0);
+        const rp = Number(s.reps || 0);
+        if (wt > bestWeight || (wt === bestWeight && wt > 0 && rp > bestReps)) {
+          bestWeight = wt;
+          bestReps = rp;
+        }
+      });
+    } else {
+      bestWeight = Number(w.weight || 0);
+      bestReps = Number(w.reps || 0);
+    }
+
+    if (bestWeight <= 0) return;
+
+    const key = w.exercise.toLowerCase();
+    const existing = prByExercise.get(key);
+    if (
+      !existing ||
+      bestWeight > existing.weight ||
+      (bestWeight === existing.weight && bestReps > existing.reps) ||
+      (bestWeight === existing.weight && bestReps === existing.reps && (w.date || "") > (existing.date || ""))
+    ) {
+      prByExercise.set(key, {
+        exercise: w.exercise,
+        category: meta.category,
+        weight: bestWeight,
+        reps: bestReps,
+        date: w.date || ""
+      });
+    }
+  });
+
+  return Array.from(prByExercise.values()).sort((a, b) =>
+    a.exercise.localeCompare(b.exercise, currentLang === "nl" ? "nl" : "en", { sensitivity: "base" })
+  );
+}
+
+function renderDashboardTab() {
+  const t = I18N[currentLang];
+  const w = userData.dashboardWidgets || DEFAULT_DASHBOARD_WIDGETS;
+  const order = userData.dashboardWidgetOrder || DEFAULT_WIDGET_ORDER;
+  const sched = userData.bodySchedule || { weighFreq: "weekly", weighDay: 1, measureFreq: "monthly", measureDay: 1 };
+
+  const isWeighDay = isScheduledDayMatch(selectedDate, sched.weighFreq, sched.weighDay);
+  const isMeasDay = isScheduledDayMatch(selectedDate, sched.measureFreq, sched.measureDay);
+  const reminderBox = document.getElementById("dashScheduleReminder");
+  if (reminderBox) {
+    if (isWeighDay || isMeasDay) {
+      reminderBox.classList.remove("hidden");
+      document.getElementById("dashReminderTitle").textContent = (isWeighDay && isMeasDay)
+        ? t.reminderBothTitle
+        : (isWeighDay ? t.reminderWeighTitle : t.reminderMeasureTitle);
+      document.getElementById("dashReminderDesc").textContent = t.reminderDesc;
+    } else {
+      reminderBox.classList.add("hidden");
+    }
+  }
+
+  const container = document.getElementById("dashboardWidgetsContainer");
+  if (!container) return;
+  const blocks = [];
+
+  const dueExerciseGoals = (userData.goals || []).filter(
+    g => g.goalType === "exercise" && g.targetDate === selectedDate
+  );
+  if (dueExerciseGoals.length > 0) {
+    dueExerciseGoals.forEach(eg => {
+      const exName = eg.exercise || eg.title || "";
+      const repsVal = eg.targetReps || 0;
+      const weightVal = eg.targetWeight || 0;
+      blocks.push(`
+        <div class="rounded-2xl bg-gradient-to-r from-amber-500 via-orange-500 to-rose-500 text-white p-3.5 shadow-md flex items-center justify-between gap-3">
+          <div class="text-xs space-y-0.5">
+            <div class="font-black">${t.exerciseGoalBannerTitle}</div>
+            <div class="font-bold opacity-95">${t.exerciseGoalBannerSub.replace("{0}", exName).replace("{1}", repsVal).replace("{2}", weightVal)}${eg.title && eg.title !== exName ? ` (${eg.title})` : ""}</div>
+          </div>
+          <button onclick="switchTab('sport')" class="px-3 py-1.5 rounded-xl bg-white text-slate-900 text-xs font-extrabold shrink-0 shadow-xs">${t.exerciseGoalBannerGoSport}</button>
+        </div>
+      `);
+    });
+  }
+
+  const renderers = {
+    dailyScore: () => {
+      const { totalPct, nutritionPts, waterPts, sportPts } = computeDailyHealthScore(selectedDate);
+      const badgeColor = totalPct >= 80 ? "text-emerald-600 bg-emerald-50 border-emerald-200" : (totalPct >= 50 ? "text-amber-600 bg-amber-50 border-amber-200" : "text-slate-700 bg-slate-100 border-slate-200");
+      return `
+        <section class="bg-white rounded-3xl p-4 card-shadow border border-slate-100 space-y-2.5 flex flex-col justify-between h-full">
+          <div class="flex items-center justify-between gap-2">
+            <span class="text-xs font-extrabold text-slate-800 uppercase tracking-wide">🌟 ${t.widgetScoreTitle}</span>
+            <span class="px-3 py-1 rounded-full border text-sm font-black shrink-0 ${badgeColor}">${totalPct}%</span>
+          </div>
+          <div class="w-full h-2.5 bg-slate-100 rounded-full overflow-hidden">
+            <div class="h-full bg-gradient-to-r from-emerald-500 via-teal-500 to-cyan-500 rounded-full transition-all" style="width:${totalPct}%"></div>
+          </div>
+          <p class="text-[11px] font-semibold text-slate-500 leading-snug">${t.scoreBreakdownLabel.replace("{0}", nutritionPts).replace("{1}", waterPts).replace("{2}", sportPts)}</p>
+        </section>
+      `;
+    },
+
+    streak: () => {
+      const { streak, todayComplete } = computeNutritionStreak(selectedDate);
+      return `
+        <section class="bg-gradient-to-br from-amber-50 via-orange-50 to-rose-50 rounded-3xl p-3.5 card-shadow border border-amber-200/80 flex flex-col justify-between gap-2 h-full">
+          <div class="text-[11px] font-extrabold text-amber-950 uppercase tracking-wide leading-tight">🔥 ${t.widgetStreakTitle}</div>
+          <div class="bg-white/90 px-3 py-2 rounded-2xl border border-amber-200 shadow-2xs text-center">
+            <div class="text-2xl font-black text-orange-600 leading-none">${streak}</div>
+            <div class="text-[10px] font-extrabold text-slate-600 mt-1">${t.streakDaysLabel.replace("{0}", streak)}</div>
+          </div>
+          <p class="text-[10px] text-amber-900/80 leading-tight line-clamp-2">${todayComplete ? t.streakHintActive : t.streakHintPartial}</p>
+        </section>
+      `;
+    },
+
+    steps: () => {
+      const day = getDayRecord(selectedDate);
+      const steps = Number(day.steps || 0);
+      const goal = Number(userData.stepGoal || 10000);
+      const pct = Math.min(100, Math.round((steps / Math.max(1, goal)) * 100));
+      return `
+        <section class="bg-white rounded-3xl p-4 card-shadow border border-slate-100 space-y-3">
+          <div class="flex items-center justify-between gap-2">
+            <span class="text-xs font-extrabold text-slate-800 uppercase tracking-wide">👟 ${t.widgetStepsTitle}</span>
+            <span class="text-xs font-black text-emerald-700">${steps.toLocaleString()} / ${goal.toLocaleString()} ${t.stepsUnit} (${pct}%)</span>
+          </div>
+          <div class="w-full h-2.5 bg-slate-100 rounded-full overflow-hidden">
+            <div class="h-full bg-gradient-to-r from-emerald-500 to-teal-500 rounded-full transition-all" style="width:${pct}%"></div>
+          </div>
+          <div class="flex flex-wrap items-center gap-2">
+            <button onclick="adjustDailySteps(1000)" class="px-3 py-1.5 rounded-xl bg-emerald-600 hover:bg-emerald-700 text-white text-xs font-extrabold shadow-2xs">+1.000</button>
+            <button onclick="adjustDailySteps(2500)" class="px-3 py-1.5 rounded-xl bg-emerald-100 text-emerald-800 text-xs font-extrabold">+2.500</button>
+            <input type="number" step="500" value="${steps}" onchange="setDailyStepsDirect(this.value)" class="w-28 ml-auto px-2.5 py-1.5 rounded-xl bg-slate-100 border border-slate-200 text-xs font-extrabold text-right" />
+          </div>
+        </section>
+      `;
+    },
+
+    dailyGoals: () => {
+      const dailyGoals = userData.goals.filter(g => g.freq === "daily" && g.goalType !== "weight" && g.goalType !== "waist");
+      if (dailyGoals.length === 0) return "";
+      const day = getDayRecord(selectedDate);
+      const progMap = day.dailyGoalsProgress || {};
+
+      return dailyGoals.map(g => {
+        const entry = progMap[g.id];
+        if (g.goalType === "counter") {
+          const target = Math.max(1, Number(g.targetVal || 1));
+          const current = typeof entry === "object" ? Number(entry.value || 0) : (entry ? target : 0);
+          const pct = Math.min(100, Math.round((current / target) * 100));
+          const isDone = current >= target;
+          return `
+            <section class="bg-white rounded-3xl p-4 card-shadow border ${isDone ? "border-emerald-300 bg-emerald-50/30" : "border-slate-100"} space-y-2.5">
+              <div class="flex items-center justify-between gap-2">
+                <span class="text-xs font-extrabold text-slate-900">🎯 ${g.title}</span>
+                <span class="text-xs font-black ${isDone ? "text-emerald-600" : "text-teal-700"}">${current} / ${target} ${g.unit || ""} (${pct}%)</span>
+              </div>
+              <div class="w-full h-2 bg-slate-100 rounded-full overflow-hidden">
+                <div class="h-full ${isDone ? "bg-emerald-500" : "bg-teal-500"} rounded-full transition-all" style="width:${pct}%"></div>
+              </div>
+              <div class="flex items-center gap-2">
+                <button onclick="adjustDailyGoalCounterOnDate('${g.id}', -1, ${target})" class="w-8 h-8 rounded-xl bg-slate-100 text-slate-700 font-extrabold">-</button>
+                <button onclick="adjustDailyGoalCounterOnDate('${g.id}', 1, ${target})" class="px-3 py-1.5 rounded-xl bg-teal-600 text-white text-xs font-extrabold">+1 ${g.unit || ""}</button>
+                <button onclick="adjustDailyGoalCounterOnDate('${g.id}', ${target - current}, ${target})" class="ml-auto px-2.5 py-1.5 rounded-xl bg-emerald-50 text-emerald-700 border border-emerald-200 text-[11px] font-extrabold">✓ ${t.dailyGoalDoneToday}</button>
+              </div>
+            </section>
+          `;
+        } else {
+          const isDone = typeof entry === "object" ? !!entry.done : !!entry;
+          return `
+            <section onclick="toggleDailyGoalDoneOnDate('${g.id}')" class="bg-white rounded-3xl p-4 card-shadow border ${isDone ? "border-emerald-300 bg-emerald-50/40" : "border-slate-100"} flex items-center justify-between gap-3 cursor-pointer transition">
+              <div class="flex items-center gap-3 min-w-0">
+                <input type="checkbox" ${isDone ? "checked" : ""} onclick="event.stopPropagation(); toggleDailyGoalDoneOnDate('${g.id}')" class="w-5 h-5 rounded-lg text-emerald-600 cursor-pointer" />
+                <span class="text-xs font-extrabold ${isDone ? "line-through text-slate-400" : "text-slate-900"} truncate">🎯 ${g.title}</span>
+              </div>
+              <span class="px-2.5 py-1 rounded-full text-[10px] font-extrabold shrink-0 ${isDone ? "bg-emerald-100 text-emerald-800" : "bg-slate-100 text-slate-600"}">
+                ${isDone ? "✓ 100%" : "0%"}
+              </span>
+            </section>
+          `;
+        }
+      }).join("");
+    },
+
+    macros: () => {
+      const { activeProf, totKcal, totProt, totCarbs, totFat, totFiber } = calculateDayTotals(selectedDate);
+      const pct = Math.min(100, Math.round((totKcal / Math.max(1, activeProf.kcal)) * 100));
+      return `
+        <section onclick="switchTab('diary')" class="bg-white rounded-3xl p-4 card-shadow border border-slate-100 space-y-3 cursor-pointer hover:border-teal-200 transition">
+          <div class="flex items-center justify-between">
+            <span class="text-xs font-extrabold text-slate-800 uppercase tracking-wide">🔥 ${t.widgetMacrosTitle}</span>
+            <span class="text-xs font-black text-teal-600">${Math.round(totKcal)} / ${activeProf.kcal} kcal</span>
+          </div>
+          <div class="w-full h-2.5 bg-slate-100 rounded-full overflow-hidden">
+            <div class="h-full bg-gradient-to-r from-emerald-500 to-teal-500 rounded-full" style="width:${pct}%"></div>
+          </div>
+          <div class="grid grid-cols-4 gap-2 text-center text-[11px]">
+            <div class="rounded-xl bg-emerald-50 p-2 font-bold text-emerald-800">${t.protein}<br><span class="text-xs font-black">${Math.round(totProt)}/${activeProf.protein}g</span></div>
+            <div class="rounded-xl bg-amber-50 p-2 font-bold text-amber-800">${t.carbs}<br><span class="text-xs font-black">${Math.round(totCarbs)}/${activeProf.carbs}g</span></div>
+            <div class="rounded-xl bg-rose-50 p-2 font-bold text-rose-800">${t.fat}<br><span class="text-xs font-black">${Math.round(totFat)}/${activeProf.fat}g</span></div>
+            <div class="rounded-xl bg-violet-50 p-2 font-bold text-violet-800">${t.fiber}<br><span class="text-xs font-black">${Math.round(totFiber)}/${activeProf.fiber}g</span></div>
+          </div>
+        </section>
+      `;
+    },
+
+    quickActions: () => {
+      const day = getDayRecord(selectedDate);
+      const waterPct = Math.min(100, Math.round(((day.waterMl || 0) / Math.max(1, userData.waterGoal)) * 100));
+      return `
+        <section class="bg-white rounded-3xl p-4 card-shadow border border-slate-100 space-y-3">
+          <div class="flex items-center justify-between">
+            <span class="text-xs font-extrabold text-slate-800 uppercase tracking-wide">⚡ ${t.widgetQuickActionsTitle}</span>
+            <span class="text-xs font-extrabold text-sky-600">💧 ${day.waterMl || 0} / ${userData.waterGoal} ml (${waterPct}%)</span>
+          </div>
+          <div class="flex flex-wrap items-center gap-2">
+            <button onclick="adjustWater(250)" class="px-3.5 py-2 rounded-xl bg-sky-500 hover:bg-sky-600 text-white text-xs font-extrabold shadow-xs">+250 ml 💧</button>
+            <button onclick="adjustWater(500)" class="px-3 py-2 rounded-xl bg-sky-100 text-sky-800 text-xs font-extrabold">+500 ml</button>
+            <button onclick="openAddFoodModal(null)" class="px-3.5 py-2 rounded-xl bg-teal-600 hover:bg-teal-700 text-white text-xs font-extrabold shadow-xs">${t.quickAddMealBtn}</button>
+            <button onclick="openBodyMeasurementModal()" class="px-3.5 py-2 rounded-xl bg-slate-100 hover:bg-slate-200 text-slate-800 text-xs font-extrabold">${t.quickAddWeightBtn}</button>
+          </div>
+        </section>
+      `;
+    },
+
+    cycle: () => {
+      const cycleInfo = computeCyclePhaseForDate(selectedDate);
+      return `
+        <section onclick="switchTab('body')" class="bg-gradient-to-r from-rose-50 via-pink-50 to-amber-50 rounded-3xl p-4 card-shadow border border-rose-200/80 space-y-1.5 cursor-pointer">
+          <div class="flex items-center justify-between">
+            <span class="text-xs font-extrabold text-rose-900 uppercase tracking-wide">🌸 ${t.widgetCycleTitle}</span>
+            ${cycleInfo ? `<span class="px-2 py-0.5 rounded-full bg-rose-600 text-white text-[10px] font-extrabold">${cycleInfo.dayBadge}</span>` : ""}
+          </div>
+          ${cycleInfo
+            ? `<div class="text-xs font-extrabold text-slate-900">${cycleInfo.phaseName}</div>
+               <p class="text-[11px] text-slate-700 leading-relaxed">${cycleInfo.phaseTip}</p>`
+            : `<p class="text-xs text-slate-600">${t.cycleNoData}</p>`
+          }
+        </section>
+      `;
+    },
+
+    body: () => {
+      const sorted = [...userData.bodyMeasurements].sort((a, b) => b.date.localeCompare(a.date));
+      const latest = sorted[0];
+      return `
+        <section onclick="switchTab('body')" class="bg-white rounded-3xl p-4 card-shadow border border-slate-100 space-y-2 cursor-pointer">
+          <div class="flex items-center justify-between">
+            <span class="text-xs font-extrabold text-slate-800 uppercase tracking-wide">📏 ${t.widgetBodyTitle}</span>
+            <span class="text-[11px] font-bold text-slate-400">${latest ? latest.date : ""}</span>
+          </div>
+          ${latest
+            ? `<div class="grid grid-cols-3 gap-2 text-center text-xs">
+                 <div class="rounded-xl bg-teal-50 p-2"><span class="text-[10px] text-slate-500 block">${t.latestWeight}</span><strong class="text-teal-800">${latest.weight ? latest.weight + " kg" : "-"}</strong></div>
+                 <div class="rounded-xl bg-slate-50 p-2"><span class="text-[10px] text-slate-500 block">${t.latestWaist}</span><strong>${latest.waist ? latest.waist + " cm" : "-"}</strong></div>
+                 <div class="rounded-xl bg-slate-50 p-2"><span class="text-[10px] text-slate-500 block">${t.latestHips}</span><strong>${latest.hips ? latest.hips + " cm" : "-"}</strong></div>
+               </div>`
+            : `<p class="text-xs text-slate-500">${t.emptyMeasurements}</p>`
+          }
+        </section>
+      `;
+    },
+
+    goals: () => {
+      const nonDailyOrNumericGoals = userData.goals.filter(g => g.freq !== "daily" || g.goalType === "weight" || g.goalType === "waist");
+      if (nonDailyOrNumericGoals.length === 0) return "";
+      const previewGoals = nonDailyOrNumericGoals.slice(0, 3).map(g => renderSingleGoalCardHtml(g, true)).join("");
+      return `
+        <section onclick="switchTab('progress')" class="bg-white rounded-3xl p-4 card-shadow border border-slate-100 space-y-2.5 cursor-pointer">
+          <div class="flex items-center justify-between">
+            <span class="text-xs font-extrabold text-slate-800 uppercase tracking-wide">🎯 ${t.widgetGoalsTitle}</span>
+            <span class="text-xs font-bold text-teal-600">→</span>
+          </div>
+          <div class="space-y-2">${previewGoals}</div>
+        </section>
+      `;
+    },
+
+    fridge: () => {
+      const prepStock = userData.fridge.filter(i => i.kind === "mealprep");
+      return `
+        <section onclick="switchTab('fridge')" class="bg-white rounded-3xl p-4 card-shadow border border-slate-100 space-y-2 cursor-pointer">
+          <div class="flex items-center justify-between">
+            <span class="text-xs font-extrabold text-slate-800 uppercase tracking-wide">🍱 ${t.widgetFridgeTitle}</span>
+            <span class="text-xs font-bold text-teal-600">${prepStock.reduce((s, x) => s + Number(x.portions || 0), 0)} ${t.portionsUnit}</span>
+          </div>
+          ${prepStock.length === 0
+            ? `<p class="text-xs text-slate-500">${t.emptyFridge}</p>`
+            : `<div class="flex flex-wrap gap-1.5">${prepStock.map(p => `
+                <span class="px-2.5 py-1 rounded-xl bg-amber-50 border border-amber-200 text-[11px] font-bold text-amber-900">
+                  ${p.location === "freezer" ? "❄️" : "🧊"} ${p.name}: <strong>${p.portions}x</strong>
+                </span>
+              `).join("")}</div>`
+          }
+        </section>
+      `;
+    },
+
+    sport: () => {
+      const dayWorkouts = userData.workouts.filter(wk => wk.date === selectedDate);
+      const hasWorkouts = dayWorkouts.length > 0;
+      return `
+        <section onclick="switchTab('sport')" class="bg-white rounded-3xl p-4 card-shadow border border-slate-100 space-y-2.5 cursor-pointer hover:border-teal-200 transition">
+          <div class="flex flex-wrap items-center justify-between gap-2">
+            <span class="text-xs font-extrabold text-slate-800 uppercase tracking-wide">🏋️ ${t.widgetSportTitle} (${selectedDate})</span>
+            <div class="flex items-center gap-1.5 shrink-0">
+              <button
+                type="button"
+                onclick="event.stopPropagation(); openQuickLogRoutineModal();"
+                class="px-2.5 py-1.5 rounded-xl bg-indigo-600 hover:bg-indigo-700 text-white text-xs font-extrabold shadow-2xs"
+              >${t.logWorkoutFromDashBtn}</button>
+              <button
+                type="button"
+                onclick="event.stopPropagation(); openWorkoutModal(null);"
+                class="px-2.5 py-1.5 rounded-xl bg-teal-600 hover:bg-teal-700 text-white text-xs font-extrabold shadow-2xs"
+              >${t.logExerciseFromDashBtn}</button>
+            </div>
+          </div>
+          ${hasWorkouts
+            ? `<div class="space-y-1.5">${dayWorkouts.map(wk => `
+                <div class="text-xs text-slate-700 font-semibold flex items-center justify-between gap-2 bg-slate-50 px-2.5 py-1.5 rounded-xl border border-slate-100">
+                  <span class="truncate">• <strong>${wk.exercise}</strong>${wk.routineName ? ` <span class="text-[10px] px-1.5 py-0.5 rounded bg-indigo-100 text-indigo-800 font-bold">${wk.routineName}</span>` : ""}: ${formatWorkoutSetsSummary(wk)}</span>
+                  ${wk.isPr ? `<span class="px-1.5 py-0.5 rounded bg-amber-300 text-slate-950 text-[10px] font-black shrink-0">PR!</span>` : ""}
+                </div>
+              `).join("")}</div>`
+            : `<p class="text-xs text-slate-400 italic">${t.emptyDashWorkoutsToday}</p>`
+          }
+        </section>
+      `;
+    },
+
+    prs: () => {
+      const prList = computeStrengthPRList();
+      return `
+        <section onclick="switchTab('sport')" class="bg-white rounded-3xl p-4 card-shadow border border-amber-200/80 space-y-2.5 cursor-pointer hover:border-amber-300 transition">
+          <div class="flex items-center justify-between gap-2">
+            <span class="text-xs font-extrabold text-amber-950 uppercase tracking-wide">🏆 ${t.widgetPrsTitle}</span>
+            <span class="px-2 py-0.5 rounded-full bg-amber-100 text-amber-900 text-[10px] font-extrabold">${prList.length}</span>
+          </div>
+          ${prList.length === 0
+            ? `<p class="text-xs text-slate-400 italic">${t.emptyDashPrs}</p>`
+            : `<div class="max-h-44 overflow-y-auto custom-scroll pr-1 space-y-1.5">${prList.map(pr => `
+                <div class="flex items-center justify-between gap-2 bg-amber-50/70 border border-amber-200/70 px-3 py-2 rounded-xl text-xs">
+                  <div class="min-w-0 flex-1">
+                    <div class="font-extrabold text-slate-900 truncate">${pr.exercise}</div>
+                    <div class="text-[10px] font-semibold text-slate-500">📅 ${pr.date}</div>
+                  </div>
+                  <span class="px-2.5 py-1 rounded-lg bg-white border border-amber-200 font-black text-amber-900 shrink-0">
+                    ${pr.reps} reps × ${pr.weight} kg
+                  </span>
+                </div>
+              `).join("")}</div>`
+          }
+        </section>
+      `;
+    }
+  };
+
+  let pairedScoreAndStreak = false;
+  order.forEach(key => {
+    if (!w[key] || !renderers[key]) return;
+    if ((key === "dailyScore" || key === "streak") && w.dailyScore && w.streak) {
+      if (!pairedScoreAndStreak) {
+        pairedScoreAndStreak = true;
+        blocks.push(`
+          <div class="grid grid-cols-3 gap-2.5 sm:gap-3 items-stretch">
+            <div class="col-span-1">${renderers.streak()}</div>
+            <div class="col-span-2">${renderers.dailyScore()}</div>
+          </div>
+        `);
+      }
+      return;
+    }
+    const blockHtml = renderers[key]();
+    if (blockHtml) blocks.push(blockHtml);
+  });
+
+  container.innerHTML = blocks.join("");
+}
+
+function getLocationIcon(loc) {
+  if (loc === "freezer") return "❄️";
+  if (loc === "pantry") return "🗄️";
+  return "🧊";
+}
+function getLocationLabel(loc) {
+  const t = I18N[currentLang];
+  if (loc === "freezer") return t.locFreezer;
+  if (loc === "pantry") return t.locPantry;
+  return t.locFridge;
+}
+
+// ==================== 10. DIARY & MACROS ====================
+function renderDiaryTab() {
+  const t = I18N[currentLang];
+  const { day, activeProf, totKcal, totProt, totCarbs, totFat, totFiber } = calculateDayTotals(selectedDate);
+
+  const profSel = document.getElementById("activeProfileSelect");
+  if (profSel) {
+    profSel.innerHTML = userData.macroProfiles.map(p =>
+      `<option value="${p.id}" ${p.id === day.profileId ? "selected" : ""}>${p.name} (${p.kcal} kcal)</option>`
+    ).join("");
+  }
+
+  document.getElementById("kcalConsumedText").textContent = Math.round(totKcal);
+  document.getElementById("kcalTargetText").textContent = `/ ${activeProf.kcal} kcal`;
+
+  const diff = Math.round(activeProf.kcal - totKcal);
+  document.getElementById("lblRemainingKcal").textContent = diff >= 0
+    ? t.remainingKcal.replace("{0}", diff)
+    : t.overKcal.replace("{0}", Math.abs(diff));
+
+  const pct = Math.min(100, Math.round((totKcal / Math.max(1, activeProf.kcal)) * 100));
+  document.getElementById("kcalProgressBar").style.width = `${pct}%`;
+
+  document.getElementById("valProtein").textContent = `${Math.round(totProt)} / ${activeProf.protein}g`;
+  document.getElementById("barProtein").style.width = `${Math.min(100, (totProt / Math.max(1, activeProf.protein)) * 100)}%`;
+
+  document.getElementById("valCarbs").textContent = `${Math.round(totCarbs)} / ${activeProf.carbs}g`;
+  document.getElementById("barCarbs").style.width = `${Math.min(100, (totCarbs / Math.max(1, activeProf.carbs)) * 100)}%`;
+
+  document.getElementById("valFat").textContent = `${Math.round(totFat)} / ${activeProf.fat}g`;
+  document.getElementById("barFat").style.width = `${Math.min(100, (totFat / Math.max(1, activeProf.fat)) * 100)}%`;
+
+  document.getElementById("valFiber").textContent = `${Math.round(totFiber)} / ${activeProf.fiber}g`;
+  document.getElementById("barFiber").style.width = `${Math.min(100, (totFiber / Math.max(1, activeProf.fiber)) * 100)}%`;
+
+  document.getElementById("waterDisplay").textContent = `💧 ${day.waterMl || 0} / ${userData.waterGoal} ml`;
+
+  if (typeof renderCycleContextHints === "function") {
+    renderCycleContextHints(selectedDate);
+  }
+
+  const container = document.getElementById("mealSlotsContainer");
+  if (!container) return;
+  container.innerHTML = userData.mealSlots.map((slotName, idx) => {
+    const items = day.meals[String(idx)] || [];
+    const slotKcal = items.reduce((s, x) => s + Number(x.kcal || 0), 0);
+    const slotProt = items.reduce((s, x) => s + Number(x.protein || 0), 0);
+
+    const itemsHtml = items.length === 0
+      ? `<p class="text-xs text-slate-400 italic py-1">${t.emptySlot}</p>`
+      : items.map((item, itemIdx) => {
+          const isPlanned = item.status === "planned";
+          const qtyLabel = item.isMealPrep
+            ? `${item.portions || 1} ${t.portionsUnit}`
+            : `${item.grams}g`;
+          const locBadge = item.deductedFromStock
+            ? `<span class="px-1.5 py-0.5 rounded bg-sky-50 text-sky-700 text-[10px] font-bold">${getLocationIcon(item.deductedLocation)}</span>`
+            : "";
+          return `
+            <div class="flex items-center justify-between py-2 border-t border-slate-100 text-xs gap-2">
+              <div class="min-w-0 flex-1">
+                <div class="font-bold text-slate-800 flex items-center gap-1.5 flex-wrap">
+                  <span class="truncate">${item.isMealPrep ? "🍱 " : ""}${item.name}</span>
+                  <span class="text-slate-400 font-semibold">(${qtyLabel})</span>
+                  ${locBadge}
+                  ${isPlanned
+                    ? `<span class="px-1.5 py-0.5 rounded bg-amber-100 text-amber-800 text-[10px] font-extrabold">${t.statusPlannedBadge}</span>`
+                    : `<span class="px-1.5 py-0.5 rounded bg-emerald-50 text-emerald-700 text-[10px] font-bold">${t.statusConsumedBadge}</span>`
+                  }
+                </div>
+                <div class="text-[11px] text-slate-500">
+                  ${Math.round(item.kcal)} kcal • P: ${Number(item.protein).toFixed(1)}g • C: ${Number(item.carbs).toFixed(1)}g • F: ${Number(item.fat).toFixed(1)}g • Fib: ${Number(item.fiber || 0).toFixed(1)}g
+                </div>
+              </div>
+              <div class="flex items-center gap-1 shrink-0">
+                ${isPlanned ? `<button onclick="markMealItemConsumed(${idx}, ${itemIdx})" class="px-2 py-1 rounded-lg bg-emerald-100 text-emerald-800 text-[10px] font-extrabold">${t.markConsumedBtn}</button>` : ""}
+                <button onclick="removeMealItem(${idx}, ${itemIdx})" class="p-1.5 rounded-lg text-rose-500 hover:bg-rose-50 font-bold" title="Remove & restore stock">✕</button>
+              </div>
+            </div>
+          `;
+        }).join("");
+
+   return `
+      <div class="bg-white rounded-3xl p-4 card-shadow border border-slate-100">
+        <div class="flex items-center justify-between mb-2">
+          <div>
+            <h3 class="font-extrabold text-slate-900 text-sm">${slotName}</h3>
+            <p class="text-[11px] text-slate-500 font-semibold">${Math.round(slotKcal)} kcal • ${Math.round(slotProt)}g ${t.protein}</p>
+          </div>
+          <div class="flex items-center gap-1.5">
+            ${items.length > 0 ? `
+              <button onclick="saveMealSlotAsFavorite(${idx})" class="px-2.5 py-1.5 rounded-xl bg-amber-50 hover:bg-amber-100 text-amber-800 border border-amber-200 text-xs font-extrabold transition">
+                ${t.saveAsFavoriteBtn}
+              </button>
+            ` : ""}
+            <button onclick="openAddFoodModal(${idx})" class="px-3 py-1.5 rounded-xl bg-teal-50 hover:bg-teal-100 text-teal-800 text-xs font-extrabold transition">
+              ${t.addFoodBtn}
+            </button>
+          </div>
+        </div>
+        <div>${itemsHtml}</div>
+      </div>
+    `;
+  }).join("");
+}
+
+window.changeDayMacroProfile = async function (profId) {
+  const day = getDayRecord(selectedDate);
+  day.profileId = profId;
+  await saveUserData(false);
+  renderDiaryTab();
+  renderDashboardTab();
+};
+
+window.adjustWater = async function (delta) {
+  const day = getDayRecord(selectedDate);
+  day.waterMl = Math.max(0, (day.waterMl || 0) + delta);
+  await saveUserData(false);
+  renderDiaryTab();
+  renderDashboardTab();
+};
+
+window.markMealItemConsumed = async function (slotIdx, itemIdx) {
+  const day = getDayRecord(selectedDate);
+  const item = day.meals[String(slotIdx)]?.[itemIdx];
+  if (!item) return;
+  item.status = "consumed";
+  await saveUserData(false);
+  renderDiaryTab();
+};
+
+window.removeMealItem = async function (slotIdx, itemIdx) {
+  const day = getDayRecord(selectedDate);
+  const arr = day.meals[String(slotIdx)] || [];
+  const [removed] = arr.splice(itemIdx, 1);
+  day.meals[String(slotIdx)] = arr;
+
+  if (removed && removed.deductedFromStock) {
+    if (removed.isMealPrep && removed.mealPrepId) {
+      const restorePortions = Number(removed.portions || 1);
+      const loc = removed.deductedLocation || "fridge";
+      const existing = userData.fridge.find(f => f.kind === "mealprep" && f.mealPrepId === removed.mealPrepId && f.location === loc);
+      if (existing) {
+        existing.portions = Number(existing.portions || 0) + restorePortions;
+      } else {
+        userData.fridge.push({
+          id: Date.now().toString(),
+          kind: "mealprep",
+          mealPrepId: removed.mealPrepId,
+          name: removed.name,
+          portions: restorePortions,
+          location: loc
+        });
+      }
+      showToast(I18N[currentLang].toastStockRestored, "bg-teal-600");
+    } else if (removed.productId && removed.grams) {
+      const loc = removed.deductedLocation || "fridge";
+      const existing = userData.fridge.find(f => f.kind !== "mealprep" && f.productId === removed.productId && f.location === loc);
+      if (existing) {
+        existing.grams = Number(existing.grams || 0) + Number(removed.grams);
+      } else {
+        userData.fridge.push({
+          id: Date.now().toString(),
+          kind: "product",
+          productId: removed.productId,
+          name: removed.name,
+          grams: Number(removed.grams),
+          location: loc
+        });
+      }
+      showToast(I18N[currentLang].toastStockRestored, "bg-teal-600");
+    }
+  }
+
+  await saveUserData(false);
+  renderAllViews();
+};
+
+// ==================== 11. ADD FOOD / MEAL PREP TO DIARY ====================
+function suggestMealSlotIndexByTime() {
+  const hour = new Date().getHours();
+  const slots = userData.mealSlots || [];
+  const findMatchingIdx = (keywords) => slots.findIndex(s => keywords.some(k => s.toLowerCase().includes(k)));
+
+  let candidate = -1;
+  if (hour >= 5 && hour < 10) candidate = findMatchingIdx(["breakfast", "ontbijt"]);
+  else if (hour >= 10 && hour < 12) candidate = findMatchingIdx(["morning", "voormiddag"]);
+  else if (hour >= 12 && hour < 14) candidate = findMatchingIdx(["lunch", "middag"]);
+  else if (hour >= 14 && hour < 17) candidate = findMatchingIdx(["afternoon", "namiddag", "tussendoor"]);
+  else if (hour >= 17 && hour < 20) candidate = findMatchingIdx(["dinner", "avondeten", "diner"]);
+  else candidate = findMatchingIdx(["evening", "avond", "snack"]);
+
+  if (candidate >= 0) return candidate;
+  const ratio = Math.min(0.99, Math.max(0, (hour - 6) / 16));
+  return Math.min(slots.length - 1, Math.floor(ratio * slots.length));
+}
+
+window.openAddFoodModal = function (slotIdx) {
+  const resolvedIdx = (slotIdx === null || slotIdx === undefined) ? suggestMealSlotIndexByTime() : Number(slotIdx);
+  activeMealSlotIndex = Math.max(0, Math.min(userData.mealSlots.length - 1, resolvedIdx));
+  selectedFoodForMeal = null;
+
+  const slotSelect = document.getElementById("addFoodMealSlotSelect");
+  if (slotSelect) {
+    slotSelect.innerHTML = userData.mealSlots.map((name, i) =>
+      `<option value="${i}" ${i === activeMealSlotIndex ? "selected" : ""}>${name}</option>`
+    ).join("");
+  }
+
+  const t = (typeof I18N !== "undefined" && I18N[currentLang]) ? I18N[currentLang] : I18N.nl;
+  const btnFav = document.getElementById("btnSourceFavorites");
+  if (btnFav && t.sourceFavoritesTab) btnFav.textContent = t.sourceFavoritesTab;
+
+  document.getElementById("selectedFoodBox")?.classList.add("hidden");
+  const searchEl = document.getElementById("mealFoodSearch");
+  if (searchEl) searchEl.value = "";
+  populateCategoryDropdowns();
+  setAddFoodSource("products");
+  document.getElementById("addFoodModal")?.classList.remove("hidden");
+};
+
+window.setAddFoodSource = function (mode) {
+  addFoodSourceMode = mode;
+  selectedFoodForMeal = null;
+  document.getElementById("selectedFoodBox")?.classList.add("hidden");
+
+  const prodBtn = document.getElementById("btnSourceProducts");
+  const prepBtn = document.getElementById("btnSourceMealPreps");
+  const favBtn = document.getElementById("btnSourceFavorites");
+
+  if (prodBtn) prodBtn.className = mode === "products"
+    ? "py-2 rounded-xl text-xs font-extrabold bg-white text-teal-700 shadow-2xs"
+    : "py-2 rounded-xl text-xs font-bold text-slate-600";
+
+  if (prepBtn) prepBtn.className = mode === "mealpreps"
+    ? "py-2 rounded-xl text-xs font-extrabold bg-white text-amber-700 shadow-2xs"
+    : "py-2 rounded-xl text-xs font-bold text-slate-600";
+
+  if (favBtn) favBtn.className = mode === "favorites"
+    ? "py-2 rounded-xl text-xs font-extrabold bg-white text-amber-700 shadow-2xs"
+    : "py-2 rounded-xl text-xs font-bold text-slate-600";
+
+  document.getElementById("productFilterBar")?.classList.toggle("hidden", mode !== "products");
+  renderMealFoodPicker();
+};
+
+window.renderMealFoodPicker = function () {
+  const t = I18N[currentLang];
+  const listEl = document.getElementById("mealFoodPickerList");
+  if (!listEl) return;
+
+  if (addFoodSourceMode === "favorites") {
+    if (typeof renderFavoritesPickerList === "function") {
+      renderFavoritesPickerList();
+    }
+    return;
+  }
+
+  if (addFoodSourceMode === "mealpreps") {
+    if (userData.mealPreps.length === 0) {
+      listEl.innerHTML = `<p class="text-xs text-slate-400 italic py-6 text-center">${t.emptyMealPreps}</p>`;
+      return;
+    }
+    const sortedDiaryPreps = [...userData.mealPreps].sort((a, b) =>
+      (a.name || "").localeCompare(b.name || "", currentLang === "nl" ? "nl" : "en", { sensitivity: "base" })
+    );
+    listEl.innerHTML = sortedDiaryPreps.map(mp => {
+      const fridgeQty = userData.fridge
+        .filter(f => f.kind === "mealprep" && f.mealPrepId === mp.id && f.location === "fridge")
+        .reduce((s, x) => s + Number(x.portions || 0), 0);
+      const freezerQty = userData.fridge
+        .filter(f => f.kind === "mealprep" && f.mealPrepId === mp.id && f.location === "freezer")
+        .reduce((s, x) => s + Number(x.portions || 0), 0);
+      const pantryQty = userData.fridge
+        .filter(f => f.kind === "mealprep" && f.mealPrepId === mp.id && f.location === "pantry")
+        .reduce((s, x) => s + Number(x.portions || 0), 0);
+      return `
+        <button onclick="selectMealPrepForDiary('${mp.id}')" class="w-full text-left p-3 rounded-2xl border border-amber-200/80 hover:border-amber-400 bg-amber-50/50 transition flex items-center justify-between gap-2">
+          <div class="min-w-0">
+            <div class="font-extrabold text-xs text-slate-900 truncate">🍱 ${mp.name}</div>
+            <div class="text-[11px] text-slate-600">${Math.round(mp.kcal)} kcal • P ${mp.protein.toFixed(1)}g • C ${mp.carbs.toFixed(1)}g • F ${mp.fat.toFixed(1)}g</div>
+          </div>
+          <div class="flex flex-wrap justify-end gap-1 shrink-0 max-w-[130px]">
+            <span class="px-1.5 py-0.5 rounded bg-white border border-teal-200 text-[10px] font-extrabold text-teal-800">🧊 ${fridgeQty}</span>
+            <span class="px-1.5 py-0.5 rounded bg-white border border-sky-200 text-[10px] font-extrabold text-sky-800">❄️ ${freezerQty}</span>
+            <span class="px-1.5 py-0.5 rounded bg-white border border-amber-300 text-[10px] font-extrabold text-amber-900">🗄️ ${pantryQty}</span>
+          </div>
+        </button>
+      `;
+    }).join("");
+    return;
+  }
+
+  const q = (document.getElementById("mealFoodSearch")?.value || "").toLowerCase().trim();
+  const cat = document.getElementById("mealFoodCatFilter")?.value || "";
+  const list = Array.from(productsMap.values()).filter(p => {
+    const matchQ = !q || p.name.toLowerCase().includes(q);
+    const matchC = !cat || p.category === cat;
+    return matchQ && matchC;
+  }).slice(0, 70);
+
+  listEl.innerHTML = list.map(p => `
+    <button onclick="selectProductForMeal('${p.id}')" class="w-full text-left p-3 rounded-2xl border border-slate-100 hover:border-teal-300 bg-slate-50/70 hover:bg-teal-50/50 transition flex items-center justify-between gap-2">
+      <div class="min-w-0">
+        <div class="font-bold text-xs text-slate-900 truncate">${p.name}</div>
+        <div class="text-[11px] text-slate-500">${getCategoryLabel(p.category, currentLang)} • ${p.kcal} kcal / 100g • P ${p.protein}g</div>
+      </div>
+      <span class="text-xs font-extrabold text-teal-600">+</span>
+    </button>
+  `).join("");
+};
+
+function populateStockLocationDropdown(isPrep, itemId) {
+  const t = I18N[currentLang];
+  const sel = document.getElementById("deductFromLocationSelect");
+  const checkEl = document.getElementById("deductFromFridgeCheck");
+  if (!sel || !checkEl) return;
+
+  let fridgeAvail = 0;
+  let freezerAvail = 0;
+  let pantryAvail = 0;
+
+  if (isPrep) {
+    fridgeAvail = userData.fridge
+      .filter(f => f.kind === "mealprep" && f.mealPrepId === itemId && f.location === "fridge")
+      .reduce((s, x) => s + Number(x.portions || 0), 0);
+    freezerAvail = userData.fridge
+      .filter(f => f.kind === "mealprep" && f.mealPrepId === itemId && f.location === "freezer")
+      .reduce((s, x) => s + Number(x.portions || 0), 0);
+    pantryAvail = userData.fridge
+      .filter(f => f.kind === "mealprep" && f.mealPrepId === itemId && f.location === "pantry")
+      .reduce((s, x) => s + Number(x.portions || 0), 0);
+  } else {
+    fridgeAvail = userData.fridge
+      .filter(f => f.kind !== "mealprep" && f.productId === itemId && f.location === "fridge")
+      .reduce((s, x) => s + Number(x.grams || 0), 0);
+    freezerAvail = userData.fridge
+      .filter(f => f.kind !== "mealprep" && f.productId === itemId && f.location === "freezer")
+      .reduce((s, x) => s + Number(x.grams || 0), 0);
+    pantryAvail = userData.fridge
+      .filter(f => f.kind !== "mealprep" && f.productId === itemId && f.location === "pantry")
+      .reduce((s, x) => s + Number(x.grams || 0), 0);
+  }
+
+  const unitStr = `${t.portionsUnit}`;
+  sel.innerHTML = `
+    <option value="fridge">${t.stockOptionFridge.replace("{0}", isPrep ? fridgeAvail + " " + unitStr : fridgeAvail + "g")}</option>
+    <option value="freezer">${t.stockOptionFreezer.replace("{0}", isPrep ? freezerAvail + " " + unitStr : freezerAvail + "g")}</option>
+    <option value="pantry">${t.stockOptionPantry.replace("{0}", isPrep ? pantryAvail + " " + unitStr : pantryAvail + "g")}</option>
+  `;
+
+  if (fridgeAvail > 0) {
+    sel.value = "fridge";
+    checkEl.checked = true;
+  } else if (freezerAvail > 0) {
+    sel.value = "freezer";
+    checkEl.checked = true;
+  } else if (pantryAvail > 0) {
+    sel.value = "pantry";
+    checkEl.checked = true;
+  } else {
+    sel.value = "fridge";
+    checkEl.checked = false;
+  }
+  toggleStockSourceSelector();
+}
+
+window.toggleStockSourceSelector = function () {
+  const checked = document.getElementById("deductFromFridgeCheck")?.checked;
+  document.getElementById("stockSourceSelectorRow")?.classList.toggle("hidden", !checked);
+};
+
+window.selectProductForMeal = function (prodId) {
+  const p = productsMap.get(prodId);
+  if (!p) return;
+  selectedFoodForMeal = { kind: "product", data: p };
+  document.getElementById("selectedFoodBox")?.classList.remove("hidden");
+  document.getElementById("selectedFoodName").textContent = p.name;
+  document.getElementById("lblGramsInput").textContent = I18N[currentLang].gramsLabel;
+  const qtyInput = document.getElementById("foodGramsInput");
+  qtyInput.value = 100;
+  qtyInput.step = "1";
+  populateStockLocationDropdown(false, prodId);
+  updateSelectedFoodPreview();
+};
+
+window.selectMealPrepForDiary = function (prepId) {
+  const mp = userData.mealPreps.find(m => m.id === prepId);
+  if (!mp) return;
+  selectedFoodForMeal = { kind: "mealprep", data: mp };
+  document.getElementById("selectedFoodBox")?.classList.remove("hidden");
+  document.getElementById("selectedFoodName").textContent = `🍱 ${mp.name}`;
+  document.getElementById("lblGramsInput").textContent = I18N[currentLang].portionsLabel;
+  const qtyInput = document.getElementById("foodGramsInput");
+  qtyInput.value = 1;
+  qtyInput.step = "0.5";
+  populateStockLocationDropdown(true, prepId);
+  updateSelectedFoodPreview();
+};
+
+window.updateSelectedFoodPreview = function () {
+  if (!selectedFoodForMeal) return;
+  const qty = Math.max(0.1, Number(document.getElementById("foodGramsInput")?.value || 1));
+  if (selectedFoodForMeal.kind === "mealprep") {
+    const mp = selectedFoodForMeal.data;
+    document.getElementById("selectedFoodPreviewMacros").textContent =
+      `${Math.round(mp.kcal * qty)} kcal • P ${(mp.protein * qty).toFixed(1)}g`;
+  } else {
+    const factor = qty / 100;
+    const p = selectedFoodForMeal.data;
+    document.getElementById("selectedFoodPreviewMacros").textContent =
+      `${Math.round(p.kcal * factor)} kcal • P ${(p.protein * factor).toFixed(1)}g`;
+  }
+};
+
+window.confirmAddFoodToMeal = async function () {
+  if (!selectedFoodForMeal) return;
+  const qty = Math.max(0.1, Number(document.getElementById("foodGramsInput")?.value || 1));
+  const deductStock = !!document.getElementById("deductFromFridgeCheck")?.checked;
+  const chosenLocation = document.getElementById("deductFromLocationSelect")?.value || "fridge";
+  const status = document.getElementById("mealConsumptionStatus")?.value || "consumed";
+  const slotSelVal = document.getElementById("addFoodMealSlotSelect")?.value;
+  const targetSlotIdx = slotSelVal !== undefined ? Number(slotSelVal) : activeMealSlotIndex;
+
+  const day = getDayRecord(selectedDate);
+  const slotKey = String(targetSlotIdx);
+  if (!day.meals[slotKey]) day.meals[slotKey] = [];
+
+  let actuallyDeducted = false;
+
+  if (selectedFoodForMeal.kind === "mealprep") {
+    const mp = selectedFoodForMeal.data;
+    if (deductStock) {
+      let remainingToDeduct = qty;
+      userData.fridge.forEach(f => {
+        if (remainingToDeduct > 0 && f.kind === "mealprep" && f.mealPrepId === mp.id && f.location === chosenLocation) {
+          const take = Math.min(Number(f.portions || 0), remainingToDeduct);
+          f.portions = Number((Number(f.portions || 0) - take).toFixed(2));
+          remainingToDeduct -= take;
+          if (take > 0) actuallyDeducted = true;
+        }
+      });
+      userData.fridge = userData.fridge.filter(f => (f.kind === "mealprep" ? Number(f.portions) > 0 : Number(f.grams) > 0));
+    }
+
+    day.meals[slotKey].push({
+      isMealPrep: true,
+      mealPrepId: mp.id,
+      name: mp.name,
+      portions: qty,
+      status,
+      deductedFromStock: actuallyDeducted,
+      deductedLocation: actuallyDeducted ? chosenLocation : null,
+      kcal: Number((mp.kcal * qty).toFixed(1)),
+      protein: Number((mp.protein * qty).toFixed(1)),
+      carbs: Number((mp.carbs * qty).toFixed(1)),
+      fat: Number((mp.fat * qty).toFixed(1)),
+      fiber: Number(((mp.fiber || 0) * qty).toFixed(1))
+    });
+  } else {
+    const p = selectedFoodForMeal.data;
+    const factor = qty / 100;
+    if (deductStock) {
+      let remGrams = qty;
+      userData.fridge.forEach(f => {
+        if (remGrams > 0 && f.kind !== "mealprep" && f.productId === p.id && f.location === chosenLocation) {
+          const take = Math.min(Number(f.grams || 0), remGrams);
+          f.grams = Math.round(Number(f.grams || 0) - take);
+          remGrams -= take;
+          if (take > 0) actuallyDeducted = true;
+        }
+      });
+      userData.fridge = userData.fridge.filter(f => (f.kind === "mealprep" ? Number(f.portions) > 0 : Number(f.grams) > 0));
+    }
+
+    day.meals[slotKey].push({
+      isMealPrep: false,
+      productId: p.id,
+      name: p.name,
+      grams: qty,
+      status,
+      deductedFromStock: actuallyDeducted,
+      deductedLocation: actuallyDeducted ? chosenLocation : null,
+      kcal: Number((p.kcal * factor).toFixed(1)),
+      protein: Number((p.protein * factor).toFixed(1)),
+      carbs: Number((p.carbs * factor).toFixed(1)),
+      fat: Number((p.fat * factor).toFixed(1)),
+      fiber: Number(((p.fiber || 0) * factor).toFixed(1))
+    });
+  }
+
+  await saveUserData(false);
+  closeModal("addFoodModal");
+  renderAllViews();
+};
+
+// ==================== 12. MEAL PREP BUILDER ====================
+function calculateMealPrepTotals(ingredients) {
+  let totalGrams = 0, kcal = 0, protein = 0, carbs = 0, fat = 0, fiber = 0;
+  ingredients.forEach(ing => {
+    totalGrams += Number(ing.grams || 0);
+    kcal += Number(ing.kcal || 0);
+    protein += Number(ing.protein || 0);
+    carbs += Number(ing.carbs || 0);
+    fat += Number(ing.fat || 0);
+    fiber += Number(ing.fiber || 0);
+  });
+  return {
+    totalGrams: Math.round(totalGrams),
+    kcal: Number(kcal.toFixed(1)),
+    protein: Number(protein.toFixed(1)),
+    carbs: Number(carbs.toFixed(1)),
+    fat: Number(fat.toFixed(1)),
+    fiber: Number(fiber.toFixed(1))
+  };
+}
+
+window.openMealPrepBuilderModal = function (prepId = null, isCopy = false) {
+  const t = I18N[currentLang];
+  const ingSearch = document.getElementById("prepIngSearch");
+  if (ingSearch) ingSearch.value = "";
+
+  if (prepId) {
+    const existing = userData.mealPreps.find(m => m.id === prepId);
+    if (!existing) return;
+    document.getElementById("editPrepId").value = isCopy ? "" : existing.id;
+    document.getElementById("mealPrepBuilderTitle").textContent = isCopy ? t.copyMealPrepTitle : t.editMealPrepTitle;
+    document.getElementById("prepMealNameInput").value = isCopy ? `${existing.name} (Copy)` : existing.name;
+    const storedPortions = Math.max(1, Number(existing.batchPortions || 1));
+    document.getElementById("prepPortionsCountInput").value = storedPortions;
+    document.getElementById("prepFridgePortionsInput").value = 0;
+    document.getElementById("prepFreezerPortionsInput").value = 0;
+    tempPrepIngredients = existing.ingredients.map(i => ({
+      ...i,
+      grams: Math.round(Number(i.grams || 0) * storedPortions),
+      kcal: Number((Number(i.kcal || 0) * storedPortions).toFixed(1)),
+      protein: Number((Number(i.protein || 0) * storedPortions).toFixed(1)),
+      carbs: Number((Number(i.carbs || 0) * storedPortions).toFixed(1)),
+      fat: Number((Number(i.fat || 0) * storedPortions).toFixed(1)),
+      fiber: Number((Number(i.fiber || 0) * storedPortions).toFixed(1))
+    }));
+  } else {
+    document.getElementById("editPrepId").value = "";
+    document.getElementById("mealPrepBuilderTitle").textContent = t.createMealPrepTitle;
+    document.getElementById("prepMealNameInput").value = "";
+    document.getElementById("prepPortionsCountInput").value = 1;
+    document.getElementById("prepFridgePortionsInput").value = 0;
+    document.getElementById("prepFreezerPortionsInput").value = 0;
+    tempPrepIngredients = [];
+  }
+
+  renderPrepIngSearchResults();
+  renderPrepBuilderIngredients();
+  document.getElementById("mealPrepBuilderModal")?.classList.remove("hidden");
+};
+
+window.onPrepPortionsChanged = function () {
+  renderPrepBuilderIngredients();
+};
+
+window.renderPrepIngSearchResults = function () {
+  const q = (document.getElementById("prepIngSearch")?.value || "").toLowerCase().trim();
+  const box = document.getElementById("prepIngSearchResults");
+  if (!box) return;
+  if (!q) {
+    box.innerHTML = "";
+    return;
+  }
+  const matches = Array.from(productsMap.values())
+    .filter(p => p.name.toLowerCase().includes(q))
+    .slice(0, 12);
+
+  box.innerHTML = matches.map(p => `
+    <button onclick="addIngredientToPrepBuilder('${p.id}')" class="w-full text-left px-2.5 py-1.5 rounded-lg bg-white hover:bg-amber-50 border border-slate-100 text-xs flex justify-between items-center">
+      <span class="font-bold text-slate-800 truncate">${p.name}</span>
+      <span class="text-amber-700 font-extrabold shrink-0 ml-2">+ ${p.kcal} kcal</span>
+    </button>
+  `).join("");
+};
+
+window.addIngredientToPrepBuilder = function (prodId) {
+  const p = productsMap.get(prodId);
+  if (!p) return;
+  const grams = 100;
+  tempPrepIngredients.push({
+    productId: p.id,
+    name: p.name,
+    grams,
+    kcal: p.kcal,
+    protein: p.protein,
+    carbs: p.carbs,
+    fat: p.fat,
+    fiber: p.fiber || 0
+  });
+  const prepIngSearch = document.getElementById("prepIngSearch");
+  if (prepIngSearch) prepIngSearch.value = "";
+  const prepIngSearchResults = document.getElementById("prepIngSearchResults");
+  if (prepIngSearchResults) prepIngSearchResults.innerHTML = "";
+  renderPrepBuilderIngredients();
+};
+
+window.updatePrepIngredientGrams = function (idx, newGrams) {
+  const item = tempPrepIngredients[idx];
+  if (!item) return;
+  const g = Math.max(1, Number(newGrams || 1));
+  const prod = productsMap.get(item.productId);
+  const f = g / 100;
+  if (prod) {
+    item.grams = g;
+    item.kcal = Number((prod.kcal * f).toFixed(1));
+    item.protein = Number((prod.protein * f).toFixed(1));
+    item.carbs = Number((prod.carbs * f).toFixed(1));
+    item.fat = Number((prod.fat * f).toFixed(1));
+    item.fiber = Number(((prod.fiber || 0) * f).toFixed(1));
+  } else {
+    const ratio = g / Math.max(1, item.grams);
+    item.grams = g;
+    item.kcal = Number((item.kcal * ratio).toFixed(1));
+    item.protein = Number((item.protein * ratio).toFixed(1));
+    item.carbs = Number((item.carbs * ratio).toFixed(1));
+    item.fat = Number((item.fat * ratio).toFixed(1));
+    item.fiber = Number(((item.fiber || 0) * ratio).toFixed(1));
+  }
+  renderPrepBuilderIngredients();
+};
+
+window.removePrepIngredient = function (idx) {
+  tempPrepIngredients.splice(idx, 1);
+  renderPrepBuilderIngredients();
+};
+
+function renderPrepBuilderIngredients() {
+  const t = I18N[currentLang];
+  const portions = Math.max(1, Number(document.getElementById("prepPortionsCountInput")?.value || 1));
+  const listEl = document.getElementById("prepBuilderIngredientsList");
+  if (!listEl) return;
+
+  listEl.innerHTML = tempPrepIngredients.map((ing, idx) => {
+    const perPortionGrams = Math.round(Number(ing.grams || 0) / portions);
+    return `
+      <div class="flex items-center justify-between gap-2 bg-slate-50 p-2.5 rounded-xl border border-slate-200 text-xs">
+        <div class="min-w-0 flex-1">
+          <div class="font-bold text-slate-800 truncate">${ing.name}</div>
+          <div class="text-[11px] text-slate-500">${Math.round(ing.kcal)} kcal • P ${ing.protein}g • C ${ing.carbs}g • F ${ing.fat}g${portions > 1 ? ` <span class="text-teal-700 font-bold">(→ ${perPortionGrams}g / portie)</span>` : ""}</div>
+        </div>
+        <div class="flex items-center gap-1.5 shrink-0">
+          <input type="number" value="${ing.grams}" min="1" onchange="updatePrepIngredientGrams(${idx}, this.value)" class="w-16 px-2 py-1 rounded-lg bg-white border border-slate-300 text-xs font-extrabold text-center" />
+          <span class="text-[11px] font-bold text-slate-500">g</span>
+          <button onclick="removePrepIngredient(${idx})" class="text-rose-500 font-bold px-1">✕</button>
+        </div>
+      </div>
+    `;
+  }).join("");
+
+  const batchTotals = calculateMealPrepTotals(tempPrepIngredients);
+  const perPortion = {
+    totalGrams: Math.round(batchTotals.totalGrams / portions),
+    kcal: Number((batchTotals.kcal / portions).toFixed(1)),
+    protein: Number((batchTotals.protein / portions).toFixed(1)),
+    carbs: Number((batchTotals.carbs / portions).toFixed(1)),
+    fat: Number((batchTotals.fat / portions).toFixed(1)),
+    fiber: Number((batchTotals.fiber / portions).toFixed(1))
+  };
+
+  const prepTotalWeightEl = document.getElementById("lblPrepTotalWeight");
+  if (prepTotalWeightEl) prepTotalWeightEl.textContent = `${batchTotals.totalGrams}g (${t.prepTotalBatchMacroTitle})`;
+  const prepTotalMacrosTitleEl = document.getElementById("lblPrepTotalMacrosTitle");
+  if (prepTotalMacrosTitleEl) prepTotalMacrosTitleEl.textContent = t.prepPerPortionMacroTitle;
+  const perPortionWeightEl = document.getElementById("lblPrepPerPortionWeight");
+  if (perPortionWeightEl) perPortionWeightEl.textContent = `${perPortion.totalGrams}g / ${t.portionsUnit.replace(/s$/, "")}`;
+  const macroSummaryEl = document.getElementById("prepBuilderMacroSummary");
+  if (macroSummaryEl) {
+    macroSummaryEl.textContent =
+      `${Math.round(perPortion.kcal)} kcal • P: ${perPortion.protein}g • C: ${perPortion.carbs}g • F: ${perPortion.fat}g • Fib: ${perPortion.fiber}g`;
+  }
+  const batchSummaryEl = document.getElementById("prepBuilderBatchSummary");
+  if (batchSummaryEl) {
+    batchSummaryEl.textContent =
+      portions > 1
+        ? `${t.prepTotalBatchMacroTitle} (${portions}x): ${Math.round(batchTotals.kcal)} kcal • P: ${batchTotals.protein}g • C: ${batchTotals.carbs}g • F: ${batchTotals.fat}g • Fib: ${batchTotals.fiber}g`
+        : "";
+  }
+}
+
+function addMealPrepPortionsToLocation(mp, portions, location) {
+  if (portions <= 0) return;
+  const existing = userData.fridge.find(f => f.kind === "mealprep" && f.mealPrepId === mp.id && f.location === location);
+  if (existing) {
+    existing.portions = Number(existing.portions || 0) + portions;
+  } else {
+    userData.fridge.push({
+      id: `${Date.now()}_${location}`,
+      kind: "mealprep",
+      mealPrepId: mp.id,
+      name: mp.name,
+      portions,
+      location
+    });
+  }
+}
+
+window.saveMealPrepRecipe = async function () {
+  const name = (document.getElementById("prepMealNameInput")?.value || "").trim();
+  if (!name || tempPrepIngredients.length === 0) return;
+
+  const editId = document.getElementById("editPrepId")?.value || "";
+  const portions = Math.max(1, Number(document.getElementById("prepPortionsCountInput")?.value || 1));
+  const fridgePortions = Math.max(0, Number(document.getElementById("prepFridgePortionsInput")?.value || 0));
+  const freezerPortions = Math.max(0, Number(document.getElementById("prepFreezerPortionsInput")?.value || 0));
+
+  const perPortionIngredients = tempPrepIngredients.map(i => ({
+    productId: i.productId,
+    name: i.name,
+    grams: Number((Number(i.grams || 0) / portions).toFixed(1)),
+    kcal: Number((Number(i.kcal || 0) / portions).toFixed(1)),
+    protein: Number((Number(i.protein || 0) / portions).toFixed(1)),
+    carbs: Number((Number(i.carbs || 0) / portions).toFixed(1)),
+    fat: Number((Number(i.fat || 0) / portions).toFixed(1)),
+    fiber: Number((Number(i.fiber || 0) / portions).toFixed(1))
+  }));
+
+  const perPortionTotals = calculateMealPrepTotals(perPortionIngredients);
+  const record = {
+    id: editId || `prep_${Date.now()}`,
+    name,
+    batchPortions: portions,
+    ingredients: perPortionIngredients,
+    ...perPortionTotals
+  };
+
+  if (editId) {
+    const idx = userData.mealPreps.findIndex(m => m.id === editId);
+    if (idx >= 0) userData.mealPreps[idx] = record;
+    else userData.mealPreps.push(record);
+  } else {
+    userData.mealPreps.push(record);
+  }
+
+  addMealPrepPortionsToLocation(record, fridgePortions, "fridge");
+  addMealPrepPortionsToLocation(record, freezerPortions, "freezer");
+
+  await saveUserData(false);
+  closeModal("mealPrepBuilderModal");
+  renderFridgeTab();
+  renderDashboardTab();
+  showToast(
+    (fridgePortions + freezerPortions > 0) ? I18N[currentLang].toastMealPrepStored : I18N[currentLang].toastMealPrepSaved,
+    "bg-amber-600"
+  );
+};
+
+window.deleteMealPrepRecipe = async function (prepId) {
+  userData.mealPreps = userData.mealPreps.filter(m => m.id !== prepId);
+  await saveUserData(false);
+  renderFridgeTab();
+};
+
+window.openStorePrepModal = function (prepId) {
+  const mp = userData.mealPreps.find(m => m.id === prepId);
+  if (!mp) return;
+  document.getElementById("storePrepMealId").value = mp.id;
+  document.getElementById("storePrepMealLabel").textContent = `🍱 ${mp.name} (${Math.round(mp.kcal)} kcal / portion)`;
+  document.getElementById("storePortionCountInput").value = 4;
+  document.getElementById("storePrepModal")?.classList.remove("hidden");
+};
+
+window.confirmStoreMealPrep = async function () {
+  const prepId = document.getElementById("storePrepMealId")?.value;
+  const mp = userData.mealPreps.find(m => m.id === prepId);
+  if (!mp) return;
+  const portions = Math.max(1, Number(document.getElementById("storePortionCountInput")?.value || 1));
+  const location = document.getElementById("storePrepLocationSelect")?.value || "fridge";
+
+  addMealPrepPortionsToLocation(mp, portions, location);
+
+  await saveUserData(false);
+  closeModal("storePrepModal");
+  renderFridgeTab();
+  renderDashboardTab();
+  showToast(I18N[currentLang].toastMealPrepStored, "bg-teal-600");
+};
+
+function renderFridgeTab() {
+  const t = I18N[currentLang];
+
+  const prepsEl = document.getElementById("mealPrepsList");
+  if (prepsEl) {
+    const prepQuery = (document.getElementById("mealPrepSearchInput")?.value || "").toLowerCase().trim();
+    const sortedPreps = [...userData.mealPreps].sort((a, b) =>
+      (a.name || "").localeCompare(b.name || "", currentLang === "nl" ? "nl" : "en", { sensitivity: "base" })
+    );
+    const filteredPreps = sortedPreps.filter(mp => {
+      if (!prepQuery) return true;
+      const nameMatch = (mp.name || "").toLowerCase().includes(prepQuery);
+      const ingMatch = (mp.ingredients || []).some(i => (i.name || "").toLowerCase().includes(prepQuery));
+      return nameMatch || ingMatch;
+    });
+
+    if (userData.mealPreps.length === 0) {
+      prepsEl.innerHTML = `<p class="text-xs text-slate-400 italic py-3 text-center">${t.emptyMealPreps}</p>`;
+    } else if (filteredPreps.length === 0) {
+      prepsEl.innerHTML = `<p class="text-xs text-slate-400 italic py-3 text-center">${t.emptyMealPrepSearch}</p>`;
+    } else {
+      prepsEl.innerHTML = filteredPreps.map(mp => {
+        const ingSummary = mp.ingredients.map(i => `${i.name} (${i.grams}g)`).join(", ");
+        return `
+          <div class="rounded-2xl bg-amber-50/70 border border-amber-200/80 p-3.5 space-y-2">
+            <div class="flex items-start justify-between gap-2">
+              <div class="min-w-0">
+                <div class="font-extrabold text-sm text-slate-900">🍱 ${mp.name} <span class="text-xs font-semibold text-slate-500">(${mp.totalGrams}g)</span></div>
+                <div class="text-xs font-extrabold text-amber-900 mt-0.5">${Math.round(mp.kcal)} kcal • P: ${mp.protein}g • C: ${mp.carbs}g • F: ${mp.fat}g • Fib: ${mp.fiber || 0}g</div>
+                <p class="text-[11px] text-slate-600 mt-1 line-clamp-2">${ingSummary}</p>
+              </div>
+              <button onclick="deleteMealPrepRecipe('${mp.id}')" class="text-rose-500 font-bold text-xs p-1">✕</button>
+            </div>
+            <div class="flex flex-wrap gap-1.5 pt-1">
+              <button onclick="openStorePrepModal('${mp.id}')" class="px-3 py-1.5 rounded-xl bg-teal-600 text-white text-xs font-extrabold shadow-2xs">${t.storeBtn}</button>
+              <button onclick="openMealPrepBuilderModal('${mp.id}', false)" class="px-3 py-1.5 rounded-xl bg-white border border-slate-200 text-slate-700 text-xs font-bold">✏️ ${t.editBtn}</button>
+              <button onclick="openMealPrepBuilderModal('${mp.id}', true)" class="px-3 py-1.5 rounded-xl bg-white border border-slate-200 text-slate-700 text-xs font-bold">📋 ${t.copyBtn}</button>
+            </div>
+          </div>
+        `;
+      }).join("");
+    }
+  }
+
+  const renderLocationBlock = (locKey, containerId, emptyMsg) => {
+    const box = document.getElementById(containerId);
+    if (!box) return;
+    const indexedItems = userData.fridge
+      .map((item, idx) => ({ item, idx }))
+      .filter(({ item }) => (item.location || "fridge") === locKey);
+
+    if (indexedItems.length === 0) {
+      box.innerHTML = `<p class="text-xs text-slate-400 italic py-3 text-center">${emptyMsg}</p>`;
+      return;
+    }
+
+    box.innerHTML = indexedItems.map(({ item, idx }) => {
+      const isPrep = item.kind === "mealprep";
+      const stockText = isPrep
+        ? `${item.portions} ${t.portionsUnit}`
+        : `${item.grams}g`;
+      return `
+        <div class="flex items-center justify-between p-3 rounded-2xl ${isPrep ? "bg-amber-50/50 border-amber-200" : "bg-slate-50 border-slate-100"} border text-xs gap-2">
+          <div class="min-w-0 flex-1">
+            <div class="font-bold text-slate-900 truncate">${isPrep ? "🍱 " : ""}${item.name}</div>
+            <div class="text-[11px] text-slate-500">${getLocationIcon(locKey)} ${getLocationLabel(locKey)} • <strong>${stockText}</strong></div>
+          </div>
+          <div class="flex items-center gap-1.5 shrink-0">
+            <button onclick="adjustFridgeItem(${idx}, ${isPrep ? -1 : -50})" class="px-2 py-1 rounded-lg bg-white border font-bold">${isPrep ? "-1" : "-50g"}</button>
+            <button onclick="adjustFridgeItem(${idx}, ${isPrep ? 1 : 50})" class="px-2 py-1 rounded-lg bg-white border font-bold">${isPrep ? "+1" : "+50g"}</button>
+            <button onclick="deleteFridgeItem(${idx})" class="text-rose-500 font-bold px-2">✕</button>
+          </div>
+        </div>
+      `;
+    }).join("");
+  };
+
+  renderLocationBlock("fridge", "fridgeOnlyList", t.emptyFridgeOnly);
+  renderLocationBlock("freezer", "freezerOnlyList", t.emptyFreezerOnly);
+  renderLocationBlock("pantry", "pantryOnlyList", t.emptyPantryOnly);
+}
+
+window.openAddFridgeModal = function (defaultLoc = "fridge") {
+  const sel = document.getElementById("fridgeProductSelect");
+  if (sel) {
+    const sorted = Array.from(productsMap.values()).sort((a, b) => a.name.localeCompare(b.name));
+    sel.innerHTML = sorted.map(p => `<option value="${p.id}">${p.name}</option>`).join("");
+  }
+  const locSel = document.getElementById("fridgeLocationSelect");
+  if (locSel) locSel.value = defaultLoc || "fridge";
+  document.getElementById("addFridgeModal")?.classList.remove("hidden");
+};
+
+window.saveFridgeItem = async function () {
+  const prodId = document.getElementById("fridgeProductSelect")?.value;
+  const p = productsMap.get(prodId);
+  if (!p) return;
+  const grams = Math.max(1, Number(document.getElementById("fridgeGramsInput")?.value || 100));
+  const location = document.getElementById("fridgeLocationSelect")?.value || "fridge";
+
+  userData.fridge.push({ id: Date.now().toString(), kind: "product", productId: p.id, name: p.name, grams, location });
+  await saveUserData(false);
+  closeModal("addFridgeModal");
+  renderFridgeTab();
+};
+
+window.adjustFridgeItem = async function (idx, delta) {
+  const item = userData.fridge[idx];
+  if (!item) return;
+  if (item.kind === "mealprep") {
+    item.portions = Math.max(0, Number(item.portions || 0) + delta);
+    if (item.portions === 0) userData.fridge.splice(idx, 1);
+  } else {
+    item.grams = Math.max(0, Number(item.grams || 0) + delta);
+    if (item.grams === 0) userData.fridge.splice(idx, 1);
+  }
+  await saveUserData(false);
+  renderFridgeTab();
+  renderDashboardTab();
+};
+
+window.deleteFridgeItem = async function (idx) {
+  userData.fridge.splice(idx, 1);
+  await saveUserData(false);
+  renderFridgeTab();
+  renderDashboardTab();
+};
+
+// ==================== 13. PRODUCTS DATABASE & EDITOR ====================
+function getAllUniqueCategories() {
+  const set = new Set(Object.keys(CATEGORY_TRANSLATIONS));
+  productsMap.forEach(p => { if (p.category) set.add(p.category); });
+  const locale = currentLang === "en" ? "en" : "nl";
+  return Array.from(set).sort((a, b) =>
+    getCategoryLabel(a, currentLang).localeCompare(getCategoryLabel(b, currentLang), locale)
+  );
+}
+
+function populateCategoryDropdowns() {
+  const t = I18N[currentLang];
+  const cats = getAllUniqueCategories();
+  const optionsHtml = `<option value="">${t.allCategories}</option>` +
+    cats.map(c => `<option value="${c}">${getCategoryLabel(c, currentLang)}</option>`).join("");
+
+  ["productDbCategoryFilter", "mealFoodCatFilter"].forEach(id => {
+    const el = document.getElementById(id);
+    if (el) {
+      const prev = el.value;
+      el.innerHTML = optionsHtml;
+      if (prev) el.value = prev;
+    }
+  });
+
+  const scanSel = document.getElementById("scanProdCat");
+  if (scanSel) {
+    scanSel.innerHTML = cats.map(c => `<option value="${c}">${getCategoryLabel(c, currentLang)}</option>`).join("");
+  }
+}
+
+window.renderProductsTab = function () {
+  const t = I18N[currentLang];
+  const q = (document.getElementById("productDbSearch")?.value || "").toLowerCase().trim();
+  const cat = document.getElementById("productDbCategoryFilter")?.value || "";
+
+  const all = Array.from(productsMap.values());
+  const countEl = document.getElementById("lblProductsCount");
+  if (countEl) countEl.textContent = t.productsCount.replace("{0}", all.length);
+
+  const filtered = all.filter(p => {
+    const matchQ = !q || p.name.toLowerCase().includes(q);
+    const matchC = !cat || p.category === cat;
+    return matchQ && matchC;
+  });
+
+  const listEl = document.getElementById("productsDbList");
+  if (!listEl) return;
+  listEl.innerHTML = filtered.slice(0, 120).map(p => `
+    <div class="bg-white rounded-2xl p-3.5 card-shadow border border-slate-100 flex items-center justify-between gap-3">
+      <div class="min-w-0">
+        <div class="flex items-center gap-1.5">
+          <span class="font-bold text-xs sm:text-sm text-slate-900 truncate">${p.name}</span>
+          <span class="px-2 py-0.5 rounded-full bg-slate-100 text-slate-600 text-[10px] font-bold shrink-0">${getCategoryLabel(p.category, currentLang)}</span>
+        </div>
+        <div class="text-[11px] text-slate-500 mt-1">
+          <strong class="text-teal-700">${p.kcal} kcal</strong> • P: ${p.protein}g • C: ${p.carbs}g • F: ${p.fat}g • Fib: ${p.fiber || 0}g
+        </div>
+      </div>
+      <button onclick="openProductEditorModal('${p.id}')" class="px-3 py-1.5 rounded-xl bg-slate-100 hover:bg-teal-50 text-slate-700 hover:text-teal-800 text-xs font-bold shrink-0">
+        ✏️ ${t.editBtn}
+      </button>
+    </div>
+  `).join("");
+};
+
+window.openProductEditorModal = function (prodId) {
+  const t = I18N[currentLang];
+  const cats = getAllUniqueCategories();
+  const catSel = document.getElementById("editProdCategorySelect");
+  if (catSel) {
+    catSel.innerHTML = cats.map(c => `<option value="${c}">${getCategoryLabel(c, currentLang)}</option>`).join("") +
+      `<option value="__NEW__">${t.newCatOption}</option>`;
+  }
+
+  document.getElementById("newCategoryInputWrap")?.classList.add("hidden");
+  const newCatInput = document.getElementById("editProdNewCategory");
+  if (newCatInput) newCatInput.value = "";
+
+  if (prodId && productsMap.has(prodId)) {
+    const p = productsMap.get(prodId);
+    document.getElementById("productEditorTitle").textContent = t.editProductTitle;
+    document.getElementById("editProdId").value = p.id;
+    document.getElementById("editProdName").value = p.name;
+    if (catSel) catSel.value = cats.includes(p.category) ? p.category : "Overig";
+    document.getElementById("editProdKcal").value = p.kcal;
+    document.getElementById("editProdProt").value = p.protein;
+    document.getElementById("editProdCarbs").value = p.carbs;
+    document.getElementById("editProdFat").value = p.fat;
+    document.getElementById("editProdFiber").value = p.fiber || 0;
+    document.getElementById("editProdSalt").value = p.salt || 0;
+  } else {
+    document.getElementById("productEditorTitle").textContent = t.createProductTitle;
+    document.getElementById("editProdId").value = "";
+    document.getElementById("editProdName").value = "";
+    if (catSel) catSel.value = "Overig";
+    document.getElementById("editProdKcal").value = "";
+    document.getElementById("editProdProt").value = "";
+    document.getElementById("editProdCarbs").value = "";
+    document.getElementById("editProdFat").value = "";
+    document.getElementById("editProdFiber").value = "";
+    document.getElementById("editProdSalt").value = "";
+  }
+
+  document.getElementById("productEditorModal")?.classList.remove("hidden");
+};
+
+window.toggleNewCategoryInput = function () {
+  const val = document.getElementById("editProdCategorySelect")?.value;
+  document.getElementById("newCategoryInputWrap")?.classList.toggle("hidden", val !== "__NEW__");
+};
+
+window.saveProductFromEditor = async function () {
+  const name = (document.getElementById("editProdName")?.value || "").trim();
+  if (!name) return;
+
+  let category = document.getElementById("editProdCategorySelect")?.value || "Overig";
+  if (category === "__NEW__") {
+    const customCat = (document.getElementById("editProdNewCategory")?.value || "").trim();
+    category = customCat || "Overig";
+  }
+  category = normalizeCategory(category);
+
+  const existingId = document.getElementById("editProdId")?.value || "";
+  const id = existingId || `custom_${Date.now()}`;
+
+  const productObj = {
+    id,
+    name,
+    category,
+    kcal: Number(document.getElementById("editProdKcal")?.value || 0),
+    protein: Number(document.getElementById("editProdProt")?.value || 0),
+    carbs: Number(document.getElementById("editProdCarbs")?.value || 0),
+    fat: Number(document.getElementById("editProdFat")?.value || 0),
+    fiber: Number(document.getElementById("editProdFiber")?.value || 0),
+    salt: Number(document.getElementById("editProdSalt")?.value || 0),
+    isCustom: true,
+    updatedAt: new Date().toISOString()
+  };
+
+  await saveProductToSharedCloud(productObj);
+  closeModal("productEditorModal");
+  populateCategoryDropdowns();
+  renderProductsTab();
+  showToast(I18N[currentLang].toastProductSaved, "bg-emerald-600");
+};
+
+// ==================== 14. SETTINGS MODAL ====================
+window.openSettingsModal = function (focusSection = null) {
+  const t = I18N[currentLang];
+  const w = userData.dashboardWidgets || DEFAULT_DASHBOARD_WIDGETS;
+  const sched = userData.bodySchedule || { weighFreq: "weekly", weighDay: 1, measureFreq: "monthly", measureDay: 1 };
+  const cyc = userData.cycleSettings || { avgCycleLength: 28, avgPeriodLength: 5 };
+
+  const widgetLabels = {
+    dailyScore: `🌟 ${t.widgetScoreTitle}`,
+    streak: `🔥 ${t.widgetStreakTitle}`,
+    steps: `👟 ${t.widgetStepsTitle}`,
+    dailyGoals: `🎯 ${t.widgetDailyGoalsTitle}`,
+    macros: `🔥 ${t.widgetMacrosTitle}`,
+    quickActions: `⚡ ${t.widgetQuickActionsTitle}`,
+    cycle: `🌸 ${t.widgetCycleTitle}`,
+    body: `📏 ${t.widgetBodyTitle}`,
+    goals: `🏆 ${t.widgetGoalsTitle}`,
+    fridge: `🍱 ${t.widgetFridgeTitle}`,
+    sport: `🏋️ ${t.widgetSportTitle}`,
+    prs: `🏆 ${t.widgetPrsTitle}`
+  };
+
+  const savedOrder = Array.isArray(userData.dashboardWidgetOrder) ? userData.dashboardWidgetOrder : [...DEFAULT_WIDGET_ORDER];
+  tempWidgetOrder = [...savedOrder.filter(k => widgetLabels[k])];
+  Object.keys(widgetLabels).forEach(k => { if (!tempWidgetOrder.includes(k)) tempWidgetOrder.push(k); });
+
+  renderSortableDashboardWidgetsList(widgetLabels, w);
+
+  document.getElementById("settingWeighFreq").value = sched.weighFreq || "weekly";
+  document.getElementById("settingMeasureFreq").value = sched.measureFreq || "monthly";
+  toggleScheduleDaySelectors();
+  document.getElementById("settingWeighDay").value = String(sched.weighDay ?? 1);
+  document.getElementById("settingMeasureDay").value = String(sched.measureDay ?? 1);
+
+  document.getElementById("settingCycleLength").value = cyc.avgCycleLength || 28;
+  document.getElementById("settingPeriodLength").value = cyc.avgPeriodLength || 5;
+
+  document.getElementById("settingWaterGoal").value = userData.waterGoal || 2500;
+  document.getElementById("settingStepGoal").value = userData.stepGoal || 10000;
+  document.getElementById("settingGeminiKey").value = localStorage.getItem("empulse_gemini_api_key") || "";
+
+  renderSortableMealSlots();
+  document.getElementById("settingsModal")?.classList.remove("hidden");
+
+  if (focusSection === "dashboard") {
+    document.getElementById("settingsDashboardSection")?.scrollIntoView({ behavior: "smooth" });
+  }
+};
+
+function renderSortableDashboardWidgetsList(widgetLabels, checkedMap) {
+  const box = document.getElementById("dashWidgetsCheckboxes");
+  if (!box) return;
+  box.innerHTML = tempWidgetOrder.map((key, idx) => `
+    <div class="flex items-center justify-between gap-2 p-2.5 rounded-xl bg-white border border-teal-100 text-xs font-bold text-slate-800">
+      <label class="flex items-center gap-2.5 flex-1 min-w-0 cursor-pointer">
+        <input type="checkbox" id="chk_dash_${key}" ${checkedMap[key] ? "checked" : ""} class="w-4 h-4 rounded text-teal-600 shrink-0" />
+        <span class="truncate">${widgetLabels[key]}</span>
+      </label>
+      <div class="flex items-center gap-1 shrink-0">
+        <button type="button" onclick="moveDashboardWidget(${idx}, -1)" class="w-7 h-7 rounded-lg bg-slate-100 hover:bg-teal-100 text-slate-700 font-extrabold text-xs" ${idx === 0 ? "disabled style='opacity:0.35'" : ""}>↑</button>
+        <button type="button" onclick="moveDashboardWidget(${idx}, 1)" class="w-7 h-7 rounded-lg bg-slate-100 hover:bg-teal-100 text-slate-700 font-extrabold text-xs" ${idx === tempWidgetOrder.length - 1 ? "disabled style='opacity:0.35'" : ""}>↓</button>
+      </div>
+    </div>
+  `).join("");
+}
+
+window.moveDashboardWidget = function (idx, dir) {
+  const targetIdx = idx + dir;
+  if (targetIdx < 0 || targetIdx >= tempWidgetOrder.length) return;
+  const t = I18N[currentLang];
+  const widgetLabels = {
+    dailyScore: `🌟 ${t.widgetScoreTitle}`,
+    streak: `🔥 ${t.widgetStreakTitle}`,
+    steps: `👟 ${t.widgetStepsTitle}`,
+    dailyGoals: `🎯 ${t.widgetDailyGoalsTitle}`,
+    macros: `🔥 ${t.widgetMacrosTitle}`,
+    quickActions: `⚡ ${t.widgetQuickActionsTitle}`,
+    cycle: `🌸 ${t.widgetCycleTitle}`,
+    body: `📏 ${t.widgetBodyTitle}`,
+    goals: `🏆 ${t.widgetGoalsTitle}`,
+    fridge: `🍱 ${t.widgetFridgeTitle}`,
+    sport: `🏋️ ${t.widgetSportTitle}`,
+    prs: `🏆 ${t.widgetPrsTitle}`
+  };
+  const currentChecks = {};
+  tempWidgetOrder.forEach(k => {
+    const el = document.getElementById(`chk_dash_${k}`);
+    currentChecks[k] = el ? el.checked : !!(userData.dashboardWidgets?.[k]);
+  });
+  const [moved] = tempWidgetOrder.splice(idx, 1);
+  tempWidgetOrder.splice(targetIdx, 0, moved);
+  renderSortableDashboardWidgetsList(widgetLabels, currentChecks);
+};
+
+window.toggleScheduleDaySelectors = function () {
+  const t = I18N[currentLang];
+  const wFreq = document.getElementById("settingWeighFreq")?.value;
+  const mFreq = document.getElementById("settingMeasureFreq")?.value;
+
+  const wWrap = document.getElementById("weighDayWrap");
+  const mWrap = document.getElementById("measureDayWrap");
+
+  wWrap?.classList.toggle("hidden", wFreq === "daily");
+  mWrap?.classList.toggle("hidden", mFreq === "daily");
+
+  if (wFreq === "weekly") {
+    document.getElementById("lblWeighDay").textContent = t.whichDayLabel;
+    document.getElementById("settingWeighDay").innerHTML = t.daysOfWeek.map((d, i) => `<option value="${i}">${d}</option>`).join("");
+  } else if (wFreq === "monthly") {
+    document.getElementById("lblWeighDay").textContent = t.dayOfMonthLabel;
+    document.getElementById("settingWeighDay").innerHTML = Array.from({ length: 28 }, (_, i) => `<option value="${i + 1}">${i + 1}</option>`).join("");
+  }
+
+  if (mFreq === "weekly") {
+    document.getElementById("lblMeasureDay").textContent = t.whichDayLabel;
+    document.getElementById("settingMeasureDay").innerHTML = t.daysOfWeek.map((d, i) => `<option value="${i}">${d}</option>`).join("");
+  } else if (mFreq === "monthly") {
+    document.getElementById("lblMeasureDay").textContent = t.dayOfMonthLabel;
+    document.getElementById("settingMeasureDay").innerHTML = Array.from({ length: 28 }, (_, i) => `<option value="${i + 1}">${i + 1}</option>`).join("");
+  }
+};
+
+let dragSourceIndex = null;
+
+function renderSortableMealSlots() {
+  const t = I18N[currentLang];
+  const listEl = document.getElementById("sortableMealSlotsList");
+  if (!listEl) return;
+  listEl.innerHTML = userData.mealSlots.map((slot, idx) => `
+    <div
+      class="slot-drag-row flex items-center gap-2 bg-white p-2 rounded-xl border border-slate-200 transition-all"
+      data-index="${idx}"
+      draggable="true"
+      ondragstart="handleSlotDragStart(event, ${idx})"
+      ondragover="handleSlotDragOver(event)"
+      ondragleave="handleSlotDragLeave(event)"
+      ondrop="handleSlotDrop(event, ${idx})"
+      ondragend="handleSlotDragEnd(event)"
+    >
+      <span
+        class="touch-handle px-2 py-1 text-slate-400 hover:text-teal-600 font-black text-base select-none"
+        ontouchstart="handleTouchStart(event, ${idx})"
+        ontouchmove="handleTouchMove(event)"
+        ontouchend="handleTouchEnd(event)"
+        title="Drag"
+      >⋮⋮</span>
+      <input
+        type="text"
+        value="${slot.replace(/"/g, "&quot;")}"
+        placeholder="${t.slotPlaceholder}"
+        onchange="renameMealSlot(${idx}, this.value)"
+        class="flex-1 text-xs font-bold text-slate-800 bg-transparent focus:outline-none"
+      />
+      <button type="button" onclick="moveMealSlot(${idx}, -1)" class="px-2 py-1 rounded-lg bg-slate-100 hover:bg-slate-200 text-xs font-bold" ${idx === 0 ? "disabled" : ""}>↑</button>
+      <button type="button" onclick="moveMealSlot(${idx}, 1)" class="px-2 py-1 rounded-lg bg-slate-100 hover:bg-slate-200 text-xs font-bold" ${idx === userData.mealSlots.length - 1 ? "disabled" : ""}>↓</button>
+      <button type="button" onclick="removeMealSlot(${idx})" class="px-2 py-1 rounded-lg bg-rose-50 text-rose-600 text-xs font-bold" ${userData.mealSlots.length <= 1 ? "disabled" : ""}>✕</button>
+    </div>
+  `).join("");
+}
+
+window.handleSlotDragStart = function (e, idx) {
+  dragSourceIndex = idx;
+  e.currentTarget.classList.add("dragging-slot");
+  if (e.dataTransfer) {
+    e.dataTransfer.effectAllowed = "move";
+    e.dataTransfer.setData("text/plain", String(idx));
+  }
+};
+
+window.handleSlotDragOver = function (e) {
+  e.preventDefault();
+  e.currentTarget.classList.add("drag-over-slot");
+};
+
+window.handleSlotDragLeave = function (e) {
+  e.currentTarget.classList.remove("drag-over-slot");
+};
+
+window.handleSlotDrop = function (e, targetIdx) {
+  e.preventDefault();
+  e.currentTarget.classList.remove("drag-over-slot");
+  if (dragSourceIndex === null || dragSourceIndex === targetIdx) return;
+  reorderMealSlotsAndMeals(dragSourceIndex, targetIdx);
+  dragSourceIndex = null;
+  renderSortableMealSlots();
+};
+
+window.handleSlotDragEnd = function (e) {
+  e.currentTarget.classList.remove("dragging-slot");
+  document.querySelectorAll(".slot-drag-row").forEach(el => el.classList.remove("drag-over-slot"));
+};
+
+let touchDragIdx = null;
+let touchTargetIdx = null;
+
+window.handleTouchStart = function (e, idx) {
+  touchDragIdx = idx;
+  touchTargetIdx = idx;
+  const row = e.currentTarget.closest(".slot-drag-row");
+  if (row) row.classList.add("dragging-slot");
+};
+
+window.handleTouchMove = function (e) {
+  if (touchDragIdx === null) return;
+  e.preventDefault();
+  const touch = e.touches[0];
+  const elem = document.elementFromPoint(touch.clientX, touch.clientY);
+  const targetRow = elem ? elem.closest(".slot-drag-row") : null;
+  document.querySelectorAll(".slot-drag-row").forEach(r => r.classList.remove("drag-over-slot"));
+  if (targetRow) {
+    targetRow.classList.add("drag-over-slot");
+    touchTargetIdx = Number(targetRow.dataset.index);
+  }
+};
+
+window.handleTouchEnd = function () {
+  document.querySelectorAll(".slot-drag-row").forEach(r => r.classList.remove("dragging-slot", "drag-over-slot"));
+  if (touchDragIdx !== null && touchTargetIdx !== null && touchDragIdx !== touchTargetIdx) {
+    reorderMealSlotsAndMeals(touchDragIdx, touchTargetIdx);
+    renderSortableMealSlots();
+  }
+  touchDragIdx = null;
+  touchTargetIdx = null;
+};
+
+function reorderMealSlotsAndMeals(fromIdx, toIdx) {
+  const [movedSlot] = userData.mealSlots.splice(fromIdx, 1);
+  userData.mealSlots.splice(toIdx, 0, movedSlot);
+
+  Object.values(userData.days).forEach(dayObj => {
+    if (!dayObj.meals) return;
+    const arr = userData.mealSlots.map((_, i) => {
+      if (i === toIdx) return dayObj.meals[String(fromIdx)] || [];
+      let oldIdx = i;
+      if (fromIdx < toIdx && i >= fromIdx && i < toIdx) oldIdx = i + 1;
+      else if (fromIdx > toIdx && i > toIdx && i <= fromIdx) oldIdx = i - 1;
+      return dayObj.meals[String(oldIdx)] || [];
+    });
+    const newMeals = {};
+    arr.forEach((items, i) => { newMeals[String(i)] = items; });
+    dayObj.meals = newMeals;
+  });
+}
+
+window.moveMealSlot = function (idx, dir) {
+  const target = idx + dir;
+  if (target < 0 || target >= userData.mealSlots.length) return;
+  reorderMealSlotsAndMeals(idx, target);
+  renderSortableMealSlots();
+};
+
+window.renameMealSlot = function (idx, val) {
+  if (val && val.trim()) userData.mealSlots[idx] = val.trim();
+};
+
+window.addNewMealSlotRow = function () {
+  userData.mealSlots.push(I18N[currentLang].newSlotDefault);
+  renderSortableMealSlots();
+};
+
+window.removeMealSlot = function (idx) {
+  if (userData.mealSlots.length <= 1) return;
+  userData.mealSlots.splice(idx, 1);
+  renderSortableMealSlots();
+};
+
+window.saveSettingsModal = async function () {
+  const nextDash = {};
+  Object.keys(DEFAULT_DASHBOARD_WIDGETS).forEach(k => {
+    const chk = document.getElementById(`chk_dash_${k}`);
+    nextDash[k] = chk ? chk.checked : DEFAULT_DASHBOARD_WIDGETS[k];
+  });
+  userData.dashboardWidgets = nextDash;
+  userData.dashboardWidgetOrder = [...tempWidgetOrder];
+
+  userData.bodySchedule = {
+    weighFreq: document.getElementById("settingWeighFreq").value,
+    weighDay: Number(document.getElementById("settingWeighDay").value || 1),
+    measureFreq: document.getElementById("settingMeasureFreq").value,
+    measureDay: Number(document.getElementById("settingMeasureDay").value || 1)
+  };
+
+  userData.cycleSettings = {
+    avgCycleLength: Math.max(20, Math.min(45, Number(document.getElementById("settingCycleLength").value || 28))),
+    avgPeriodLength: Math.max(2, Math.min(10, Number(document.getElementById("settingPeriodLength").value || 5)))
+  };
+
+  userData.waterGoal = Math.max(500, Number(document.getElementById("settingWaterGoal").value || 2500));
+  userData.stepGoal = Math.max(1000, Number(document.getElementById("settingStepGoal").value || 10000));
+  const keyVal = (document.getElementById("settingGeminiKey").value || "").trim();
+  if (keyVal) localStorage.setItem("empulse_gemini_api_key", keyVal);
+
+  await saveUserData(true);
+  closeModal("settingsModal");
+  renderAllViews();
+};
+
+// ==================== 15. AI NUTRITION LABEL SCANNER ====================
+window.openScannerModal = function () {
+  populateCategoryDropdowns();
+  document.getElementById("scannerResultBox")?.classList.add("hidden");
+  document.getElementById("scannerLoading")?.classList.add("hidden");
+  document.getElementById("scannerModal")?.classList.remove("hidden");
+};
+
+window.processLabelImageWithGemini = async function (event) {
+  const file = event.target.files?.[0];
+  if (!file) return;
+
+  const apiKey = localStorage.getItem("empulse_gemini_api_key");
+  if (!apiKey) {
+    showToast(I18N[currentLang].toastNoApiKey, "bg-amber-600");
+    return;
+  }
+
+  document.getElementById("scannerLoading")?.classList.remove("hidden");
+  document.getElementById("scannerResultBox")?.classList.add("hidden");
+
+  try {
+    const base64Data = await fileToBase64(file);
+    const prompt = `Extract the nutrition values PER 100g (or per 100ml) from this food nutrition label.
+Return ONLY valid JSON with these exact keys:
+{"name": "Product Name", "kcal": 0, "protein": 0, "carbs": 0, "fat": 0, "fiber": 0, "salt": 0}`;
+
+    const response = await fetch(`https://generativelanguage.googleapis.com/v1beta/models/gemini-2.5-flash:generateContent?key=${encodeURIComponent(apiKey)}`, {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({
+        contents: [{
+          parts: [
+            { text: prompt },
+            { inline_data: { mime_type: file.type || "image/jpeg", data: base64Data } }
+          ]
+        }]
+      })
+    });
+
+    const json = await response.json();
+    const rawText = json?.candidates?.[0]?.content?.parts?.[0]?.text || "{}";
+    const cleaned = rawText.replace(/```json|```/gi, "").trim();
+    const parsed = JSON.parse(cleaned);
+
+    document.getElementById("scanProdName").value = parsed.name || "Scanned Product";
+    document.getElementById("scanKcal").value = Number(parsed.kcal || 0);
+    document.getElementById("scanProt").value = Number(parsed.protein || 0);
+    document.getElementById("scanCarbs").value = Number(parsed.carbs || 0);
+    document.getElementById("scanFat").value = Number(parsed.fat || 0);
+    document.getElementById("scanFiber").value = Number(parsed.fiber || 0);
+    document.getElementById("scanSalt").value = Number(parsed.salt || 0);
+
+    document.getElementById("scannerLoading")?.classList.add("hidden");
+    document.getElementById("scannerResultBox")?.classList.remove("hidden");
+  } catch (err) {
+    console.error("Gemini scan error:", err);
+    document.getElementById("scannerLoading")?.classList.add("hidden");
+    showToast("Scan error: " + err.message, "bg-rose-600");
+  }
+};
+
+window.saveScannedProduct = async function () {
+  const name = (document.getElementById("scanProdName")?.value || "").trim();
+  if (!name) return;
+
+  const productObj = {
+    id: `scan_${Date.now()}`,
+    name,
+    category: normalizeCategory(document.getElementById("scanProdCat")?.value || "Overig"),
+    kcal: Number(document.getElementById("scanKcal")?.value || 0),
+    protein: Number(document.getElementById("scanProt")?.value || 0),
+    carbs: Number(document.getElementById("scanCarbs")?.value || 0),
+    fat: Number(document.getElementById("scanFat")?.value || 0),
+    fiber: Number(document.getElementById("scanFiber")?.value || 0),
+    salt: Number(document.getElementById("scanSalt")?.value || 0),
+    isCustom: true,
+    updatedAt: new Date().toISOString()
+  };
+
+  await saveProductToSharedCloud(productObj);
+  closeModal("scannerModal");
+  renderProductsTab();
+  showToast(I18N[currentLang].toastProductSaved, "bg-emerald-600");
+};
+
+// ==================== 16. MACRO PROFILES & WEEKLY SCHEDULE ====================
+window.openMacroProfilesModal = function () {
+  resetMacroProfileForm();
+  renderMacroProfilesModalContent();
+  document.getElementById("macroProfilesModal")?.classList.remove("hidden");
+};
+
+function renderMacroProfilesModalContent() {
+  const t = I18N[currentLang];
+  const listEl = document.getElementById("macroProfilesList");
+  if (listEl) {
+    listEl.innerHTML = userData.macroProfiles.map((p, idx) => `
+      <div class="flex items-center justify-between p-3 rounded-2xl bg-slate-50 border border-slate-200 text-xs gap-2">
+        <div class="min-w-0">
+          <div class="font-extrabold text-slate-900 truncate">${p.name}</div>
+          <div class="text-slate-500">${p.kcal} kcal • P:${p.protein}g • C:${p.carbs}g • F:${p.fat}g • Fib:${p.fiber}g</div>
+        </div>
+        <div class="flex items-center gap-1.5 shrink-0">
+          <button onclick="startEditMacroProfile('${p.id}')" class="px-2.5 py-1.5 rounded-xl bg-white border border-slate-200 text-teal-700 font-bold">✏️ ${t.editBtn}</button>
+          ${userData.macroProfiles.length > 1 ? `<button onclick="deleteMacroProfile(${idx})" class="text-rose-500 font-bold px-2">✕</button>` : ""}
+        </div>
+      </div>
+    `).join("");
+  }
+
+  const schedGrid = document.getElementById("weeklyScheduleGrid");
+  if (schedGrid) {
+    schedGrid.innerHTML = t.daysOfWeek.map((dayName, dow) => `
+      <div class="flex items-center justify-between text-xs py-1">
+        <span class="font-bold text-slate-700">${dayName}</span>
+        <select onchange="updateWeeklySchedule(${dow}, this.value)" class="px-2.5 py-1 rounded-xl bg-white border border-teal-200 font-bold text-teal-800">
+          ${userData.macroProfiles.map(p => `<option value="${p.id}" ${userData.weeklySchedule[dow] === p.id ? "selected" : ""}>${p.name}</option>`).join("")}
+        </select>
+      </div>
+    `).join("");
+  }
+}
+
+window.startEditMacroProfile = function (profId) {
+  const t = I18N[currentLang];
+  const prof = userData.macroProfiles.find(p => p.id === profId);
+  if (!prof) return;
+  document.getElementById("editMacroProfId").value = prof.id;
+  document.getElementById("lblNewProfileForm").textContent = t.editProfileForm;
+  const cancelBtn = document.getElementById("btnCancelEditProfile");
+  if (cancelBtn) {
+    cancelBtn.textContent = t.cancel;
+    cancelBtn.classList.remove("hidden");
+  }
+  document.getElementById("btnSaveMacroProfile").textContent = t.updateProfileBtn;
+
+  document.getElementById("newProfName").value = prof.name;
+  document.getElementById("newProfKcal").value = prof.kcal;
+  document.getElementById("newProfProt").value = prof.protein;
+  document.getElementById("newProfCarbs").value = prof.carbs;
+  document.getElementById("newProfFat").value = prof.fat;
+  document.getElementById("newProfFiber").value = prof.fiber;
+};
+
+window.resetMacroProfileForm = function () {
+  const t = I18N[currentLang];
+  document.getElementById("editMacroProfId").value = "";
+  const lbl = document.getElementById("lblNewProfileForm");
+  if (lbl) lbl.textContent = t.newProfileForm;
+  document.getElementById("btnCancelEditProfile")?.classList.add("hidden");
+  const saveBtn = document.getElementById("btnSaveMacroProfile");
+  if (saveBtn) saveBtn.textContent = t.saveProfileBtn;
+
+  const nameEl = document.getElementById("newProfName");
+  if (nameEl) {
+    nameEl.value = "";
+    document.getElementById("newProfKcal").value = 2000;
+    document.getElementById("newProfProt").value = 150;
+    document.getElementById("newProfCarbs").value = 200;
+    document.getElementById("newProfFat").value = 65;
+    document.getElementById("newProfFiber").value = 30;
+  }
+};
+
+window.saveMacroProfileForm = async function () {
+  const name = (document.getElementById("newProfName")?.value || "").trim();
+  if (!name) return;
+
+  const editId = document.getElementById("editMacroProfId")?.value || "";
+  const payload = {
+    id: editId || `prof_${Date.now()}`,
+    name,
+    kcal: Number(document.getElementById("newProfKcal")?.value || 2000),
+    protein: Number(document.getElementById("newProfProt")?.value || 150),
+    carbs: Number(document.getElementById("newProfCarbs")?.value || 200),
+    fat: Number(document.getElementById("newProfFat")?.value || 65),
+    fiber: Number(document.getElementById("newProfFiber")?.value || 30)
+  };
+
+  if (editId) {
+    const idx = userData.macroProfiles.findIndex(p => p.id === editId);
+    if (idx >= 0) userData.macroProfiles[idx] = payload;
+  } else {
+    userData.macroProfiles.push(payload);
+  }
+
+  await saveUserData(true);
+  resetMacroProfileForm();
+  renderMacroProfilesModalContent();
+  renderDiaryTab();
+  renderDashboardTab();
+};
+
+window.deleteMacroProfile = async function (idx) {
+  userData.macroProfiles.splice(idx, 1);
+  await saveUserData(false);
+  renderMacroProfilesModalContent();
+  renderDiaryTab();
+};
+
+window.updateWeeklySchedule = async function (dow, profId) {
+  userData.weeklySchedule[dow] = profId;
+  await saveUserData(false);
+};
+
+// ==================== 17. SPORT, EXERCISE DATABASE, ROUTINES & HYBRID WORKOUT ENGINE ====================
+function getAllExerciseObjects() {
+  const map = new Map();
+  DEFAULT_EXERCISES_CATALOG.forEach((entry) => {
+    const [name, category, type, kcalRate] = entry;
+    const normType = normalizeExerciseType(type);
+    map.set(name.toLowerCase(), {
+      name,
+      category: normalizeExerciseCategory(category),
+      type: normType,
+      kcalRate: Number(kcalRate || (normType === "Cardio" ? 420 : 280)),
+      regMethod: "",
+      prMetrics: [],
+      isDefault: true
+    });
+  });
+  exercisesMap.forEach((exObj, key) => {
+    if (exObj && exObj.name) {
+      const normType = normalizeExerciseType(exObj.type);
+      map.set(key, {
+        name: exObj.name,
+        category: normalizeExerciseCategory(exObj.category),
+        type: normType,
+        kcalRate: Number(exObj.kcalRate || (normType === "Cardio" ? 420 : 280)),
+        regMethod: exObj.regMethod || "",
+        prMetrics: Array.isArray(exObj.prMetrics) ? exObj.prMetrics : [],
+        isDefault: false
+      });
+    }
+  });
+  if (Array.isArray(userData.customExercises)) {
+    userData.customExercises.forEach(rawName => {
+      const key = String(rawName || "").trim().toLowerCase();
+      if (key && !map.has(key)) {
+        map.set(key, {
+          name: String(rawName).trim(),
+          category: "Core / Functional",
+          type: "Compound",
+          kcalRate: 280,
+          regMethod: "",
+          prMetrics: [],
+          isDefault: false
+        });
+      }
+    });
+  }
+  if (userData.exerciseCatalogOverrides && typeof userData.exerciseCatalogOverrides === "object") {
+    Object.entries(userData.exerciseCatalogOverrides).forEach(([origKey, def]) => {
+      if (!def || !def.name) return;
+      if (origKey && origKey.toLowerCase() !== def.name.toLowerCase()) {
+        map.delete(origKey.toLowerCase());
+      }
+      const normType = normalizeExerciseType(def.type);
+      map.set(def.name.toLowerCase(), {
+        name: def.name,
+        category: normalizeExerciseCategory(def.category),
+        type: normType,
+        kcalRate: Number(def.kcalRate || (normType === "Cardio" ? 420 : 280)),
+        regMethod: def.regMethod || "",
+        prMetrics: Array.isArray(def.prMetrics) ? def.prMetrics : [],
+        isDefault: false
+      });
+    });
+  }
+  return Array.from(map.values()).sort((a, b) =>
+    a.name.localeCompare(b.name, currentLang === "nl" ? "nl" : "en", { sensitivity: "base" })
+  );
+}
+
+function getAllUniqueExerciseCategories() {
+  const set = new Set(EXERCISE_CATEGORIES);
+  getAllExerciseObjects().forEach(ex => {
+    if (ex.category) set.add(normalizeExerciseCategory(ex.category));
+  });
+  return Array.from(set);
+}
+
+function getAllSortedExercises() {
+  return getAllExerciseObjects().map(e => e.name);
+}
+
+function getExerciseMeta(exName) {
+  if (!exName) return { name: "", category: "Core / Functional", type: "Compound", kcalRate: 280, regMethod: "", prMetrics: [] };
+  const found = getAllExerciseObjects().find(e => e.name.toLowerCase() === exName.toLowerCase());
+  return found || { name: exName, category: "Core / Functional", type: "Compound", kcalRate: 280, regMethod: "", prMetrics: [] };
+}
+
+function populateExerciseFilterDropdowns() {
+  const t = I18N[currentLang];
+  const cats = getAllUniqueExerciseCategories();
+  const catOpts = `<option value="">${t.exerciseCategoryAll}</option>` +
+    cats.map(c => `<option value="${c.replace(/"/g, "&quot;")}">${c}</option>`).join("");
+  const typeOpts = `<option value="">${t.exerciseTypeAll}</option>` +
+    EXERCISE_TYPES.map(tp => `<option value="${tp}">${tp}</option>`).join("");
+
+  ["exerciseDbCategoryFilter", "workoutExCategoryFilter", "routineExCategoryFilter"].forEach(id => {
+    const el = document.getElementById(id);
+    if (el) {
+      const prev = el.value;
+      el.innerHTML = catOpts;
+      if (prev && cats.includes(prev)) el.value = prev;
+    }
+  });
+  const dbTypeEl = document.getElementById("exerciseDbTypeFilter");
+  if (dbTypeEl) {
+    const prev = dbTypeEl.value;
+    dbTypeEl.innerHTML = typeOpts;
+    if (prev) dbTypeEl.value = prev;
+  }
+
+  const editCatEl = document.getElementById("editExerciseCategorySelect");
+  if (editCatEl) editCatEl.innerHTML = cats.map(c => `<option value="${c.replace(/"/g, "&quot;")}">${c}</option>`).join("");
+  const editTypeEl = document.getElementById("editExerciseTypeSelect");
+  if (editTypeEl) editTypeEl.innerHTML = EXERCISE_TYPES.map(tp => `<option value="${tp}">${tp}</option>`).join("");
+}
+
+function populateExerciseSelect(selectId = "exerciseSelect", searchQuery = "", categoryFilter = "") {
+  const t = I18N[currentLang];
+  const allObjs = getAllExerciseObjects();
+  const q = (searchQuery || "").toLowerCase().trim();
+  const normCat = categoryFilter ? normalizeExerciseCategory(categoryFilter).toLowerCase() : "";
+  const filtered = allObjs.filter(ex => {
+    const matchQ = !q || ex.name.toLowerCase().includes(q) || ex.category.toLowerCase().includes(q);
+    const matchCat = !normCat || normalizeExerciseCategory(ex.category).toLowerCase() === normCat;
+    return matchQ && matchCat;
+  });
+
+  const lbl = document.getElementById("lblExerciseSelect");
+  if (lbl && selectId === "exerciseSelect") lbl.textContent = `${t.exerciseSelect} (${filtered.length}/${allObjs.length})`;
+  const sel = document.getElementById(selectId);
+  if (sel) {
+    const currentVal = sel.value;
+    if (filtered.length === 0) {
+      sel.innerHTML = `<option value="">—</option>`;
+    } else {
+      sel.innerHTML = filtered.map(ex => `<option value="${ex.name.replace(/"/g, "&quot;")}">${ex.name} (${ex.category})</option>`).join("");
+      if (currentVal && filtered.some(ex => ex.name === currentVal)) {
+        sel.value = currentVal;
+      } else {
+        sel.selectedIndex = 0;
+      }
+    }
+  }
+  if (selectId === "exerciseSelect") onWorkoutExerciseSelected();
+}
+
+window.filterWorkoutExerciseSelect = function () {
+  const q = document.getElementById("workoutExSearchInput")?.value || "";
+  const cat = document.getElementById("workoutExCategoryFilter")?.value || "";
+  populateExerciseSelect("exerciseSelect", q, cat);
+};
+
+window.filterRoutineExerciseSelect = function () {
+  const q = document.getElementById("routineExSearchInput")?.value || "";
+  const cat = document.getElementById("routineExCategoryFilter")?.value || "";
+  populateExerciseSelect("routineExerciseSelect", q, cat);
+};
+
+function estimateWorkoutKcal(meta, isCardio, durationMinutes, setsDetail) {
+  const rate = Number(meta?.kcalRate || (isCardio ? 420 : 280));
+  if (isCardio) {
+    const mins = Math.max(1, Number(durationMinutes || 30));
+    return Math.round((rate / 60) * mins);
+  }
+  const setCount = Math.max(1, Array.isArray(setsDetail) ? setsDetail.length : 1);
+  const estMinutes = setCount * 2.5;
+  return Math.max(10, Math.round((rate / 60) * estMinutes));
+}
+
+window.updateAutoEstimatedKcal = function () {
+  const exName = document.getElementById("exerciseSelect")?.value || "";
+  const meta = getExerciseMeta(exName);
+  const isCardio = meta.type === "Cardio";
+  const mins = Number(document.getElementById("cardioMinutesInput")?.value || 30);
+  const badge = document.getElementById("autoEstimatedKcalBadge");
+  if (badge) {
+    const est = estimateWorkoutKcal(meta, isCardio, mins, tempWorkoutSets);
+    badge.textContent = `~${est} kcal`;
+  }
+};
+
+window.toggleWorkoutExtraDetails = function (forceState = null) {
+  workoutExtraDetailsOpen = typeof forceState === "boolean" ? forceState : !workoutExtraDetailsOpen;
+  const body = document.getElementById("workoutExtraDetailsBody");
+  const chev = document.getElementById("extraDetailsChevron");
+  if (body) body.classList.toggle("hidden", !workoutExtraDetailsOpen);
+  if (chev) chev.textContent = workoutExtraDetailsOpen ? "▴" : "▾";
+};
+
+function renderWorkoutExtraDetailsHtml(rounds = 0, work = 30, rest = 30) {
+  const t = I18N[currentLang];
+  return `
+    <div class="grid grid-cols-3 gap-2 pt-1 text-xs">
+      <div>
+        <label class="block text-[10px] font-bold text-slate-600 mb-1">${t.intRounds}</label>
+        <input type="number" id="intRounds" min="0" value="${rounds}" onchange="updateAutoEstimatedKcal()" class="w-full px-2.5 py-1.5 rounded-xl bg-white border border-slate-200 text-xs font-extrabold text-center" />
+      </div>
+      <div>
+        <label class="block text-[10px] font-bold text-slate-600 mb-1">${t.intWork}</label>
+        <input type="number" id="intWorkSec" min="5" value="${work}" class="w-full px-2.5 py-1.5 rounded-xl bg-white border border-slate-200 text-xs font-extrabold text-center" />
+      </div>
+      <div>
+        <label class="block text-[10px] font-bold text-slate-600 mb-1">${t.intRest}</label>
+        <input type="number" id="intRestSec" min="0" value="${rest}" class="w-full px-2.5 py-1.5 rounded-xl bg-white border border-slate-200 text-xs font-extrabold text-center" />
+      </div>
+    </div>
+  `;
+}
+
+window.onWorkoutExerciseSelected = function () {
+  const t = I18N[currentLang];
+  const exName = document.getElementById("exerciseSelect")?.value || "";
+  const meta = getExerciseMeta(exName);
+  const badge = document.getElementById("selectedExerciseMetaBadge");
+  if (badge) {
+    badge.innerHTML = exName
+      ? `🏷️ <span class="text-slate-700">${meta.category}</span> • <span class="px-2 py-0.5 rounded-full ${meta.type === "Cardio" ? "bg-sky-100 text-sky-800" : "bg-teal-100 text-teal-800"}">${meta.type}</span>`
+      : "";
+  }
+
+  const logicNote = document.getElementById("selectedExerciseLogicNote");
+  if (logicNote) {
+    if (meta.type === "Cardio") {
+      logicNote.textContent = t.cardioLogicNote || "Log duur in minuten; calorie-indicatie wordt automatisch berekend.";
+      logicNote.classList.remove("hidden");
+    } else if (exName) {
+      logicNote.textContent = t.strengthLogicNote || "Log sets met herhalingen en gewicht (kg); hoogste gewicht wordt automatisch vergeleken met je PR.";
+      logicNote.classList.remove("hidden");
+    } else {
+      logicNote.classList.add("hidden");
+    }
+  }
+
+  const isCardio = meta.type === "Cardio";
+  const dynArea = document.getElementById("dynamicStandardFieldsArea");
+  if (dynArea) {
+    if (isCardio) {
+      const currentMins = Number(document.getElementById("cardioMinutesInput")?.value || 30);
+      dynArea.innerHTML = `
+        <div class="rounded-2xl bg-sky-50/80 border border-sky-200 p-3 space-y-2">
+          <label id="lblCardioDuration" class="block text-xs font-extrabold text-sky-950">${t.cardioDurationLabel}</label>
+          <div class="flex items-center gap-2">
+            <input type="number" id="cardioMinutesInput" min="1" value="${currentMins}" oninput="updateAutoEstimatedKcal()" onchange="updateAutoEstimatedKcal()" class="w-28 px-3 py-2 rounded-xl bg-white border border-sky-300 text-sm font-black text-center" />
+            <span id="lblCardioMinutesUnit" class="text-xs font-bold text-sky-900">${t.cardioMinutesUnit}</span>
+          </div>
+        </div>
+      `;
+    } else {
+      dynArea.innerHTML = `
+        <div class="rounded-2xl bg-slate-50 border border-slate-200 p-3 space-y-2.5">
+          <div class="flex items-center justify-between">
+            <span class="text-xs font-extrabold text-slate-800">${t.setsHeadingLabel || "Sets"}</span>
+            <button type="button" onclick="addWorkoutSetRow()" class="px-2.5 py-1 rounded-xl bg-teal-600 text-white text-xs font-extrabold">${t.addSetBtn || "+ Set"}</button>
+          </div>
+          <div id="workoutSetsRowsContainer" class="space-y-1.5"></div>
+        </div>
+      `;
+      renderWorkoutSetRows();
+    }
+  }
+
+  updateAutoEstimatedKcal();
+};
+
+function getPrMetricOptions(type) {
+  if (type === "Cardio") {
+    return [
+      { id: "longest_duration", label: "Langste duur (min)" },
+      { id: "highest_kcal", label: "Hoogste kcal-schatting" }
+    ];
+  }
+  return [
+    { id: "max_weight", label: "Hoogste gewicht (kg)" },
+    { id: "max_reps", label: "Meeste herhalingen (reps)" },
+    { id: "total_volume", label: "Hoogste set-volume (reps × kg)" }
+  ];
+}
+
+window.onEditorTypeChanged = function () {
+  const type = document.getElementById("editExerciseTypeSelect")?.value || "Compound";
+  const regSel = document.getElementById("editExerciseRegMethodSelect");
+  if (regSel) {
+    if (type === "Cardio") {
+      regSel.innerHTML = `
+        <option value="duration_min">Duur (min)</option>
+        <option value="intervals">Intervallen / Ronden</option>
+      `;
+    } else {
+      regSel.innerHTML = `
+        <option value="sets_reps_kg">Sets × Reps × Kg</option>
+        <option value="bodyweight_reps">Sets × Reps (Bodyweight)</option>
+      `;
+    }
+  }
+  renderPrConfigCheckboxes();
+};
+
+window.renderPrConfigCheckboxes = function (selectedMetrics = null) {
+  const box = document.getElementById("prMetricCheckboxesContainer");
+  if (!box) return;
+  const type = document.getElementById("editExerciseTypeSelect")?.value || "Compound";
+  const opts = getPrMetricOptions(type);
+  const activeSet = new Set(
+    Array.isArray(selectedMetrics) && selectedMetrics.length > 0
+      ? selectedMetrics
+      : [opts[0].id]
+  );
+
+  box.innerHTML = opts.map(opt => `
+    <label class="flex items-center gap-2 text-xs font-bold text-amber-950 bg-white/80 px-2.5 py-1.5 rounded-xl border border-amber-200/70 cursor-pointer">
+      <input type="checkbox" name="prMetricOpt" value="${opt.id}" ${activeSet.has(opt.id) ? "checked" : ""} class="rounded text-amber-600" />
+      <span>${opt.label}</span>
+    </label>
+  `).join("");
+};
+
+window.openExerciseEditorModal = function (exerciseName = null, returnToWorkout = false) {
+  const t = I18N[currentLang];
+  populateExerciseFilterDropdowns();
+  document.getElementById("exerciseEditorModalTitle").textContent = t.editExerciseModalTitle;
+  document.getElementById("returnToWorkoutAfterExSave").value = returnToWorkout ? "1" : "0";
+
+  if (exerciseName) {
+    const meta = getExerciseMeta(exerciseName);
+    document.getElementById("editExerciseOriginalName").value = meta.name;
+    document.getElementById("editExerciseNameInput").value = meta.name;
+    document.getElementById("editExerciseCategorySelect").value = EXERCISE_CATEGORIES.includes(meta.category) ? meta.category : "Core / Functional";
+    document.getElementById("editExerciseTypeSelect").value = EXERCISE_TYPES.includes(meta.type) ? meta.type : "Compound";
+    onEditorTypeChanged();
+    const regSel = document.getElementById("editExerciseRegMethodSelect");
+    if (regSel && meta.regMethod) regSel.value = meta.regMethod;
+    const kcalInput = document.getElementById("editExerciseKcalRateInput");
+    if (kcalInput) kcalInput.value = Number(meta.kcalRate || (meta.type === "Cardio" ? 420 : 280));
+    renderPrConfigCheckboxes(meta.prMetrics);
+  } else {
+    document.getElementById("editExerciseOriginalName").value = "";
+    document.getElementById("editExerciseNameInput").value = "";
+    document.getElementById("editExerciseCategorySelect").value = "Legs & Glutes";
+    document.getElementById("editExerciseTypeSelect").value = "Compound";
+    onEditorTypeChanged();
+    const kcalInput = document.getElementById("editExerciseKcalRateInput");
+    if (kcalInput) kcalInput.value = 280;
+    renderPrConfigCheckboxes();
+  }
+  document.getElementById("exerciseEditorModal")?.classList.remove("hidden");
+};
+
+window.saveExerciseDefinition = async function () {
+  const t = I18N[currentLang];
+  const origName = (document.getElementById("editExerciseOriginalName")?.value || "").trim();
+  const newName = (document.getElementById("editExerciseNameInput")?.value || "").trim();
+  const category = document.getElementById("editExerciseCategorySelect")?.value || "Core / Functional";
+  const type = document.getElementById("editExerciseTypeSelect")?.value || "Compound";
+  const regMethod = document.getElementById("editExerciseRegMethodSelect")?.value || "";
+  const kcalRate = Math.max(50, Number(document.getElementById("editExerciseKcalRateInput")?.value || (type === "Cardio" ? 420 : 280)));
+  const prMetrics = Array.from(document.querySelectorAll('input[name="prMetricOpt"]:checked')).map(el => el.value);
+  if (!newName) return;
+
+  const allObjs = getAllExerciseObjects();
+  const duplicate = allObjs.some(
+    ex => ex.name.toLowerCase() === newName.toLowerCase() && ex.name.toLowerCase() !== origName.toLowerCase()
+  );
+  if (duplicate) {
+    showToast(t.toastDuplicateExercise, "bg-rose-600");
+    return;
+  }
+
+  if (!userData.exerciseCatalogOverrides || typeof userData.exerciseCatalogOverrides !== "object") {
+    userData.exerciseCatalogOverrides = {};
+  }
+  if (origName && origName.toLowerCase() !== newName.toLowerCase()) {
+    delete userData.exerciseCatalogOverrides[origName.toLowerCase()];
+    userData.workouts.forEach(w => { if (w.exercise === origName) w.exercise = newName; });
+    userData.workoutRoutines.forEach(r => r.exercises.forEach(ex => { if (ex.exercise === origName) ex.exercise = newName; }));
+  }
+
+  const defObj = { name: newName, category, type, kcalRate, regMethod, prMetrics };
+  userData.exerciseCatalogOverrides[newName.toLowerCase()] = defObj;
+  await saveExerciseToSharedCloud(defObj, origName);
+  await saveUserData(false);
+  closeModal("exerciseEditorModal");
+
+  populateExerciseFilterDropdowns();
+  filterWorkoutExerciseSelect();
+  filterRoutineExerciseSelect();
+  renderExerciseDatabaseList();
+  renderSportTab();
+
+  if (document.getElementById("returnToWorkoutAfterExSave")?.value === "1") {
+    document.getElementById("workoutExSearchInput").value = "";
+    document.getElementById("workoutExCategoryFilter").value = "";
+    populateExerciseSelect("exerciseSelect", "", "");
+    document.getElementById("exerciseSelect").value = newName;
+    onWorkoutExerciseSelected();
+  }
+  showToast(t.toastExerciseUpdated, "bg-teal-600");
+};
+
+window.renderExerciseDatabaseList = function () {
+  const t = I18N[currentLang];
+  const box = document.getElementById("exerciseDatabaseList");
+  if (!box) return;
+  const q = (document.getElementById("exerciseDbSearchInput")?.value || "").toLowerCase().trim();
+  const catFilter = document.getElementById("exerciseDbCategoryFilter")?.value || "";
+  const typeFilter = document.getElementById("exerciseDbTypeFilter")?.value || "";
+
+  const normCatFilter = catFilter ? normalizeExerciseCategory(catFilter).toLowerCase() : "";
+  const normTypeFilter = typeFilter ? normalizeExerciseType(typeFilter).toLowerCase() : "";
+  const filtered = getAllExerciseObjects().filter(ex => {
+    const matchQ = !q || ex.name.toLowerCase().includes(q) || ex.category.toLowerCase().includes(q) || ex.type.toLowerCase().includes(q);
+    const matchCat = !normCatFilter || normalizeExerciseCategory(ex.category).toLowerCase() === normCatFilter;
+    const matchType = !normTypeFilter || normalizeExerciseType(ex.type).toLowerCase() === normTypeFilter;
+    return matchQ && matchCat && matchType;
+  });
+
+  box.innerHTML = filtered.map(ex => `
+    <div class="flex items-center justify-between gap-2 px-3 py-2 rounded-xl bg-slate-50 border border-slate-100 text-xs">
+      <div class="min-w-0 flex-1">
+        <div class="font-extrabold text-slate-900 truncate">${ex.name}</div>
+        <div class="flex items-center gap-1.5 mt-0.5 flex-wrap">
+          <span class="px-2 py-0.5 rounded-full bg-slate-200/80 text-slate-700 text-[10px] font-bold">${ex.category}</span>
+          <span class="px-2 py-0.5 rounded-full ${ex.type === "Cardio" ? "bg-sky-100 text-sky-800" : "bg-teal-100 text-teal-800"} text-[10px] font-bold">${ex.type}</span>
+          <span class="text-[10px] font-semibold text-amber-800">~${ex.kcalRate || (ex.type === "Cardio" ? 420 : 280)} kcal/u</span>
+        </div>
+      </div>
+      <button type="button" onclick="openExerciseEditorModal('${ex.name.replace(/'/g, "\\'")}', false)" class="px-2.5 py-1 rounded-lg bg-white border border-slate-200 hover:border-teal-300 text-slate-700 font-bold text-[11px] shrink-0">✏️ ${t.editBtn}</button>
+    </div>
+  `).join("");
+};
+
+function renderWorkoutSetRows() {
+  const t = I18N[currentLang];
+  const box = document.getElementById("workoutSetsRowsContainer");
+  if (!box) return;
+  box.innerHTML = tempWorkoutSets.map((s, idx) => `
+    <div class="grid grid-cols-12 gap-1.5 items-center bg-white p-2 rounded-xl border border-slate-200">
+      <span class="col-span-3 text-[11px] font-extrabold text-slate-600 pl-1">${t.setRowLabel.replace("{0}", idx + 1)}</span>
+      <div class="col-span-4">
+        <input type="number" step="1" min="0" value="${s.reps}" placeholder="${t.repsOrMins}"
+          onchange="updateWorkoutSetVal(${idx}, 'reps', this.value)"
+          class="w-full px-2 py-1.5 rounded-lg bg-slate-50 border border-slate-200 text-xs font-extrabold text-center" />
+        <span class="block text-[9px] text-center text-slate-400 font-bold mt-0.5">${t.repsOrMins}</span>
+      </div>
+      <div class="col-span-4">
+        <input type="number" step="0.5" min="0" value="${s.weight}" placeholder="${t.weightOrIncline}"
+          onchange="updateWorkoutSetVal(${idx}, 'weight', this.value)"
+          class="w-full px-2 py-1.5 rounded-lg bg-slate-50 border border-slate-200 text-xs font-extrabold text-center" />
+        <span class="block text-[9px] text-center text-slate-400 font-bold mt-0.5">${t.weightOrIncline}</span>
+      </div>
+      <div class="col-span-1 text-right">
+        ${tempWorkoutSets.length > 1
+          ? `<button type="button" onclick="removeWorkoutSetRow(${idx})" class="text-rose-500 font-extrabold text-xs px-1">✕</button>`
+          : ""}
+      </div>
+    </div>
+  `).join("");
+}
+
+window.addWorkoutSetRow = function () {
+  const last = tempWorkoutSets[tempWorkoutSets.length - 1] || { reps: 10, weight: 20 };
+  tempWorkoutSets.push({ reps: last.reps, weight: last.weight });
+  renderWorkoutSetRows();
+  updateAutoEstimatedKcal();
+};
+
+window.removeWorkoutSetRow = function (idx) {
+  if (tempWorkoutSets.length <= 1) return;
+  tempWorkoutSets.splice(idx, 1);
+  renderWorkoutSetRows();
+  updateAutoEstimatedKcal();
+};
+
+window.updateWorkoutSetVal = function (idx, field, val) {
+  if (!tempWorkoutSets[idx]) return;
+  tempWorkoutSets[idx][field] = Number(val || 0);
+  updateAutoEstimatedKcal();
+};
+
+function formatWorkoutSetsSummary(w) {
+  const meta = getExerciseMeta(w.exercise);
+  if (w.isCardio || meta.type === "Cardio") {
+    const mins = Number(w.durationMinutes || w.reps || 30);
+    return `⏱️ ${mins} ${I18N[currentLang].cardioMinutesUnit}`;
+  }
+  if (Array.isArray(w.setsDetail) && w.setsDetail.length > 0) {
+    return w.setsDetail.map((s, i) => `S${i + 1}: ${s.reps}×${s.weight}kg`).join(" • ");
+  }
+  return `${w.sets || 1} × ${w.reps || 0} @ ${w.weight || 0}kg`;
+}
+
+window.openWorkoutModal = function (workoutId = null) {
+  const t = I18N[currentLang];
+  populateExerciseFilterDropdowns();
+  document.getElementById("workoutExSearchInput").value = "";
+  document.getElementById("workoutExCategoryFilter").value = "";
+  populateExerciseSelect("exerciseSelect", "", "");
+
+  let initRounds = 0, initWork = 30, initRest = 30;
+  let initMins = 30;
+
+  if (workoutId) {
+    const w = userData.workouts.find(item => String(item.id) === String(workoutId));
+    if (!w) return;
+    document.getElementById("workoutModalTitle").textContent = t.editWorkoutModalTitle;
+    document.getElementById("editWorkoutId").value = String(w.id);
+
+    if (w.exercise && !getAllSortedExercises().includes(w.exercise)) {
+      userData.customExercises.push(w.exercise);
+      populateExerciseSelect("exerciseSelect", "", "");
+    }
+    document.getElementById("exerciseSelect").value = w.exercise;
+    initMins = Number(w.durationMinutes || w.reps || 30);
+    if (Array.isArray(w.setsDetail) && w.setsDetail.length > 0) {
+      tempWorkoutSets = w.setsDetail.map(s => ({ reps: Number(s.reps || 0), weight: Number(s.weight || 0) }));
+    } else {
+      const cnt = Math.max(1, Number(w.sets || 1));
+      tempWorkoutSets = Array.from({ length: cnt }, () => ({ reps: Number(w.reps || 10), weight: Number(w.weight || 0) }));
+    }
+    initRounds = w.interval?.rounds || 0;
+    initWork = w.interval?.work || 30;
+    initRest = w.interval?.rest || 30;
+  } else {
+    document.getElementById("workoutModalTitle").textContent = t.workoutModalTitle;
+    document.getElementById("editWorkoutId").value = "";
+    initMins = 30;
+    tempWorkoutSets = [{ reps: 10, weight: 20 }];
+  }
+
+  onWorkoutExerciseSelected();
+  const minsInput = document.getElementById("cardioMinutesInput");
+  if (minsInput) minsInput.value = initMins;
+
+  const extraBody = document.getElementById("workoutExtraDetailsBody");
+  if (extraBody) {
+    extraBody.innerHTML = renderWorkoutExtraDetailsHtml(initRounds, initWork, initRest);
+  }
+  toggleWorkoutExtraDetails(initRounds > 0);
+  updateAutoEstimatedKcal();
+  document.getElementById("workoutModal")?.classList.remove("hidden");
+};
+
+window.saveWorkoutLog = async function () {
+  const editId = document.getElementById("editWorkoutId")?.value || "";
+  const exercise = document.getElementById("exerciseSelect")?.value || "";
+  if (!exercise) return;
+  const meta = getExerciseMeta(exercise);
+  const isCardio = meta.type === "Cardio";
+
+  let setsDetail = [];
+  let sets = 1;
+  let maxWeight = 0;
+  let avgReps = 0;
+  let durationMinutes = 0;
+
+  if (isCardio) {
+    durationMinutes = Math.max(1, Number(document.getElementById("cardioMinutesInput")?.value || 30));
+    avgReps = durationMinutes;
+    setsDetail = [{ reps: durationMinutes, weight: 0 }];
+  } else {
+    setsDetail = tempWorkoutSets.map(s => ({
+      reps: Number(s.reps || 0),
+      weight: Number(s.weight || 0)
+    }));
+    sets = setsDetail.length;
+    maxWeight = setsDetail.reduce((m, s) => Math.max(m, s.weight), 0);
+    avgReps = setsDetail.length ? Math.round(setsDetail.reduce((sum, s) => sum + s.reps, 0) / setsDetail.length) : 0;
+  }
+
+  const rounds = Number(document.getElementById("intRounds")?.value || 0);
+  const work = Number(document.getElementById("intWorkSec")?.value || 30);
+  const rest = Number(document.getElementById("intRestSec")?.value || 30);
+  const estimatedKcal = estimateWorkoutKcal(meta, isCardio, durationMinutes, setsDetail);
+
+  const prevMax = isCardio ? 0 : userData.workouts
+    .filter(w => w.exercise === exercise && String(w.id) !== String(editId))
+    .reduce((m, w) => Math.max(m, Number(w.weight || 0)), 0);
+  const isPr = !isCardio && maxWeight > 0 && maxWeight > prevMax;
+
+  if (editId) {
+    const idx = userData.workouts.findIndex(w => String(w.id) === String(editId));
+    if (idx >= 0) {
+      userData.workouts[idx] = {
+        ...userData.workouts[idx],
+        exercise,
+        isCardio,
+        durationMinutes,
+        sets,
+        reps: avgReps,
+        weight: maxWeight,
+        setsDetail,
+        estimatedKcal,
+        interval: rounds > 0 ? { rounds, work, rest } : null,
+        isPr
+      };
+    }
+  } else {
+    userData.workouts.push({
+      id: Date.now().toString(),
+      date: selectedDate,
+      exercise,
+      isCardio,
+      durationMinutes,
+      sets,
+      reps: avgReps,
+      weight: maxWeight,
+      setsDetail,
+      estimatedKcal,
+      interval: rounds > 0 ? { rounds, work, rest } : null,
+      isPr
+    });
+  }
+
+  await saveUserData(false);
+  closeModal("workoutModal");
+  renderSportTab();
+  renderDashboardTab();
+  if (isPr) showToast(I18N[currentLang].toastNewPr, "bg-amber-500 text-slate-950");
+  else showToast(I18N[currentLang].toastSaved, "bg-emerald-600");
+};
+
+window.deleteWorkoutLog = async function (workoutId) {
+  userData.workouts = userData.workouts.filter(w => String(w.id) !== String(workoutId));
+  await saveUserData(false);
+  renderSportTab();
+  renderDashboardTab();
+};
+
+window.openQuickLogRoutineModal = function () {
+  const t = I18N[currentLang];
+  const box = document.getElementById("quickLogRoutinesList");
+  if (!box) return;
+  if (!userData.workoutRoutines || userData.workoutRoutines.length === 0) {
+    box.innerHTML = `<p class="text-xs text-slate-400 italic py-3 text-center">${t.emptyRoutines}</p>`;
+  } else {
+    box.innerHTML = userData.workoutRoutines.map(r => {
+      const exSummary = r.exercises.map(ex => {
+        const meta = getExerciseMeta(ex.exercise);
+        return meta.type === "Cardio"
+          ? `${ex.exercise} (${ex.durationMinutes || ex.setsDetail?.[0]?.reps || 30} min)`
+          : `${ex.exercise} (${ex.setsDetail.length} sets)`;
+      }).join(" • ");
+      return `
+        <div class="rounded-2xl bg-indigo-50/80 border border-indigo-200 p-3 flex items-center justify-between gap-2">
+          <div class="min-w-0 flex-1">
+            <div class="font-extrabold text-xs text-indigo-950">📋 ${r.name}</div>
+            <p class="text-[11px] text-slate-600 truncate mt-0.5">${exSummary}</p>
+          </div>
+          <button type="button" onclick="logFullWorkoutRoutine('${r.id}'); closeModal('quickLogRoutineModal');" class="px-3 py-1.5 rounded-xl bg-indigo-600 hover:bg-indigo-700 text-white text-xs font-extrabold shrink-0">${t.logFullRoutineBtn}</button>
+        </div>
+      `;
+    }).join("");
+  }
+  document.getElementById("quickLogRoutineModal")?.classList.remove("hidden");
+};
+
+window.openRoutineBuilderModal = function (routineId = null) {
+  const t = I18N[currentLang];
+  populateExerciseFilterDropdowns();
+  document.getElementById("routineExSearchInput").value = "";
+  document.getElementById("routineExCategoryFilter").value = "";
+  populateExerciseSelect("routineExerciseSelect", "", "");
+
+  if (routineId) {
+    const routine = userData.workoutRoutines.find(r => r.id === routineId);
+    if (!routine) return;
+    document.getElementById("routineBuilderTitle").textContent = t.editRoutineTitle;
+    document.getElementById("editRoutineId").value = routine.id;
+    document.getElementById("routineNameInput").value = routine.name;
+    tempRoutineExercises = routine.exercises.map(ex => ({
+      exercise: ex.exercise,
+      durationMinutes: Number(ex.durationMinutes || ex.setsDetail?.[0]?.reps || 30),
+      setsDetail: (ex.setsDetail || [{ reps: 10, weight: 20 }]).map(s => ({ ...s }))
+    }));
+  } else {
+    document.getElementById("routineBuilderTitle").textContent = t.createRoutineTitle;
+    document.getElementById("editRoutineId").value = "";
+    document.getElementById("routineNameInput").value = "";
+    tempRoutineExercises = [];
+  }
+
+  renderRoutineBuilderExercises();
+  document.getElementById("routineBuilderModal")?.classList.remove("hidden");
+};
+
+window.addExerciseToRoutine = function () {
+  const exName = document.getElementById("routineExerciseSelect")?.value || "";
+  if (!exName) return;
+  const meta = getExerciseMeta(exName);
+  tempRoutineExercises.push({
+    exercise: exName,
+    durationMinutes: 30,
+    setsDetail: meta.type === "Cardio"
+      ? [{ reps: 30, weight: 0 }]
+      : [
+          { reps: 10, weight: 20 },
+          { reps: 10, weight: 20 },
+          { reps: 10, weight: 20 }
+        ]
+  });
+  renderRoutineBuilderExercises();
+};
+
+window.removeExerciseFromRoutine = function (exIdx) {
+  tempRoutineExercises.splice(exIdx, 1);
+  renderRoutineBuilderExercises();
+};
+
+window.addSetToRoutineExercise = function (exIdx) {
+  const item = tempRoutineExercises[exIdx];
+  if (!item) return;
+  const last = item.setsDetail[item.setsDetail.length - 1] || { reps: 10, weight: 20 };
+  item.setsDetail.push({ reps: last.reps, weight: last.weight });
+  renderRoutineBuilderExercises();
+};
+
+window.removeSetFromRoutineExercise = function (exIdx, setIdx) {
+  const item = tempRoutineExercises[exIdx];
+  if (!item || item.setsDetail.length <= 1) return;
+  item.setsDetail.splice(setIdx, 1);
+  renderRoutineBuilderExercises();
+};
+
+window.updateRoutineSetVal = function (exIdx, setIdx, field, val) {
+  if (!tempRoutineExercises[exIdx]?.setsDetail[setIdx]) return;
+  tempRoutineExercises[exIdx].setsDetail[setIdx][field] = Number(val || 0);
+};
+
+window.updateRoutineCardioMinutes = function (exIdx, val) {
+  if (!tempRoutineExercises[exIdx]) return;
+  const mins = Math.max(1, Number(val || 30));
+  tempRoutineExercises[exIdx].durationMinutes = mins;
+  tempRoutineExercises[exIdx].setsDetail = [{ reps: mins, weight: 0 }];
+};
+
+function renderRoutineBuilderExercises() {
+  const t = I18N[currentLang];
+  const box = document.getElementById("routineExercisesList");
+  if (!box) return;
+  box.innerHTML = tempRoutineExercises.map((exObj, exIdx) => {
+    const meta = getExerciseMeta(exObj.exercise);
+    const isCardio = meta.type === "Cardio";
+    return `
+      <div class="rounded-2xl bg-slate-50 border border-slate-200 p-3 space-y-2">
+        <div class="flex items-center justify-between gap-2">
+          <span class="font-extrabold text-xs text-slate-900">${exIdx + 1}. ${exObj.exercise} <span class="text-[10px] font-bold text-slate-500">(${meta.category})</span></span>
+          <div class="flex items-center gap-1.5">
+            ${!isCardio ? `<button type="button" onclick="addSetToRoutineExercise(${exIdx})" class="px-2 py-0.5 rounded-lg bg-indigo-100 text-indigo-800 text-[11px] font-extrabold">${t.addSetBtn}</button>` : ""}
+            <button type="button" onclick="removeExerciseFromRoutine(${exIdx})" class="text-rose-500 font-extrabold text-xs px-1">✕</button>
+          </div>
+        </div>
+        ${isCardio
+          ? `<div class="flex items-center gap-2 bg-sky-50 p-2 rounded-xl border border-sky-200 text-xs">
+              <span class="font-bold text-sky-900">${t.cardioDurationLabel}:</span>
+              <input type="number" min="1" value="${exObj.durationMinutes || exObj.setsDetail?.[0]?.reps || 30}" onchange="updateRoutineCardioMinutes(${exIdx}, this.value)" class="w-20 px-2 py-1 rounded bg-white border border-sky-300 text-center font-black" />
+              <span class="font-bold text-sky-800">${t.cardioMinutesUnit}</span>
+            </div>`
+          : `<div class="space-y-1.5">
+              ${exObj.setsDetail.map((s, sIdx) => `
+                <div class="grid grid-cols-12 gap-1.5 items-center bg-white p-1.5 rounded-xl border border-slate-200 text-xs">
+                  <span class="col-span-3 text-[11px] font-bold text-slate-600 pl-1">${t.setRowLabel.replace("{0}", sIdx + 1)}</span>
+                  <input type="number" value="${s.reps}" onchange="updateRoutineSetVal(${exIdx}, ${sIdx}, 'reps', this.value)" class="col-span-4 px-2 py-1 rounded bg-slate-50 border text-center font-extrabold" placeholder="Reps" />
+                  <input type="number" step="0.5" value="${s.weight}" onchange="updateRoutineSetVal(${exIdx}, ${sIdx}, 'weight', this.value)" class="col-span-4 px-2 py-1 rounded bg-slate-50 border text-center font-extrabold" placeholder="Kg" />
+                  <div class="col-span-1 text-right">
+                    ${exObj.setsDetail.length > 1 ? `<button type="button" onclick="removeSetFromRoutineExercise(${exIdx}, ${sIdx})" class="text-rose-500 font-bold">✕</button>` : ""}
+                  </div>
+                </div>
+              `).join("")}
+            </div>`
+        }
+      </div>
+    `;
+  }).join("");
+}
+
+window.saveWorkoutRoutine = async function () {
+  const name = (document.getElementById("routineNameInput")?.value || "").trim();
+  if (!name || tempRoutineExercises.length === 0) return;
+
+  const editId = document.getElementById("editRoutineId")?.value || "";
+  const routineObj = {
+    id: editId || `routine_${Date.now()}`,
+    name,
+    exercises: tempRoutineExercises.map(ex => {
+      const meta = getExerciseMeta(ex.exercise);
+      const isCardio = meta.type === "Cardio";
+      return {
+        exercise: ex.exercise,
+        isCardio,
+        durationMinutes: isCardio ? Number(ex.durationMinutes || ex.setsDetail?.[0]?.reps || 30) : 0,
+        setsDetail: isCardio
+          ? [{ reps: Number(ex.durationMinutes || ex.setsDetail?.[0]?.reps || 30), weight: 0 }]
+          : ex.setsDetail.map(s => ({ reps: Number(s.reps || 0), weight: Number(s.weight || 0) }))
+      };
+    })
+  };
+
+  if (editId) {
+    const idx = userData.workoutRoutines.findIndex(r => r.id === editId);
+    if (idx >= 0) userData.workoutRoutines[idx] = routineObj;
+    else userData.workoutRoutines.push(routineObj);
+  } else {
+    userData.workoutRoutines.push(routineObj);
+  }
+
+  await saveUserData(false);
+  closeModal("routineBuilderModal");
+  renderSportTab();
+  showToast(I18N[currentLang].toastRoutineSaved, "bg-indigo-600");
+};
+
+window.deleteWorkoutRoutine = async function (routineId) {
+  userData.workoutRoutines = userData.workoutRoutines.filter(r => r.id !== routineId);
+  await saveUserData(false);
+  renderSportTab();
+};
+
+window.logFullWorkoutRoutine = async function (routineId) {
+  const routine = userData.workoutRoutines.find(r => r.id === routineId);
+  if (!routine) return;
+
+  let anyPr = false;
+  routine.exercises.forEach((exObj, idx) => {
+    const meta = getExerciseMeta(exObj.exercise);
+    const isCardio = exObj.isCardio || meta.type === "Cardio";
+    const setsDetail = (exObj.setsDetail || []).map(s => ({ reps: Number(s.reps || 0), weight: Number(s.weight || 0) }));
+    const maxWeight = isCardio ? 0 : setsDetail.reduce((m, s) => Math.max(m, s.weight), 0);
+    const avgReps = isCardio
+      ? Number(exObj.durationMinutes || setsDetail[0]?.reps || 30)
+      : (setsDetail.length ? Math.round(setsDetail.reduce((sum, s) => sum + s.reps, 0) / setsDetail.length) : 0);
+    const prevMax = isCardio ? 0 : userData.workouts
+      .filter(w => w.exercise === exObj.exercise)
+      .reduce((m, w) => Math.max(m, Number(w.weight || 0)), 0);
+    const isPr = !isCardio && maxWeight > 0 && maxWeight > prevMax;
+    if (isPr) anyPr = true;
+
+    userData.workouts.push({
+      id: `${Date.now()}_${idx}`,
+      date: selectedDate,
+      routineName: routine.name,
+      exercise: exObj.exercise,
+      isCardio,
+      durationMinutes: isCardio ? avgReps : 0,
+      sets: isCardio ? 1 : setsDetail.length,
+      reps: avgReps,
+      weight: maxWeight,
+      setsDetail,
+      estimatedKcal: estimateWorkoutKcal(meta, isCardio, avgReps, setsDetail),
+      interval: null,
+      isPr
+    });
+  });
+
+  await saveUserData(false);
+  renderSportTab();
+  renderDashboardTab();
+  if (anyPr) showToast(I18N[currentLang].toastNewPr, "bg-amber-500 text-slate-950");
+  else showToast(I18N[currentLang].toastRoutineLogged, "bg-emerald-600");
+};
+
+function renderSportTab() {
+  const t = I18N[currentLang];
+  const sportTitleEl = document.getElementById("lblSportTitle");
+  if (sportTitleEl) sportTitleEl.textContent = `${t.sportTitle} (${selectedDate})`;
+  populateExerciseFilterDropdowns();
+  renderExerciseDatabaseList();
+
+  const routinesEl = document.getElementById("workoutRoutinesList");
+  if (routinesEl) {
+    if (!userData.workoutRoutines || userData.workoutRoutines.length === 0) {
+      routinesEl.innerHTML = `<p class="text-xs text-slate-400 italic py-2 text-center">${t.emptyRoutines}</p>`;
+    } else {
+      routinesEl.innerHTML = userData.workoutRoutines.map(r => {
+        const exSummary = r.exercises.map(ex => {
+          const meta = getExerciseMeta(ex.exercise);
+          return (ex.isCardio || meta.type === "Cardio")
+            ? `${ex.exercise} (${ex.durationMinutes || ex.setsDetail?.[0]?.reps || 30} min)`
+            : `${ex.exercise} (${ex.setsDetail.length} sets)`;
+        }).join(" • ");
+        return `
+          <div class="rounded-2xl bg-indigo-50/70 border border-indigo-200/80 p-3.5 space-y-2">
+            <div class="flex items-start justify-between gap-2">
+              <div class="min-w-0">
+                <div class="font-extrabold text-sm text-indigo-950">📋 ${r.name}</div>
+                <p class="text-[11px] text-slate-600 mt-0.5">${exSummary}</p>
+              </div>
+              <button onclick="deleteWorkoutRoutine('${r.id}')" class="text-rose-500 font-bold text-xs p-1">✕</button>
+            </div>
+            <div class="flex flex-wrap gap-1.5">
+              <button onclick="logFullWorkoutRoutine('${r.id}')" class="px-3 py-1.5 rounded-xl bg-indigo-600 hover:bg-indigo-700 text-white text-xs font-extrabold shadow-2xs">${t.logFullRoutineBtn}</button>
+              <button onclick="openRoutineBuilderModal('${r.id}')" class="px-3 py-1.5 rounded-xl bg-white border border-slate-200 text-slate-700 text-xs font-bold">✏️ ${t.editBtn}</button>
+            </div>
+          </div>
+        `;
+      }).join("");
+    }
+  }
+
+  const prMap = {};
+  userData.workouts.forEach(w => {
+    if (!w.isCardio && w.weight > 0) prMap[w.exercise] = Math.max(prMap[w.exercise] || 0, Number(w.weight));
+  });
+  const prBadgesEl = document.getElementById("prSummaryBadges");
+  if (prBadgesEl) {
+    prBadgesEl.innerHTML = Object.entries(prMap).map(([ex, maxW]) => `
+      <div class="shrink-0 px-3 py-2 rounded-2xl bg-amber-50 border border-amber-200 text-xs font-extrabold text-amber-900">
+        🏆 ${ex}: ${maxW} kg
+      </div>
+    `).join("");
+  }
+
+  const listEl = document.getElementById("workoutsList");
+  if (!listEl) return;
+  const dayWorkouts = [...userData.workouts].filter(w => w.date === selectedDate).reverse();
+  if (dayWorkouts.length === 0) {
+    listEl.innerHTML = `<p class="text-xs text-slate-400 italic py-3 text-center">${t.emptyDashWorkoutsToday}</p>`;
+    return;
+  }
+  listEl.innerHTML = dayWorkouts.map(w => {
+    const meta = getExerciseMeta(w.exercise);
+    const isCardio = w.isCardio || meta.type === "Cardio";
+    const mins = Number(w.durationMinutes || w.reps || 30);
+    const estKcal = Number(w.estimatedKcal || estimateWorkoutKcal(meta, isCardio, mins, w.setsDetail));
+    const detailHtml = isCardio
+      ? `<div class="mt-1.5 flex flex-wrap gap-1.5">
+          <span class="px-2.5 py-0.5 rounded-lg bg-sky-50 border border-sky-200 text-[11px] font-extrabold text-sky-900">⏱️ ${mins} ${t.cardioMinutesUnit}</span>
+          <span class="px-2.5 py-0.5 rounded-lg bg-amber-50 border border-amber-200 text-[11px] font-extrabold text-amber-900">~${estKcal} kcal</span>
+        </div>`
+      : (Array.isArray(w.setsDetail) && w.setsDetail.length > 0
+          ? `<div class="flex flex-wrap gap-1 mt-1.5">${w.setsDetail.map((s, i) => `
+              <span class="px-2 py-0.5 rounded-lg bg-white border border-slate-200 text-[11px] font-bold text-slate-700">
+                Set ${i + 1}: <strong>${s.reps}</strong> × <strong>${s.weight} kg</strong>
+              </span>
+            `).join("")} <span class="px-2 py-0.5 rounded-lg bg-amber-50 border border-amber-200 text-[11px] font-extrabold text-amber-900">~${estKcal} kcal</span></div>`
+          : `<div class="text-slate-600 font-semibold mt-0.5">${w.sets} sets × ${w.reps} @ ${w.weight}kg • ~${estKcal} kcal</div>`);
+
+    return `
+      <div class="p-3.5 rounded-2xl bg-slate-50 border border-slate-100 text-xs flex items-start justify-between gap-2">
+        <div class="min-w-0 flex-1">
+          <div class="font-extrabold text-slate-900 flex items-center gap-1.5 flex-wrap">
+            <span>${w.exercise}</span>
+            <span class="px-2 py-0.5 rounded-full bg-slate-200/80 text-slate-600 text-[10px] font-bold">${meta.category}</span>
+            ${w.routineName ? `<span class="px-2 py-0.5 rounded-full bg-indigo-100 text-indigo-800 text-[10px] font-bold">${w.routineName}</span>` : ""}
+            ${w.isPr ? `<span class="px-1.5 py-0.5 rounded bg-amber-300 text-slate-950 text-[10px] font-black">PR!</span>` : ""}
+          </div>
+          ${detailHtml}
+          ${!isCardio && w.interval ? `<div class="text-[11px] text-teal-700 font-bold mt-1">⏱️ Interval: ${w.interval.rounds}x (${w.interval.work}s / ${w.interval.rest}s)</div>` : ""}
+        </div>
+        <div class="flex flex-col items-end gap-1.5 shrink-0">
+          <span class="text-[11px] font-bold text-slate-400">${w.date}</span>
+          <div class="flex items-center gap-1">
+            <button onclick="openWorkoutModal('${w.id}')" class="px-2.5 py-1 rounded-lg bg-white border border-slate-200 hover:border-teal-300 text-slate-700 font-bold text-[11px]">✏️ ${t.editBtn}</button>
+            <button onclick="deleteWorkoutLog('${w.id}')" class="px-2 py-1 rounded-lg bg-rose-50 hover:bg-rose-100 text-rose-600 font-bold text-[11px]">✕</button>
+          </div>
+        </div>
+      </div>
+    `;
+  }).join("");
+}
+
+// ==================== 18. BODY TAB ====================
+function computeCyclePhaseForDate(targetDateStr) {
+  const t = I18N[currentLang];
+  if (!userData.cycleLogs || userData.cycleLogs.length === 0) return null;
+
+  const sorted = [...userData.cycleLogs].sort((a, b) => b.startDate.localeCompare(a.startDate));
+  const latest = sorted.find(c => c.startDate <= targetDateStr) || sorted[0];
+  if (!latest) return null;
+
+  const start = new Date(latest.startDate + "T12:00:00");
+  const curr = new Date(targetDateStr + "T12:00:00");
+  const diffDays = Math.floor((curr - start) / (1000 * 60 * 60 * 24));
+  const cycleLen = Number(userData.cycleSettings?.avgCycleLength || 28);
+  const periodLen = Number(userData.cycleSettings?.avgPeriodLength || 5);
+
+  const cycleDay = diffDays >= 0 ? (diffDays % cycleLen) + 1 : 1;
+  const daysUntilNext = cycleLen - cycleDay + 1;
+  const nextDate = new Date(curr);
+  nextDate.setDate(nextDate.getDate() + daysUntilNext);
+  const nextDateStr = nextDate.toISOString().slice(0, 10);
+
+  let phaseName = "";
+  let phaseTip = "";
+  if (cycleDay <= periodLen) {
+    phaseName = t.phaseMenstrual.replace("{0}", periodLen);
+    phaseTip = t.phaseMenstrualTip;
+  } else if (cycleDay <= 13) {
+    phaseName = t.phaseFollicular.replace("{0}", periodLen + 1);
+    phaseTip = t.phaseFollicularTip;
+  } else if (cycleDay <= 16) {
+    phaseName = t.phaseOvulation;
+    phaseTip = t.phaseOvulationTip;
+  } else {
+    phaseName = t.phaseLuteal.replace("{0}", cycleLen);
+    phaseTip = t.phaseLutealTip;
+  }
+
+  return {
+    cycleDay,
+    cycleLen,
+    dayBadge: t.cycleDayBadge.replace("{0}", cycleDay).replace("{1}", cycleLen),
+    nextPeriodText: t.nextPeriodIn.replace("{0}", daysUntilNext).replace("{1}", nextDateStr),
+    phaseName,
+    phaseTip
+  };
+}
+
+window.openCycleModal = function () {
+  document.getElementById("cycleStartDateInput").value = selectedDate;
+  document.getElementById("cycleNotesInput").value = "";
+  document.getElementById("cycleModal")?.classList.remove("hidden");
+};
+
+window.saveCycleEntry = async function () {
+  const startDate = document.getElementById("cycleStartDateInput")?.value;
+  if (!startDate) return;
+  userData.cycleLogs.push({
+    id: Date.now().toString(),
+    startDate,
+    flow: document.getElementById("cycleFlowSelect")?.value || "medium",
+    energy: document.getElementById("cycleEnergySelect")?.value || "normal",
+    notes: (document.getElementById("cycleNotesInput")?.value || "").trim()
+  });
+  await saveUserData(true);
+  closeModal("cycleModal");
+  renderBodyTab();
+  renderDashboardTab();
+};
+
+window.deleteCycleLog = async function (id) {
+  userData.cycleLogs = userData.cycleLogs.filter(c => c.id !== id);
+  await saveUserData(false);
+  renderBodyTab();
+  renderDashboardTab();
+};
+
+window.openBodyMeasurementModal = function (mode = "both") {
+  document.getElementById("measDateInput").value = selectedDate;
+  ["measWeightInput", "measWaistInput", "measHipsInput", "measChestInput", "measThighInput", "measArmInput", "measNeckInput"].forEach(id => {
+    const el = document.getElementById(id);
+    if (el) el.value = "";
+  });
+
+  const t = (typeof I18N !== "undefined" && I18N[currentLang]) ? I18N[currentLang] : I18N.nl;
+  const bW = document.getElementById("btnModeWeight");
+  const bC = document.getElementById("btnModeCm");
+  const bB = document.getElementById("btnModeBoth");
+  if (bW && t.measModeWeight) bW.textContent = t.measModeWeight;
+  if (bC && t.measModeCm) bC.textContent = t.measModeCm;
+  if (bB && t.measModeBoth) bB.textContent = t.measModeBoth;
+
+  document.getElementById("bodyMeasurementModal")?.classList.remove("hidden");
+  if (typeof applyBodyModalMode === "function") {
+    applyBodyModalMode(mode);
+  }
+};
+
+window.saveBodyMeasurement = async function () {
+  const date = document.getElementById("measDateInput")?.value || selectedDate;
+  const mode = document.getElementById("measInputMode")?.value || "both";
+  const allowWeight = mode === "weight" || mode === "both";
+  const allowCm = mode === "cm" || mode === "both";
+
+  const entry = {
+    id: Date.now().toString(),
+    date,
+    weight: allowWeight && document.getElementById("measWeightInput")?.value
+      ? Number(document.getElementById("measWeightInput").value)
+      : null,
+    waist: allowCm && document.getElementById("measWaistInput")?.value
+      ? Number(document.getElementById("measWaistInput").value)
+      : null,
+    hips: allowCm && document.getElementById("measHipsInput")?.value
+      ? Number(document.getElementById("measHipsInput").value)
+      : null,
+    chest: allowCm && document.getElementById("measChestInput")?.value
+      ? Number(document.getElementById("measChestInput").value)
+      : null,
+    thigh: allowCm && document.getElementById("measThighInput")?.value
+      ? Number(document.getElementById("measThighInput").value)
+      : null,
+    arm: allowCm && document.getElementById("measArmInput")?.value
+      ? Number(document.getElementById("measArmInput").value)
+      : null,
+    neck: allowCm && document.getElementById("measNeckInput")?.value
+      ? Number(document.getElementById("measNeckInput").value)
+      : null
+  };
+
+  if (!entry.weight && !entry.waist && !entry.hips && !entry.chest && !entry.thigh && !entry.arm && !entry.neck) return;
+
+  userData.bodyMeasurements.push(entry);
+  await saveUserData(true);
+  closeModal("bodyMeasurementModal");
+  renderBodyTab();
+  renderProgressTab();
+  renderDashboardTab();
+};
+
+window.deleteBodyMeasurement = async function (id) {
+  userData.bodyMeasurements = userData.bodyMeasurements.filter(m => m.id !== id);
+  await saveUserData(false);
+  renderBodyTab();
+  renderProgressTab();
+  renderDashboardTab();
+};
+
+function formatScheduleHuman(freq, dayVal) {
+  const t = I18N[currentLang];
+  if (freq === "daily") return t.freqDaily;
+  if (freq === "weekly") return `${t.freqWeekly} (${t.daysOfWeek[Number(dayVal)] || ""})`;
+  return `${t.freqMonthly} (${dayVal})`;
+}
+
+function renderBodyTab() {
+  const t = I18N[currentLang];
+
+  const info = computeCyclePhaseForDate(selectedDate);
+  const statusCard = document.getElementById("cycleStatusCard");
+  if (statusCard) {
+    if (!info) {
+      statusCard.innerHTML = `<p class="text-xs text-slate-600">${t.cycleNoData}</p>`;
+    } else {
+      statusCard.innerHTML = `
+        <div class="flex flex-wrap items-center justify-between gap-2">
+          <span class="px-2.5 py-1 rounded-full bg-rose-600 text-white text-xs font-extrabold">${info.dayBadge}</span>
+          <span class="text-[11px] font-bold text-rose-800">${info.nextPeriodText}</span>
+        </div>
+        <div class="text-sm font-extrabold text-slate-900 pt-1">${info.phaseName}</div>
+        <p class="text-xs text-slate-700 leading-relaxed">${info.phaseTip}</p>
+      `;
+    }
+  }
+
+  const cycHist = document.getElementById("cycleHistoryList");
+  if (cycHist) {
+    cycHist.innerHTML = [...userData.cycleLogs].sort((a, b) => b.startDate.localeCompare(a.startDate)).slice(0, 6).map(c => `
+      <div class="flex items-center justify-between px-3 py-2 rounded-xl bg-slate-50 border border-slate-100 text-xs">
+        <div>
+          <strong class="text-slate-800">🩸 ${c.startDate}</strong>
+          <span class="text-slate-500 ml-2">${c.flow} • ${c.energy} ${c.notes ? "• " + c.notes : ""}</span>
+        </div>
+        <button onclick="deleteCycleLog('${c.id}')" class="text-rose-500 font-bold px-1.5">✕</button>
+      </div>
+    `).join("");
+  }
+
+  const sched = userData.bodySchedule || { weighFreq: "weekly", weighDay: 1, measureFreq: "monthly", measureDay: 1 };
+  const schedInfoEl = document.getElementById("lblBodyScheduleInfo");
+  if (schedInfoEl) {
+    schedInfoEl.textContent = t.scheduleSummaryText
+      .replace("{0}", formatScheduleHuman(sched.weighFreq, sched.weighDay))
+      .replace("{1}", formatScheduleHuman(sched.measureFreq, sched.measureDay));
+  }
+
+  if (typeof renderCycleContextHints === "function") {
+    renderCycleContextHints(selectedDate);
+  }
+
+  const sortedMeas = [...userData.bodyMeasurements].sort((a, b) => b.date.localeCompare(a.date));
+  const latestWeightEntry = sortedMeas.find(m => m.weight != null && m.weight !== "") || {};
+  const latestCmEntry = sortedMeas.find(m =>
+    [m.waist, m.hips, m.chest, m.thigh, m.arm, m.neck].some(v => v != null && v !== "")
+  ) || {};
+
+  const metricsCards = [
+    { label: t.latestWeight, val: latestWeightEntry.weight ? `${latestWeightEntry.weight} kg` : "-" },
+    { label: t.latestWaist, val: latestCmEntry.waist ? `${latestCmEntry.waist} cm` : "-" },
+    { label: t.latestHips, val: latestCmEntry.hips ? `${latestCmEntry.hips} cm` : "-" },
+    { label: t.latestChest, val: latestCmEntry.chest ? `${latestCmEntry.chest} cm` : "-" },
+    { label: t.latestThigh, val: latestCmEntry.thigh ? `${latestCmEntry.thigh} cm` : "-" },
+    { label: t.latestArm, val: latestCmEntry.arm ? `${latestCmEntry.arm} cm` : "-" },
+    { label: t.latestNeck, val: latestCmEntry.neck ? `${latestCmEntry.neck} cm` : "-" }
+  ];
+  const latestGrid = document.getElementById("latestBodyMetricsGrid");
+  if (latestGrid) {
+    latestGrid.innerHTML = metricsCards.map(mc => `
+      <div class="rounded-2xl bg-slate-50 border border-slate-100 p-2.5 text-center">
+        <div class="text-[10px] font-bold text-slate-500 uppercase">${mc.label}</div>
+        <div class="text-sm font-black text-slate-900 mt-0.5">${mc.val}</div>
+      </div>
+    `).join("");
+  }
+
+  const measList = document.getElementById("bodyMeasurementsList");
+  if (measList) {
+    if (sortedMeas.length === 0) {
+      measList.innerHTML = `<p class="text-xs text-slate-400 italic text-center py-3">${t.emptyMeasurements}</p>`;
+    } else {
+      measList.innerHTML = sortedMeas.map(m => {
+        const parts = [];
+        if (m.weight) parts.push(`⚖️ ${m.weight} kg`);
+        if (m.waist) parts.push(`${t.latestWaist}: ${m.waist}cm`);
+        if (m.hips) parts.push(`${t.latestHips}: ${m.hips}cm`);
+        if (m.chest) parts.push(`${t.latestChest}: ${m.chest}cm`);
+        if (m.thigh) parts.push(`${t.latestThigh}: ${m.thigh}cm`);
+        if (m.arm) parts.push(`${t.latestArm}: ${m.arm}cm`);
+        if (m.neck) parts.push(`${t.latestNeck}: ${m.neck}cm`);
+        return `
+          <div class="flex items-center justify-between p-3 rounded-2xl bg-slate-50 border border-slate-100 text-xs gap-2">
+            <div>
+              <div class="font-extrabold text-teal-800">${m.date}</div>
+              <div class="text-slate-700 font-semibold mt-0.5">${parts.join(" • ")}</div>
+            </div>
+            <button onclick="deleteBodyMeasurement('${m.id}')" class="text-rose-500 font-bold px-2">✕</button>
+          </div>
+        `;
+      }).join("");
+    }
+    if (typeof renderProgressCharts === "function") {
+    renderProgressCharts();
+  }
+  }
+
+  const grid = document.getElementById("photosGrid");
+  if (grid) {
+    grid.innerHTML = userData.photos.map((ph, idx) => `
+      <div class="relative rounded-2xl overflow-hidden border border-slate-200 bg-slate-100">
+        <img src="${ph.dataUrl}" alt="${ph.date}" class="w-full h-40 object-cover" />
+        <div class="p-2 bg-white flex items-center justify-between text-[11px] font-bold">
+          <span>${ph.date}</span>
+          <button onclick="deletePhoto(${idx})" class="text-rose-500">✕</button>
+        </div>
+      </div>
+    `).join("");
+  }
+
+  const baBox = document.getElementById("beforeAfterBox");
+  if (baBox) {
+    if (userData.photos.length >= 2) {
+      baBox.classList.remove("hidden");
+      const opts = userData.photos.map((ph, i) => `<option value="${i}">${ph.date}</option>`).join("");
+      const leftSel = document.getElementById("compareLeftSelect");
+      const rightSel = document.getElementById("compareRightSelect");
+      if (leftSel && rightSel) {
+        if (!leftSel.innerHTML) {
+          leftSel.innerHTML = opts;
+          rightSel.innerHTML = opts;
+          leftSel.value = "0";
+          rightSel.value = String(userData.photos.length - 1);
+        } else {
+          leftSel.innerHTML = opts;
+          rightSel.innerHTML = opts;
+          rightSel.value = String(userData.photos.length - 1);
+        }
+        renderBeforeAfter();
+      }
+    } else {
+      baBox.classList.add("hidden");
+    }
+  }
+}
+
+window.handleProgressPhotoUpload = async function (event) {
+  const file = event.target.files?.[0];
+  if (!file) return;
+  const compressedDataUrl = await compressImageToDataUrl(file, 720, 0.78);
+  userData.photos.push({ id: Date.now().toString(), date: selectedDate, dataUrl: compressedDataUrl });
+  await saveUserData(true);
+  renderBodyTab();
+};
+
+window.renderBeforeAfter = function () {
+  const lIdx = Number(document.getElementById("compareLeftSelect")?.value || 0);
+  const rIdx = Number(document.getElementById("compareRightSelect")?.value || 0);
+  if (userData.photos[lIdx]) document.getElementById("compareLeftImg").src = userData.photos[lIdx].dataUrl;
+  if (userData.photos[rIdx]) document.getElementById("compareRightImg").src = userData.photos[rIdx].dataUrl;
+};
+
+window.deletePhoto = async function (idx) {
+  userData.photos.splice(idx, 1);
+  await saveUserData(false);
+  renderBodyTab();
+};
+
+// ==================== 19. GOALS TAB ====================
+window.updateGoalDateLabel = function () {
+  const t = I18N[currentLang];
+  const type = document.getElementById("goalTypeSelect")?.value;
+  const freq = document.getElementById("goalFreqSelect")?.value;
+  const isDeadlineMode = (type === "exercise" || type === "weight" || type === "waist" || freq === "deadline");
+  document.getElementById("lblGoalDate").textContent = isDeadlineMode ? t.goalDateTargetLabel : t.goalDateUntilLabel;
+  document.getElementById("lblGoalDateHint").textContent = isDeadlineMode ? t.goalDateHintDeadline : t.goalDateHintRecurring;
+};
+
+window.openGoalModal = function (goalId = null) {
+  const t = I18N[currentLang];
+  populateExerciseSelect("goalExerciseSelect", "", "");
+  if (goalId) {
+    const g = userData.goals.find(item => String(item.id) === String(goalId));
+    if (!g) return;
+    document.getElementById("goalModalTitle").textContent = t.editGoalModalTitle;
+    document.getElementById("editGoalId").value = String(g.id);
+    document.getElementById("goalTypeSelect").value = g.goalType || "habit";
+    document.getElementById("goalTitleInput").value = g.title || "";
+    document.getElementById("goalFreqSelect").value = g.freq || "daily";
+    document.getElementById("goalDateInput").value = g.targetDate || selectedDate;
+    document.getElementById("goalCounterTargetInput").value = g.targetVal || 10;
+    document.getElementById("goalCounterUnitInput").value = g.unit || "";
+    document.getElementById("goalStartValInput").value = g.startVal ?? "";
+    document.getElementById("goalTargetValInput").value = g.targetVal ?? "";
+    if (g.exercise) document.getElementById("goalExerciseSelect").value = g.exercise;
+    document.getElementById("goalExerciseRepsInput").value = g.targetReps ?? 8;
+    document.getElementById("goalExerciseWeightInput").value = g.targetWeight ?? 40;
+  } else {
+    document.getElementById("goalModalTitle").textContent = t.goalModalTitle;
+    document.getElementById("editGoalId").value = "";
+    document.getElementById("goalTypeSelect").value = "habit";
+    document.getElementById("goalTitleInput").value = "";
+    document.getElementById("goalFreqSelect").value = "daily";
+    document.getElementById("goalDateInput").value = selectedDate;
+    document.getElementById("goalCounterTargetInput").value = 10;
+    document.getElementById("goalCounterUnitInput").value = "";
+    document.getElementById("goalStartValInput").value = "";
+    document.getElementById("goalTargetValInput").value = "";
+    document.getElementById("goalExerciseRepsInput").value = 8;
+    document.getElementById("goalExerciseWeightInput").value = 40;
+  }
+  toggleGoalTypeFields();
+  document.getElementById("goalModal")?.classList.remove("hidden");
+};
+
+window.toggleGoalTypeFields = function () {
+  const type = document.getElementById("goalTypeSelect")?.value;
+  const isNumeric = (type === "weight" || type === "waist");
+  const isCounter = (type === "counter");
+  const isExercise = (type === "exercise");
+  document.getElementById("goalNumericFields")?.classList.toggle("hidden", !isNumeric);
+  document.getElementById("goalCounterFields")?.classList.toggle("hidden", !isCounter);
+  document.getElementById("goalExerciseFields")?.classList.toggle("hidden", !isExercise);
+  document.getElementById("goalFreqWrap")?.classList.toggle("hidden", isExercise);
+  document.getElementById("goalDateWrap")?.classList.toggle("col-span-2", isExercise);
+
+  if (isCounter) {
+    document.getElementById("goalFreqSelect").value = "daily";
+  } else if (isExercise) {
+    document.getElementById("goalFreqSelect").value = "deadline";
+  }
+
+  if (isNumeric && !document.getElementById("editGoalId")?.value) {
+    const sortedMeas = [...userData.bodyMeasurements].sort((a, b) => b.date.localeCompare(a.date));
+    const latestVal = type === "weight"
+      ? sortedMeas.find(m => m.weight)?.weight
+      : sortedMeas.find(m => m.waist)?.waist;
+    if (latestVal) document.getElementById("goalStartValInput").value = latestVal;
+  }
+  updateGoalDateLabel();
+};
+
+window.saveGoal = async function () {
+  const editId = document.getElementById("editGoalId")?.value || "";
+  const goalType = document.getElementById("goalTypeSelect")?.value || "habit";
+  const isNumeric = (goalType === "weight" || goalType === "waist");
+  const isCounter = (goalType === "counter");
+  const isExercise = (goalType === "exercise");
+
+  const selectedExercise = isExercise ? (document.getElementById("goalExerciseSelect")?.value || "") : null;
+  const targetReps = isExercise ? Math.max(1, Number(document.getElementById("goalExerciseRepsInput")?.value || 1)) : null;
+  const targetWeight = isExercise ? Math.max(0, Number(document.getElementById("goalExerciseWeightInput")?.value || 0)) : null;
+
+  let title = (document.getElementById("goalTitleInput")?.value || "").trim();
+  if (!title && isExercise && selectedExercise) {
+    title = `${selectedExercise} (${targetReps} × ${targetWeight} kg)`;
+  }
+  if (!title) return;
+
+  const goalPayload = {
+    id: editId || Date.now().toString(),
+    goalType,
+    title,
+    exercise: selectedExercise,
+    targetReps,
+    targetWeight,
+    startVal: isNumeric ? Number(document.getElementById("goalStartValInput")?.value || 0) : null,
+    targetVal: isNumeric
+      ? Number(document.getElementById("goalTargetValInput")?.value || 0)
+      : (isCounter ? Math.max(1, Number(document.getElementById("goalCounterTargetInput")?.value || 1)) : null),
+    unit: isCounter ? (document.getElementById("goalCounterUnitInput")?.value || "").trim() : null,
+    freq: isExercise ? "deadline" : (isCounter ? "daily" : (document.getElementById("goalFreqSelect")?.value || "daily")),
+    targetDate: document.getElementById("goalDateInput")?.value || selectedDate,
+    completed: false
+  };
+
+  if (editId) {
+    const idx = userData.goals.findIndex(g => String(g.id) === String(editId));
+    if (idx >= 0) {
+      goalPayload.completed = !!userData.goals[idx].completed;
+      userData.goals[idx] = goalPayload;
+    } else {
+      userData.goals.push(goalPayload);
+    }
+  } else {
+    userData.goals.push(goalPayload);
+  }
+
+  await saveUserData(true);
+  closeModal("goalModal");
+  renderProgressTab();
+  renderDashboardTab();
+};
+
+function renderSingleGoalCardHtml(g, compact = false) {
+  const t = I18N[currentLang];
+  const sortedMeas = [...userData.bodyMeasurements].sort((a, b) => b.date.localeCompare(a.date));
+  const editDeleteBtns = !compact ? `
+    <div class="flex items-center gap-1 shrink-0">
+      <button onclick="openGoalModal('${g.id}')" class="px-2 py-1 rounded-lg bg-white border border-slate-200 hover:border-teal-300 text-slate-700 font-bold text-[11px]">✏️ ${t.editBtn}</button>
+      <button onclick="deleteGoalById('${g.id}')" class="px-2 py-1 rounded-lg bg-rose-50 hover:bg-rose-100 text-rose-600 font-bold text-[11px]">✕</button>
+    </div>
+  ` : "";
+
+  if (g.goalType === "exercise") {
+    const prList = computeStrengthPRList();
+    const matchingPr = prList.find(p => p.exercise.toLowerCase() === (g.exercise || "").toLowerCase());
+    const targetWeight = Number(g.targetWeight || 0);
+    const targetReps = Number(g.targetReps || 1);
+    const currentWeight = matchingPr ? matchingPr.weight : 0;
+    const pct = targetWeight > 0
+      ? Math.max(0, Math.min(100, Math.round((currentWeight / targetWeight) * 100)))
+      : (matchingPr && matchingPr.reps >= targetReps ? 100 : 0);
+
+    return `
+      <div class="p-3 rounded-2xl bg-indigo-50/60 border border-indigo-200/80 space-y-2 text-xs">
+        <div class="flex items-center justify-between gap-2">
+          <div class="font-extrabold text-slate-900">🏋️ ${g.title}</div>
+          <div class="flex items-center gap-2">
+            <span class="font-black text-indigo-700">${pct}%</span>
+            ${editDeleteBtns}
+          </div>
+        </div>
+        <div class="w-full h-2 bg-indigo-100 rounded-full overflow-hidden">
+          <div class="h-full bg-indigo-600 rounded-full transition-all" style="width:${pct}%"></div>
+        </div>
+        <div class="flex flex-wrap justify-between gap-1 text-[11px] font-bold text-slate-600">
+          <span>${g.exercise || ""}</span>
+          <span class="text-indigo-800">${t.goalExerciseRepsLabel}: ${targetReps} • ${targetWeight} kg</span>
+          <span>📅 ${g.targetDate || ""}</span>
+        </div>
+      </div>
+    `;
+  }
+
+  if (g.goalType === "weight" || g.goalType === "waist") {
+    const unit = g.goalType === "weight" ? "kg" : "cm";
+    const latestRec = g.goalType === "weight"
+      ? sortedMeas.find(m => m.weight !== null && m.weight !== undefined)
+      : sortedMeas.find(m => m.waist !== null && m.waist !== undefined);
+    const currentVal = latestRec ? Number(g.goalType === "weight" ? latestRec.weight : latestRec.waist) : Number(g.startVal);
+    const startVal = Number(g.startVal || currentVal);
+    const targetVal = Number(g.targetVal || currentVal);
+
+    const totalDiff = Math.abs(targetVal - startVal);
+    let pct = 0;
+    if (totalDiff > 0) {
+      const achieved = targetVal < startVal ? (startVal - currentVal) : (currentVal - startVal);
+      pct = Math.max(0, Math.min(100, Math.round((achieved / totalDiff) * 100)));
+    } else if (currentVal === targetVal) {
+      pct = 100;
+    }
+
+    return `
+      <div class="p-3 rounded-2xl bg-teal-50/60 border border-teal-200/80 space-y-2 text-xs">
+        <div class="flex items-center justify-between gap-2">
+          <div class="font-extrabold text-slate-900">${g.goalType === "weight" ? "⚖️" : "📏"} ${g.title}</div>
+          <div class="flex items-center gap-2">
+            <span class="font-black text-teal-700">${pct}%</span>
+            ${editDeleteBtns}
+          </div>
+        </div>
+        <div class="w-full h-2 bg-teal-100 rounded-full overflow-hidden">
+          <div class="h-full bg-teal-600 rounded-full transition-all" style="width:${pct}%"></div>
+        </div>
+        <div class="flex justify-between text-[11px] font-bold text-slate-600">
+          <span>Start: ${startVal}${unit}</span>
+          <span class="text-teal-800">Nu: ${currentVal}${unit}</span>
+          <span>Doel: ${targetVal}${unit}</span>
+        </div>
+      </div>
+    `;
+  }
+
+  const isDaily = g.freq === "daily";
+  const day = getDayRecord(selectedDate);
+  const dayProg = day.dailyGoalsProgress?.[g.id];
+
+  if (g.goalType === "counter") {
+    const target = Math.max(1, Number(g.targetVal || 1));
+    const current = typeof dayProg === "object" ? Number(dayProg.value || 0) : (dayProg ? target : 0);
+    const pct = Math.min(100, Math.round((current / target) * 100));
+    const isDone = current >= target;
+    return `
+      <div class="p-3 rounded-2xl bg-slate-50 border ${isDone ? "border-emerald-300 bg-emerald-50/40" : "border-slate-200"} space-y-2 text-xs">
+        <div class="flex items-center justify-between gap-2">
+          <div class="font-extrabold text-slate-900">🔢 ${g.title}</div>
+          <div class="flex items-center gap-2">
+            <span class="font-black ${isDone ? "text-emerald-600" : "text-teal-700"}">${current} / ${target} ${g.unit || ""} (${pct}%)</span>
+            ${editDeleteBtns}
+          </div>
+        </div>
+        <div class="w-full h-2 bg-slate-200 rounded-full overflow-hidden">
+          <div class="h-full ${isDone ? "bg-emerald-500" : "bg-teal-600"} rounded-full transition-all" style="width:${pct}%"></div>
+        </div>
+        ${!compact ? `
+          <div class="flex items-center gap-2 pt-0.5">
+            <button onclick="adjustDailyGoalCounterOnDate('${g.id}', -1, ${target})" class="px-2.5 py-1 rounded-lg bg-white border font-extrabold">-1</button>
+            <button onclick="adjustDailyGoalCounterOnDate('${g.id}', 1, ${target})" class="px-3 py-1 rounded-lg bg-teal-600 text-white font-extrabold">+1 ${g.unit || ""}</button>
+          </div>
+        ` : ""}
+      </div>
+    `;
+  }
+
+  const checkedState = isDaily
+    ? (typeof dayProg === "object" ? !!dayProg.done : !!dayProg)
+    : !!g.completed;
+
+  return `
+    <div class="flex items-center justify-between p-3 rounded-2xl bg-slate-50 border border-slate-100 text-xs gap-2">
+      <label class="flex items-center gap-2.5 cursor-pointer min-w-0 flex-1">
+        <input type="checkbox" ${checkedState ? "checked" : ""} onchange="${isDaily ? `toggleDailyGoalDoneOnDate('${g.id}')` : `toggleGoalById('${g.id}')`}" class="rounded text-teal-600 w-4 h-4 shrink-0" />
+        <div class="min-w-0">
+          <div class="font-bold ${checkedState ? "line-through text-slate-400" : "text-slate-900"} truncate">${g.title}</div>
+          <div class="text-[11px] text-slate-500 uppercase font-semibold">${g.freq} • ${g.targetDate || ""}</div>
+        </div>
+      </label>
+      ${editDeleteBtns}
+    </div>
+  `;
+}
+
+function renderProgressTab() {
+  const listEl = document.getElementById("goalsList");
+  if (!listEl) return;
+  listEl.innerHTML = userData.goals.map(g => renderSingleGoalCardHtml(g, false)).join("");
+}
+
+window.toggleGoalById = async function (goalId) {
+  const g = userData.goals.find(item => String(item.id) === String(goalId));
+  if (!g) return;
+  g.completed = !g.completed;
+  await saveUserData(false);
+  renderProgressTab();
+  renderDashboardTab();
+};
+
+window.deleteGoalById = async function (goalId) {
+  userData.goals = userData.goals.filter(item => String(item.id) !== String(goalId));
+  await saveUserData(false);
+  renderProgressTab();
+  renderDashboardTab();
+};
+
+// ==================== 20. JSON BACKUP & UTILITIES ====================
+window.exportJsonBackup = function () {
+  const blob = new Blob([JSON.stringify({ userData, customProducts: Array.from(productsMap.values()).filter(p => p.isCustom) }, null, 2)], { type: "application/json" });
+  const url = URL.createObjectURL(blob);
+  const a = document.createElement("a");
+  a.href = url;
+  a.download = `EMpulse_backup_${selectedDate}.json`;
+  a.click();
+  URL.revokeObjectURL(url);
+};
+
+window.importJsonBackup = async function (event) {
+  const file = event.target.files?.[0];
+  if (!file) return;
+  const text = await file.text();
+  const parsed = JSON.parse(text);
+  if (parsed.userData) {
+    userData = migrateUserData(parsed.userData);
+    await saveUserData(true);
+  }
+  if (Array.isArray(parsed.customProducts)) {
+    for (const p of parsed.customProducts) {
+      await saveProductToSharedCloud({ ...p, category: normalizeCategory(p.category) });
+    }
+  }
+  renderAllViews();
+};
+
+window.closeModal = function (id) {
+  document.getElementById(id)?.classList.add("hidden");
+};
+
+function showToast(msg, bgClass = "bg-slate-900") {
+  const el = document.getElementById("toastBanner");
+  if (!el) return;
+  el.className = `fixed top-4 left-1/2 -translate-x-1/2 z-50 max-w-sm w-[92%] rounded-2xl px-4 py-3 text-xs font-bold text-white shadow-xl flex items-center justify-between gap-2 ${bgClass}`;
+  el.textContent = msg;
+  el.classList.remove("hidden");
+  setTimeout(() => el.classList.add("hidden"), 3400);
+}
+
+function fileToBase64(file) {
+  return new Promise((resolve, reject) => {
+    const reader = new FileReader();
+    reader.onload = () => resolve(String(reader.result).split(",")[1]);
+    reader.onerror = reject;
+    reader.readAsDataURL(file);
+  });
+}
+
+function compressImageToDataUrl(file, maxDim = 720, quality = 0.78) {
+  return new Promise((resolve) => {
+    const img = new Image();
+    const url = URL.createObjectURL(file);
+    img.onload = () => {
+      let { width, height } = img;
+      if (width > maxDim || height > maxDim) {
+        if (width > height) { height = Math.round((height * maxDim) / width); width = maxDim; }
+        else { width = Math.round((width * maxDim) / height); height = maxDim; }
+      }
+      const canvas = document.createElement("canvas");
+      canvas.width = width;
+      canvas.height = height;
+      canvas.getContext("2d").drawImage(img, 0, 0, width, height);
+      URL.revokeObjectURL(url);
+      resolve(canvas.toDataURL("image/jpeg", quality));
+    };
+    img.src = url;
+  });
+}
+
+function getCyclePhaseKeyForDate(dateStr) {
+  if (typeof computeCyclePhaseForDate === "function") {
+    const info = computeCyclePhaseForDate(dateStr);
+    if (!info) return null;
+    const raw = String(info.phaseKey || info.phase || info.name || "").toLowerCase();
+    if (raw.includes("menstru")) return "menstrual";
+    if (raw.includes("follic")) return "follicular";
+    if (raw.includes("ovul")) return "ovulation";
+    if (raw.includes("lute")) return "luteal";
+  }
+  return null;
+}
+
+function setBodyMeasureMode(mode = "both") {
+  const modeInput = document.getElementById("measInputMode");
+  if (modeInput) modeInput.value = mode;
+
+  const weightRow = document.getElementById("measWeightRow");
+  const cmGrid = document.getElementById("measCmGrid");
+  if (weightRow) weightRow.classList.toggle("hidden", mode === "cm");
+  if (cmGrid) cmGrid.classList.toggle("hidden", mode === "weight");
+
+  const activeCls = "py-1.5 rounded-xl text-[11px] font-extrabold bg-white text-teal-700 shadow-2xs";
+  const inactiveCls = "py-1.5 rounded-xl text-[11px] font-bold text-slate-600";
+
+  const bW = document.getElementById("btnModeWeight");
+  const bC = document.getElementById("btnModeCm");
+  const bB = document.getElementById("btnModeBoth");
+  if (bW) bW.className = mode === "weight" ? activeCls : inactiveCls;
+  if (bC) bC.className = mode === "cm" ? activeCls : inactiveCls;
+  if (bB) bB.className = mode === "both" ? activeCls : inactiveCls;
+}
+
+// Roep deze aan bij het openen van bodyMeasurementModal:
+// openBodyMeasurementModal(mode = "both")
+function applyBodyModalMode(mode = "both") {
+  setBodyMeasureMode(mode);
+  if (mode === "weight") {
+    const wEl = document.getElementById("measWeightInput");
+    if (wEl) setTimeout(() => wEl.focus(), 50);
+  } else if (mode === "cm") {
+    const waistEl = document.getElementById("measWaistInput");
+    if (waistEl) setTimeout(() => waistEl.focus(), 50);
+  }
+}
+
+function renderCycleContextHints(refDateStr) {
+  const phase = getCyclePhaseKeyForDate(refDateStr);
+  const t = (typeof I18N !== "undefined" && I18N[currentLang]) ? I18N[currentLang] : I18N.nl;
+
+  // 1. Dagboek cyclus-hint
+  const diaryBanner = document.getElementById("diaryCycleContextBanner");
+  if (diaryBanner) {
+    let msg = "";
+    if (phase === "luteal") msg = t.diaryCycleHintLuteal;
+    else if (phase === "menstrual") msg = t.diaryCycleHintMenstrual;
+    else if (phase === "follicular") msg = t.diaryCycleHintFollicular;
+    else if (phase === "ovulation") msg = t.diaryCycleHintOvulation;
+
+    diaryBanner.textContent = msg;
+    diaryBanner.classList.toggle("hidden", !msg);
+  }
+
+  // 2. Body tab gewichts- & vochtcontext bij luteale fase
+  const bodyCtx = document.getElementById("bodyCycleWeightContext");
+  if (bodyCtx) {
+    const showLutealWeightNote = phase === "luteal";
+    bodyCtx.textContent = showLutealWeightNote ? t.lutealWeightContext : "";
+    bodyCtx.classList.toggle("hidden", !showLutealWeightNote);
+  }
+}
+window.setBodyMeasureMode = setBodyMeasureMode;
+
+function ensureFavoritesArray() {
+  if (!Array.isArray(userData.favoriteMeals)) {
+    userData.favoriteMeals = [];
+  }
+}
+
+window.saveMealSlotAsFavorite = async function (slotIdx) {
+  ensureFavoritesArray();
+  const t = (typeof I18N !== "undefined" && I18N[currentLang]) ? I18N[currentLang] : I18N.nl;
+  const { day } = calculateDayTotals(selectedDate);
+  const items = day?.meals?.[String(slotIdx)] || [];
+  if (!items.length) return;
+
+  const slotName = userData.mealSlots?.[slotIdx] || "Maaltijd";
+  const suggestedName = items.length === 1
+    ? `${slotName}: ${items[0].name}`
+    : `${slotName} (${items.map(i => i.name).slice(0, 2).join(" + ")})`;
+
+  const chosenName = window.prompt(t.favoritePromptName, suggestedName);
+  if (chosenName === null) return;
+  const finalName = chosenName.trim() || suggestedName;
+
+  const favEntry = {
+    id: Date.now().toString(),
+    name: finalName,
+    slotIndex: Number(slotIdx),
+    items: items.map(item => ({
+      productId: item.productId || null,
+      mealPrepId: item.mealPrepId || null,
+      isMealPrep: Boolean(item.isMealPrep),
+      name: item.name,
+      grams: item.grams != null ? Number(item.grams) : null,
+      portions: item.portions != null ? Number(item.portions) : null,
+      kcal: Number(item.kcal || 0),
+      protein: Number(item.protein || 0),
+      carbs: Number(item.carbs || 0),
+      fat: Number(item.fat || 0),
+      fiber: Number(item.fiber || 0),
+      salt: Number(item.salt || 0)
+    }))
+  };
+
+  userData.favoriteMeals.unshift(favEntry);
+  await saveUserData(true);
+  if (typeof showToast === "function") showToast(t.favoriteSavedToast, "success");
+};
+
+window.deleteFavoriteMeal = async function (favId) {
+  ensureFavoritesArray();
+  userData.favoriteMeals = userData.favoriteMeals.filter(f => f.id !== favId);
+  await saveUserData(true);
+  if (typeof renderMealFoodPicker === "function") renderMealFoodPicker();
+};
+
+window.addFavoriteMealToDiary = async function (favId) {
+  ensureFavoritesArray();
+  const t = (typeof I18N !== "undefined" && I18N[currentLang]) ? I18N[currentLang] : I18N.nl;
+  const fav = userData.favoriteMeals.find(f => f.id === favId);
+  if (!fav || !Array.isArray(fav.items) || !fav.items.length) return;
+
+  const slotSelect = document.getElementById("addFoodMealSlotSelect");
+  const targetSlotIdx = slotSelect ? Number(slotSelect.value) : Number(activeMealSlotIndex || 0);
+  const statusEl = document.getElementById("mealConsumptionStatus");
+  const statusVal = statusEl ? statusEl.value : "consumed";
+
+  if (typeof ensureDayEntry === "function") ensureDayEntry(selectedDate);
+  const day = userData.days[selectedDate];
+  const slotKey = String(targetSlotIdx);
+  if (!Array.isArray(day.meals[slotKey])) day.meals[slotKey] = [];
+
+  fav.items.forEach(srcItem => {
+    day.meals[slotKey].push({
+      ...srcItem,
+      status: statusVal,
+      deductedFromStock: false,
+      deductedLocation: null
+    });
+  });
+
+  await saveUserData(true);
+  closeModal("addFoodModal");
+  if (typeof renderDiaryTab === "function") renderDiaryTab();
+  if (typeof renderDashboardTab === "function") renderDashboardTab();
+  if (typeof showToast === "function") showToast(t.favoriteAddedToast, "success");
+};
+
+function renderFavoritesPickerList() {
+  ensureFavoritesArray();
+  const listEl = document.getElementById("mealFoodPickerList");
+  if (!listEl) return;
+  const t = (typeof I18N !== "undefined" && I18N[currentLang]) ? I18N[currentLang] : I18N.nl;
+
+  if (!userData.favoriteMeals.length) {
+    listEl.innerHTML = `<p class="text-xs text-slate-400 italic text-center py-6">${t.emptyFavorites}</p>`;
+    return;
+  }
+
+  listEl.innerHTML = userData.favoriteMeals.map(fav => {
+    const items = fav.items || [];
+    const totKcal = Math.round(items.reduce((s, x) => s + Number(x.kcal || 0), 0));
+    const totProt = items.reduce((s, x) => s + Number(x.protein || 0), 0).toFixed(1);
+    const detailNames = items.map(i => `${i.name} (${i.isMealPrep ? `${i.portions || 1} ${t.portionsUnit}` : `${i.grams}g`})`).join(" • ");
+
+    return `
+      <div class="rounded-2xl bg-slate-50 border border-slate-200 p-3 flex items-start justify-between gap-2">
+        <div class="min-w-0 flex-1">
+          <div class="font-extrabold text-xs text-slate-900 truncate">⭐ ${fav.name}</div>
+          <div class="text-[11px] font-bold text-teal-700 mt-0.5">
+            ${t.favoriteItemsSummary.replace("{0}", items.length).replace("{1}", totKcal).replace("{2}", totProt)}
+          </div>
+          <div class="text-[11px] text-slate-500 mt-1 leading-snug">${detailNames}</div>
+        </div>
+        <div class="flex items-center gap-1.5 shrink-0">
+          <button type="button" onclick="addFavoriteMealToDiary('${fav.id}')" class="px-2.5 py-1.5 rounded-xl bg-teal-600 hover:bg-teal-700 text-white text-xs font-extrabold shadow">
+            ${t.addFavoriteNowBtn}
+          </button>
+          <button type="button" onclick="deleteFavoriteMeal('${fav.id}')" class="p-1.5 rounded-xl text-rose-500 hover:bg-rose-50 text-xs font-bold">✕</button>
+        </div>
+      </div>
+    `;
+  }).join("");
+}
+let activeChartTab = "weight";
+const chartInstances = {
+  weight: null,
+  cm: null,
+  pr: null
+};
+
+const cyclePhaseColors = {
+  menstrual: "rgba(244, 63, 94, 0.14)",
+  follicular: "rgba(14, 165, 233, 0.14)",
+  ovulation: "rgba(245, 158, 11, 0.16)",
+  luteal: "rgba(99, 102, 241, 0.15)"
+};
+
+const cyclePhaseBackgroundPlugin = {
+  id: "cyclePhaseBackground",
+  beforeDatasetsDraw(chart, args, pluginOptions) {
+    const phases = pluginOptions?.phases || [];
+    if (!phases.length) return;
+    const { ctx, chartArea, scales } = chart;
+    if (!chartArea || !scales?.x) return;
+
+    ctx.save();
+    const xScale = scales.x;
+    const count = phases.length;
+
+    for (let i = 0; i < count; i++) {
+      const phase = phases[i];
+      if (!phase || !cyclePhaseColors[phase]) continue;
+
+      const centerX = xScale.getPixelForValue(i);
+      const prevCenter = i > 0 ? xScale.getPixelForValue(i - 1) : null;
+      const nextCenter = i < count - 1 ? xScale.getPixelForValue(i + 1) : null;
+
+      const left = prevCenter !== null ? (prevCenter + centerX) / 2 : chartArea.left;
+      const right = nextCenter !== null ? (centerX + nextCenter) / 2 : chartArea.right;
+
+      ctx.fillStyle = cyclePhaseColors[phase];
+      ctx.fillRect(left, chartArea.top, Math.max(1, right - left), chartArea.bottom - chartArea.top);
+    }
+    ctx.restore();
+  }
+};
+
+function destroyChartInstance(key) {
+  if (chartInstances[key]) {
+    chartInstances[key].destroy();
+    chartInstances[key] = null;
+  }
+}
+
+window.setActiveChartTab = function (tabKey) {
+  activeChartTab = tabKey;
+
+  const activeCls = "px-2.5 py-1.5 rounded-xl text-[11px] font-extrabold bg-white text-teal-700 shadow-2xs";
+  const inactiveCls = "px-2.5 py-1.5 rounded-xl text-[11px] font-bold text-slate-600";
+
+  const bW = document.getElementById("btnChartTabWeight");
+  const bC = document.getElementById("btnChartTabCm");
+  const bP = document.getElementById("btnChartTabPr");
+  if (bW) bW.className = tabKey === "weight" ? activeCls : inactiveCls;
+  if (bC) bC.className = tabKey === "cm" ? activeCls : inactiveCls;
+  if (bP) bP.className = tabKey === "pr" ? activeCls : inactiveCls;
+
+  document.getElementById("chartPanelWeight")?.classList.toggle("hidden", tabKey !== "weight");
+  document.getElementById("chartPanelCm")?.classList.toggle("hidden", tabKey !== "cm");
+  document.getElementById("chartPanelPr")?.classList.toggle("hidden", tabKey !== "pr");
+
+  renderProgressCharts();
+};
+
+function collectPrSeriesByExercise() {
+  const byExercise = new Map();
+
+  const addPoint = (exerciseName, dateStr, val) => {
+    const cleanName = String(exerciseName || "").trim();
+    const num = Number(val);
+    if (!cleanName || !Number.isFinite(num) || num <= 0) return;
+    if (!byExercise.has(cleanName)) byExercise.set(cleanName, []);
+    byExercise.get(cleanName).push({
+      date: dateStr || "",
+      value: num
+    });
+  };
+
+  (userData?.workouts || []).forEach(w => {
+    if (!w || !w.exercise) return;
+    const meta = typeof getExerciseMeta === "function" ? getExerciseMeta(w.exercise) : null;
+    if (w.isCardio || meta?.type === "Cardio") return;
+
+    let sessionMaxWeight = 0;
+    if (Array.isArray(w.setsDetail) && w.setsDetail.length > 0) {
+      sessionMaxWeight = w.setsDetail.reduce(
+        (maxKg, s) => Math.max(maxKg, Number(s?.weight || 0)),
+        0
+      );
+    }
+    if (!sessionMaxWeight) {
+      sessionMaxWeight = Number(w.weight || 0);
+    }
+
+    addPoint(w.exercise, w.date || "", sessionMaxWeight);
+  });
+
+  const sortedMap = new Map();
+  const sortedNames = Array.from(byExercise.keys()).sort((a, b) =>
+    a.localeCompare(b, currentLang === "nl" ? "nl" : "en", { sensitivity: "base" })
+  );
+
+  for (const name of sortedNames) {
+    const pts = byExercise.get(name) || [];
+    pts.sort((a, b) => (a.date || "").localeCompare(b.date || ""));
+    sortedMap.set(name, pts);
+  }
+
+  return sortedMap;
+}
+
+function renderProgressCharts() {
+  if (typeof Chart === "undefined") return;
+  const t = (typeof I18N !== "undefined" && I18N[currentLang]) ? I18N[currentLang] : I18N.nl;
+
+  // Labels & legend
+  const secTitle = document.getElementById("lblChartsSectionTitle");
+  if (secTitle) secTitle.textContent = t.chartsSectionTitle;
+  const bW = document.getElementById("btnChartTabWeight");
+  const bC = document.getElementById("btnChartTabCm");
+  const bP = document.getElementById("btnChartTabPr");
+  if (bW) bW.textContent = t.chartTabWeight;
+  if (bC) bC.textContent = t.chartTabCm;
+  if (bP) bP.textContent = t.chartTabPr;
+
+  const setTxt = (id, val) => {
+    const el = document.getElementById(id);
+    if (el) el.textContent = val;
+  };
+  setTxt("lblLegendMenstrual", t.cycleLegendMenstrual);
+  setTxt("lblLegendFollicular", t.cycleLegendFollicular);
+  setTxt("lblLegendOvulation", t.cycleLegendOvulation);
+  setTxt("lblLegendLuteal", t.cycleLegendLuteal);
+  setTxt("lblSelectCmMetric", t.selectCmMetric);
+  setTxt("lblSelectPrExercise", t.selectPrExercise);
+
+  // Dropdown-opties voor omtrekmaten vertalen met behoud van huidige selectie
+  const cmSelectEl = document.getElementById("cmMetricSelect");
+  let metricKey = "waist";
+  if (cmSelectEl) {
+    const prevMetric = cmSelectEl.value || "waist";
+    const cmOptions = [
+      { value: "waist", label: t.cmOptWaist || "Taille (cm)" },
+      { value: "hips", label: t.cmOptHips || "Heupen (cm)" },
+      { value: "chest", label: t.cmOptChest || "Borst (cm)" },
+      { value: "thigh", label: t.cmOptThigh || "Bovenbeen (cm)" },
+      { value: "arm", label: t.cmOptArm || "Bovenarm (cm)" },
+      { value: "neck", label: t.cmOptNeck || "Nek (cm)" }
+    ];
+    cmSelectEl.innerHTML = cmOptions
+      .map(opt => `<option value="${opt.value}">${opt.label}</option>`)
+      .join("");
+    const hasPrev = cmOptions.some(opt => opt.value === prevMetric);
+    cmSelectEl.value = hasPrev ? prevMetric : "waist";
+    metricKey = cmSelectEl.value;
+    cmSelectEl.onchange = () => renderProgressCharts();
+  }
+
+  const sortedMeas = [...(userData?.bodyMeasurements || [])].sort((a, b) => a.date.localeCompare(b.date));
+
+  // 1. Gewicht + cyclusfase achtergrond
+  const wCanvas = document.getElementById("weightCycleChartCanvas");
+  const wEmpty = document.getElementById("weightChartEmptyMsg");
+  const weightEntries = sortedMeas.filter(m => m.weight != null && m.weight !== "" && Number(m.weight) > 0);
+  if (wCanvas && wEmpty) {
+    if (weightEntries.length < 2) {
+      destroyChartInstance("weight");
+      wCanvas.classList.add("hidden");
+      wEmpty.textContent = t.noChartData;
+      wEmpty.classList.remove("hidden");
+    } else {
+      wEmpty.classList.add("hidden");
+      wCanvas.classList.remove("hidden");
+      const labels = weightEntries.map(m => m.date);
+      const values = weightEntries.map(m => Number(m.weight));
+      const phases = typeof getCyclePhaseKeyForDate === "function"
+        ? weightEntries.map(m => getCyclePhaseKeyForDate(m.date))
+        : [];
+
+      destroyChartInstance("weight");
+      chartInstances.weight = new Chart(wCanvas, {
+        type: "line",
+        data: {
+          labels,
+          datasets: [{
+            label: "kg",
+            data: values,
+            borderColor: "#0d9488",
+            backgroundColor: "#0d9488",
+            borderWidth: 2.5,
+            pointRadius: 3.5,
+            tension: 0.25
+          }]
+        },
+        options: {
+          responsive: true,
+          maintainAspectRatio: false,
+          plugins: {
+            legend: { display: false },
+            cyclePhaseBackground: { phases }
+          },
+          scales: {
+            y: { ticks: { callback: v => `${v} kg` } }
+          }
+        },
+        plugins: [cyclePhaseBackgroundPlugin]
+      });
+    }
+  }
+
+  // 2. Omtrekmaten (cm)
+  const cmCanvas = document.getElementById("cmProgressChartCanvas");
+  const cmEmpty = document.getElementById("cmChartEmptyMsg");
+
+  const metricAliases = {
+    waist: ["waist", "taille"],
+    hips: ["hips", "heupen"],
+    chest: ["chest", "borst"],
+    thigh: ["thigh", "bovenbeen", "leg"],
+    arm: ["arm", "bovenarm"],
+    neck: ["neck", "nek"]
+  };
+
+  const getCmVal = (m, key) => {
+    const keys = metricAliases[key] || [key];
+    for (const k of keys) {
+      const n = Number(m?.[k]);
+      if (m?.[k] != null && m?.[k] !== "" && Number.isFinite(n) && n > 0) {
+        return n;
+      }
+    }
+    return null;
+  };
+
+  const cmEntries = sortedMeas.filter(m => getCmVal(m, metricKey) !== null);
+  if (cmCanvas && cmEmpty) {
+    if (cmEntries.length < 2) {
+      destroyChartInstance("cm");
+      cmCanvas.classList.add("hidden");
+      cmEmpty.textContent = t.noChartData;
+      cmEmpty.classList.remove("hidden");
+    } else {
+      cmEmpty.classList.add("hidden");
+      cmCanvas.classList.remove("hidden");
+      destroyChartInstance("cm");
+      chartInstances.cm = new Chart(cmCanvas, {
+        type: "line",
+        data: {
+          labels: cmEntries.map(m => m.date),
+          datasets: [{
+            label: "cm",
+            data: cmEntries.map(m => getCmVal(m, metricKey)),
+            borderColor: "#0284c7",
+            backgroundColor: "#0284c7",
+            borderWidth: 2.5,
+            pointRadius: 3.5,
+            tension: 0.25
+          }]
+        },
+        options: {
+          responsive: true,
+          maintainAspectRatio: false,
+          plugins: { legend: { display: false } },
+          scales: {
+            y: { ticks: { callback: v => `${v} cm` } }
+          }
+        }
+      });
+    }
+  }
+
+  // 3. PR Progressie
+  const prCanvas = document.getElementById("prProgressChartCanvas");
+  const prEmpty = document.getElementById("prChartEmptyMsg");
+  const prSelect = document.getElementById("prExerciseSelect");
+  const prMap = collectPrSeriesByExercise();
+  const exerciseNames = Array.from(prMap.keys());
+
+  if (prSelect) {
+    const prevVal = prSelect.value;
+    prSelect.innerHTML = exerciseNames.length
+      ? exerciseNames.map(name => `<option value="${name}">${name}</option>`).join("")
+      : `<option value="">-</option>`;
+    if (prevVal && exerciseNames.includes(prevVal)) {
+      prSelect.value = prevVal;
+    }
+    prSelect.onchange = () => renderProgressCharts();
+  }
+
+  const chosenEx = prSelect?.value || exerciseNames[0] || "";
+  const prPts = chosenEx ? (prMap.get(chosenEx) || []) : [];
+
+  if (prCanvas && prEmpty) {
+    if (prPts.length < 2) {
+      destroyChartInstance("pr");
+      prCanvas.classList.add("hidden");
+      prEmpty.textContent = t.noChartData;
+      prEmpty.classList.remove("hidden");
+    } else {
+      prEmpty.classList.add("hidden");
+      prCanvas.classList.remove("hidden");
+      destroyChartInstance("pr");
+      chartInstances.pr = new Chart(prCanvas, {
+        type: "line",
+        data: {
+          labels: prPts.map(p => p.date || "#"),
+          datasets: [{
+            label: chosenEx,
+            data: prPts.map(p => p.value),
+            borderColor: "#d97706",
+            backgroundColor: "#d97706",
+            borderWidth: 2.5,
+            pointRadius: 4,
+            tension: 0.2
+          }]
+        },
+        options: {
+          responsive: true,
+          maintainAspectRatio: false,
+          plugins: { legend: { display: false } },
+          scales: {
+            y: { ticks: { callback: v => `${v} kg` } }
+          }
+        }
+      });
+    }
+  }
+}
+
+window.renderProgressCharts = renderProgressCharts;
+
+// Start app
+initApp();
