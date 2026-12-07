@@ -3429,6 +3429,12 @@ function getChallengeTxt() {
 
 function getChallengeMetricMeta(metricType) {
   const tx = getChallengeTxt();
+  const metricOptions = ["steps", "distance_km", "duration_min"]
+  .map((mType) => {
+    const m = getChallengeMetricMeta(mType);
+    return `<option value="${escapeHtml(mType)}">${escapeHtml(m.label)} (${escapeHtml(m.unit)})</option>`;
+  })
+  .join("");
   switch (metricType) {
     case "steps":
       return {
