@@ -1,0 +1,48 @@
+name: Push test naar productie
+
+on:
+  workflow_dispatch:
+    inputs:
+      commit_message:
+        description: "Commitbericht voor productie"
+        required: true
+        default: "Release vanuit testomgeving"
+
+jobs:
+  promote:
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout test repository
+        uses: actions/checkout@v4
+        with:
+          path: test-repo
+          fetch-depth: 0
+
+      - name: Checkout productie repository
+        uses: actions/checkout@v4
+        with:
+          repository: edithcallens/EMpulse
+          token: ${{ secrets.PROD_REPO_TOKEN }}
+          path: prod-repo
+          fetch-depth: 0
+
+      - name: Synchroniseer bestanden naar productie
+        run: |
+          rsync -av --delete \
+            --exclude='.git/' \
+            --exclude='.github/' \
+            --exclude='config/firebase.js'
+            test-repo/ prod-repo/
+
+      - name: Commit en push naar productie
+        working-directory: prod-repo
+        run: |
+          git config user.name "github-actions[bot]"
+          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+          git add -A
+          if git diff --staged --quiet; then
+            echo "Geen wijzigingen om naar productie te pushen."
+          else
+            git commit -m "${{ inputs.commit_message }}"
+            git push origin main
+          fi
