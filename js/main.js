@@ -4309,9 +4309,7 @@ window.renderChallengesSection = function () {
           <div>
             <label class="block text-[11px] font-bold text-slate-600 mb-1">${escapeHtml(tx.metricLabel || "")}</label>
             <select id="newChallengeMetricSelect" class="w-full px-2.5 py-1.5 rounded-xl bg-white border border-slate-200 text-xs font-bold">
-              <option value="steps">${escapeHtml(tx.metricStepsLabel)} (${escapeHtml(tx.metricStepsUnit)})</option>
-              <option value="distance_km">${escapeHtml(tx.metricDistanceLabel)} (${escapeHtml(tx.metricDistanceUnit)})</option>
-              <option value="duration_min">${escapeHtml(tx.metricDurationLabel)} (${escapeHtml(tx.metricDurationUnit)})</option>
+                ${metricOptions}
             </select>
           </div>
         </div>
