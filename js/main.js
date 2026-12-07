@@ -3771,13 +3771,22 @@ window.logFullWorkoutRoutine = async function (routineId) {
   else showToast(I18N[currentLang].toastRoutineLogged, "bg-emerald-600");
 };
 
+function ensureChallengesInitialized() {
+    if (!Array.isArray(userData.challenges)) {
+        userData.challenges = [];
+    }
+    if (userData.challenges.length === 0 && Array.isArray(DEFAULT_CHALLENGES)) {
+        userData.challenges = JSON.parse(JSON.stringify(DEFAULT_CHALLENGES));
+    }
+}
 function renderSportTab() {
   const t = I18N[currentLang];
   const sportTitleEl = document.getElementById("lblSportTitle");
   if (sportTitleEl) sportTitleEl.textContent = `${t.sportTitle} (${selectedDate})`;
   populateExerciseFilterDropdowns();
   renderExerciseDatabaseList();
-
+  ensureChallengesInitialized();
+  renderChallengesSection();
   const routinesEl = document.getElementById("workoutRoutinesList");
   if (routinesEl) {
     if (!userData.workoutRoutines || userData.workoutRoutines.length === 0) {
@@ -3901,7 +3910,74 @@ function getChallengeMetricMeta(metricType) {
       };
   }
 }
+function ensureChallengesInitialized() {
+    if (!Array.isArray(userData.challenges)) {
+        userData.challenges = [];
+    }
+    if (userData.challenges.length === 0 && Array.isArray(DEFAULT_CHALLENGES)) {
+        userData.challenges = JSON.parse(JSON.stringify(DEFAULT_CHALLENGES));
+    }
+}
 
+function renderChallengesSection() {
+    const container = document.getElementById('challengesSectionContainer');
+    if (!container) return;
+
+    ensureChallengesInitialized();
+    const challenges = userData.challenges || [];
+
+    if (challenges.length === 0) {
+        container.innerHTML = '';
+        return;
+    }
+
+    const cardsHtml = challenges.map(ch => {
+        const title = escapeHtml(ch.title || ch.name || 'Challenge');
+        const unit = escapeHtml(ch.unit || '');
+        const current = parseFloat(ch.current ?? ch.progress ?? 0) || 0;
+        const target = parseFloat(ch.target ?? ch.goal ?? 0) || 0;
+        const pct = target > 0 ? Math.min(100, Math.round((current / target) * 100)) : 0;
+        const statusText = ch.completed || (target > 0 && current >= target)
+            ? 'Voltooid'
+            : `${current}${unit ? ` ${unit}` : ''}${target > 0 ? ` / ${target}${unit ? ` ${unit}` : ''}` : ''}`;
+
+        return `
+            <div class="p-4 rounded-2xl bg-white border border-slate-200 shadow-sm space-y-2.5">
+                <div class="flex items-start justify-between gap-2">
+                    <div>
+                        <h4 class="font-semibold text-slate-800 text-sm">${title}</h4>
+                        ${ch.description ? `<p class="text-xs text-slate-500 mt-0.5">${escapeHtml(ch.description)}</p>` : ''}
+                    </div>
+                    <span class="text-xs font-semibold px-2.5 py-1 rounded-full bg-emerald-50 text-emerald-700 whitespace-nowrap">
+                        ${pct}%
+                    </span>
+                </div>
+
+                <div class="w-full h-2 rounded-full bg-slate-100 overflow-hidden">
+                    <div class="h-full rounded-full bg-emerald-500 transition-all duration-300" style="width: ${pct}%"></div>
+                </div>
+
+                <div class="flex items-center justify-between text-xs text-slate-500">
+                    <span>${escapeHtml(statusText)}</span>
+                    <button type="button" onclick="openWorkoutModalForChallenge('${escapeHtml(ch.id)}')" class="font-medium text-emerald-700 hover:underline">
+                        + Log sessie
+                    </button>
+                </div>
+            </div>
+        `;
+    }).join('');
+
+    container.innerHTML = `
+        <div class="space-y-3">
+            <div class="flex items-center justify-between">
+                <h3 class="text-sm font-bold uppercase tracking-wider text-slate-600">Challenges</h3>
+            </div>
+            <div class="grid grid-cols-1 md:grid-cols-2 gap-3">
+                ${cardsHtml}
+            </div>
+        </div>
+    `;
+}
 function getChallengeStats(challenge) {
   const logs = (userData.workouts || []).filter((w) => w.challengeId === challenge.id);
   if (!logs.length) {
