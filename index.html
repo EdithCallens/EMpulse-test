@@ -164,8 +164,10 @@
       <div id="dashboardWidgetsContainer" class="space-y-3.5"></div>
     </div>
 
-    <!-- TAB 1: DIARY & MACROS -->
+  <!-- TAB 1: DIARY & MACROS -->
     <div id="tabDiary" class="hidden space-y-4">
+      <div id="diaryCycleContextBanner" class="hidden rounded-2xl border border-rose-200/80 bg-rose-50/70 px-4 py-3 text-sm text-slate-700"></div>
+
       <section class="bg-white rounded-3xl p-5 card-shadow border border-slate-100 space-y-4">
         <div class="flex items-center justify-between">
           <div>
@@ -226,11 +228,11 @@
 
         <div class="flex flex-wrap items-center justify-between gap-2 pt-2 border-t border-slate-100">
           <div class="flex items-center gap-2">
-            <button onclick="adjustWater(-250)" class="w-8 h-8 rounded-xl bg-sky-50 text-sky-700 font-bold border border-sky-200">-</button>
+            <button type="button" onclick="adjustWater(-250)" class="w-8 h-8 rounded-xl bg-sky-50 text-sky-700 font-bold border border-sky-200">-</button>
             <span id="waterDisplay" class="text-xs font-extrabold text-sky-700 bg-sky-50 px-3 py-1.5 rounded-xl border border-sky-200">💧 0 ml</span>
-            <button onclick="adjustWater(250)" class="w-8 h-8 rounded-xl bg-sky-500 text-white font-bold shadow-sm">+250</button>
+            <button type="button" onclick="adjustWater(250)" class="w-8 h-8 rounded-xl bg-sky-500 text-white font-bold shadow-sm">+250</button>
           </div>
-          <button onclick="openScannerModal()" class="px-3.5 py-2 rounded-xl bg-gradient-to-r from-teal-600 to-emerald-600 text-white text-xs font-bold shadow flex items-center gap-1.5">
+          <button type="button" onclick="openScannerModal()" class="px-3.5 py-2 rounded-xl bg-gradient-to-r from-teal-600 to-emerald-600 text-white text-xs font-bold shadow flex items-center gap-1.5">
             <span>📸</span> <span id="btnAiScanner"></span>
           </button>
         </div>
@@ -1094,37 +1096,57 @@
     </div>
   </div>
 
-  <!-- 9. BODY MEASUREMENT (WEIGHT & CM) MODAL -->
-  <div id="bodyMeasurementModal" class="hidden fixed inset-0 z-50 bg-slate-900/60 backdrop-blur-xs flex items-end sm:items-center justify-center p-0 sm:p-4">
-    <div class="bg-white w-full max-w-lg rounded-t-3xl sm:rounded-3xl p-5 max-h-[92vh] overflow-y-auto space-y-4 shadow-2xl">
-      <div class="flex items-center justify-between">
-        <h3 id="bodyMeasureModalTitle" class="font-extrabold text-slate-900 text-base"></h3>
-        <button onclick="closeModal('bodyMeasurementModal')" class="w-8 h-8 rounded-full bg-slate-100 text-slate-600 font-bold">✕</button>
-      </div>
-
-      <div class="grid grid-cols-2 gap-2.5">
-        <div>
-          <label id="lblMeasDate" class="block text-[11px] font-bold text-slate-600 mb-1"></label>
-          <input type="date" id="measDateInput" class="w-full px-3 py-2 rounded-xl bg-slate-100 text-xs font-bold" />
-        </div>
-        <div>
-          <label id="lblMeasWeight" class="block text-[11px] font-bold text-teal-700 mb-1"></label>
-          <input type="number" step="0.1" id="measWeightInput" placeholder="72.5" class="w-full px-3 py-2 rounded-xl bg-teal-50 border border-teal-200 text-sm font-extrabold" />
-        </div>
-      </div>
-
-      <div class="grid grid-cols-2 sm:grid-cols-3 gap-2.5">
-        <div><label id="lblMeasWaist" class="block text-[11px] font-bold text-slate-600 mb-1"></label><input type="number" step="0.5" id="measWaistInput" class="w-full px-3 py-2 rounded-xl bg-slate-100 text-sm font-bold" /></div>
-        <div><label id="lblMeasHips" class="block text-[11px] font-bold text-slate-600 mb-1"></label><input type="number" step="0.5" id="measHipsInput" class="w-full px-3 py-2 rounded-xl bg-slate-100 text-sm font-bold" /></div>
-        <div><label id="lblMeasChest" class="block text-[11px] font-bold text-slate-600 mb-1"></label><input type="number" step="0.5" id="measChestInput" class="w-full px-3 py-2 rounded-xl bg-slate-100 text-sm font-bold" /></div>
-        <div><label id="lblMeasThigh" class="block text-[11px] font-bold text-slate-600 mb-1"></label><input type="number" step="0.5" id="measThighInput" class="w-full px-3 py-2 rounded-xl bg-slate-100 text-sm font-bold" /></div>
-        <div><label id="lblMeasArm" class="block text-[11px] font-bold text-slate-600 mb-1"></label><input type="number" step="0.5" id="measArmInput" class="w-full px-3 py-2 rounded-xl bg-slate-100 text-sm font-bold" /></div>
-        <div><label id="lblMeasNeck" class="block text-[11px] font-bold text-slate-600 mb-1"></label><input type="number" step="0.5" id="measNeckInput" class="w-full px-3 py-2 rounded-xl bg-slate-100 text-sm font-bold" /></div>
-      </div>
-
-      <button onclick="saveBodyMeasurement()" class="w-full py-3 rounded-2xl bg-teal-600 text-white font-bold text-sm shadow" id="btnSaveBodyMeasure"></button>
+ <!-- 9. BODY MEASUREMENT (WEIGHT & CM) MODAL -->
+<div id="bodyMeasurementModal" class="hidden fixed inset-0 z-50 bg-slate-900/60 backdrop-blur-xs flex items-end sm:items-center justify-center p-0 sm:p-4">
+  <div class="bg-white w-full max-w-lg rounded-t-3xl sm:rounded-3xl p-5 max-h-[92vh] overflow-y-auto space-y-4 shadow-2xl">
+    <div class="flex items-center justify-between">
+      <h3 id="bodyMeasureModalTitle" class="font-extrabold text-slate-900 text-base"></h3>
+      <button type="button" onclick="closeModal('bodyMeasurementModal')" class="w-8 h-8 rounded-full bg-slate-100 text-slate-600 font-bold">✕</button>
     </div>
+
+    <input type="hidden" id="measInputMode" value="both" />
+
+    <!-- Moduskeuze: alleen gewicht, alleen cm, of beide -->
+    <div class="grid grid-cols-3 gap-2 bg-slate-100 p-1 rounded-xl">
+      <button type="button" id="btnModeWeight" onclick="setBodyMeasureMode('weight')"
+        class="py-2 px-2 rounded-lg text-xs font-semibold transition bg-white text-slate-900 shadow-sm">
+        + Gewicht
+      </button>
+      <button type="button" id="btnModeCm" onclick="setBodyMeasureMode('cm')"
+        class="py-2 px-2 rounded-lg text-xs font-semibold transition text-slate-600 hover:text-slate-900">
+        + Centimeters
+      </button>
+      <button type="button" id="btnModeBoth" onclick="setBodyMeasureMode('both')"
+        class="py-2 px-2 rounded-lg text-xs font-semibold transition text-slate-600 hover:text-slate-900">
+        Beide
+      </button>
+    </div>
+
+    <!-- Datum + Gewicht -->
+    <div class="grid grid-cols-2 gap-2.5">
+      <div>
+        <label id="lblMeasDate" class="block text-[11px] font-bold text-slate-600 mb-1"></label>
+        <input type="date" id="measDateInput" class="w-full px-3 py-2 rounded-xl bg-slate-100 text-xs font-bold" />
+      </div>
+      <div id="measWeightRow">
+        <label id="lblMeasWeight" class="block text-[11px] font-bold text-teal-700 mb-1"></label>
+        <input type="number" step="0.1" id="measWeightInput" placeholder="72.5" class="w-full px-3 py-2 rounded-xl bg-teal-50 border border-teal-200 text-sm font-extrabold" />
+      </div>
+    </div>
+
+    <!-- Omtrekmaten (cm) -->
+    <div id="measCmGrid" class="grid grid-cols-2 sm:grid-cols-3 gap-2.5">
+      <div><label id="lblMeasWaist" class="block text-[11px] font-bold text-slate-600 mb-1"></label><input type="number" step="0.5" id="measWaistInput" class="w-full px-3 py-2 rounded-xl bg-slate-100 text-sm font-bold" /></div>
+      <div><label id="lblMeasHips" class="block text-[11px] font-bold text-slate-600 mb-1"></label><input type="number" step="0.5" id="measHipsInput" class="w-full px-3 py-2 rounded-xl bg-slate-100 text-sm font-bold" /></div>
+      <div><label id="lblMeasChest" class="block text-[11px] font-bold text-slate-600 mb-1"></label><input type="number" step="0.5" id="measChestInput" class="w-full px-3 py-2 rounded-xl bg-slate-100 text-sm font-bold" /></div>
+      <div><label id="lblMeasThigh" class="block text-[11px] font-bold text-slate-600 mb-1"></label><input type="number" step="0.5" id="measThighInput" class="w-full px-3 py-2 rounded-xl bg-slate-100 text-sm font-bold" /></div>
+      <div><label id="lblMeasArm" class="block text-[11px] font-bold text-slate-600 mb-1"></label><input type="number" step="0.5" id="measArmInput" class="w-full px-3 py-2 rounded-xl bg-slate-100 text-sm font-bold" /></div>
+      <div><label id="lblMeasNeck" class="block text-[11px] font-bold text-slate-600 mb-1"></label><input type="number" step="0.5" id="measNeckInput" class="w-full px-3 py-2 rounded-xl bg-slate-100 text-sm font-bold" /></div>
+    </div>
+
+    <button type="button" onclick="saveBodyMeasurement()" class="w-full py-3 rounded-2xl bg-teal-600 text-white font-bold text-sm shadow" id="btnSaveBodyMeasure"></button>
   </div>
+</div>
 
   <!-- 10. MENSTRUAL CYCLE LOG MODAL -->
   <div id="cycleModal" class="hidden fixed inset-0 z-50 bg-slate-900/60 backdrop-blur-xs flex items-end sm:items-center justify-center p-0 sm:p-4">
