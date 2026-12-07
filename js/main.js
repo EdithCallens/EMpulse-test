@@ -3870,25 +3870,39 @@ function renderSportTab() {
   }).join("");
 }
 
-// Hulpfunctie: label & eenheid per metricType
+// ==================== CHALLENGES (NL / EN via I18N) ====================
+function getChallengeTxt() {
+  const lang = typeof currentLang !== "undefined" && currentLang === "en" ? "en" : "nl";
+  return (typeof I18N !== "undefined" && I18N?.[lang]?.challenges) || {};
+}
+
 function getChallengeMetricMeta(metricType) {
+  const tx = getChallengeTxt();
   switch (metricType) {
     case "steps":
-      return { label: "Trappen / treden", unit: "trappen", field: "steps" };
+      return {
+        label: tx.metricStepsLabel || "Trappen / treden",
+        unit: tx.metricStepsUnit || "trappen",
+        field: "steps"
+      };
     case "distance_km":
-      return { label: "Afstand", unit: "km", field: "distanceKm" };
+      return {
+        label: tx.metricDistanceLabel || "Afstand",
+        unit: tx.metricDistanceUnit || "km",
+        field: "distanceKm"
+      };
     case "duration_min":
     default:
-      return { label: "Duur", unit: "min", field: "durationMinutes" };
+      return {
+        label: tx.metricDurationLabel || "Duur",
+        unit: tx.metricDurationUnit || "min",
+        field: "durationMinutes"
+      };
   }
 }
 
-// Bereken het PR en aantal pogingen voor één challenge
 function getChallengeStats(challenge) {
-  const logs = (userData.workoutLogs || []).filter(
-    (log) => log.challengeId === challenge.id
-  );
-
+  const logs = (userData.workouts || []).filter((w) => w.challengeId === challenge.id);
   if (!logs.length) {
     return { bestValue: null, bestLog: null, attemptCount: 0 };
   }
@@ -3912,47 +3926,196 @@ function getChallengeStats(challenge) {
   };
 }
 
-// Nieuwe challenge aanmaken
-async function createChallenge({
-  title,
-  exerciseName,
-  metricType,
-  targetMinutes = null,
-  targetIncline = null
-}) {
-  const cleanTitle = (title || "").trim();
-  if (!cleanTitle || !exerciseName) return null;
+window.toggleNewChallengeForm = function (show = null) {
+  const form = document.getElementById("newChallengeFormBox");
+  if (!form) return;
+  const shouldShow = typeof show === "boolean" ? show : form.classList.contains("hidden");
+  form.classList.toggle("hidden", !shouldShow);
+};
 
-  const newChallenge = {
+window.createChallengeFromForm = async function () {
+  const tx = getChallengeTxt();
+  const title = (document.getElementById("newChallengeTitleInput")?.value || "").trim();
+  const exerciseName = document.getElementById("newChallengeExerciseSelect")?.value || "";
+  const metricType = document.getElementById("newChallengeMetricSelect")?.value || "steps";
+  const targetMinutesRaw = document.getElementById("newChallengeMinutesInput")?.value || "";
+  const targetInclineRaw = document.getElementById("newChallengeInclineInput")?.value || "";
+
+  if (!title || !exerciseName) return;
+
+  if (!Array.isArray(userData.challenges)) userData.challenges = [];
+  userData.challenges.unshift({
     id: `ch_${Date.now()}_${Math.random().toString(36).slice(2, 6)}`,
-    title: cleanTitle,
+    title,
     exerciseName,
-    metricType: metricType || "steps",
-    targetMinutes: targetMinutes ? Number(targetMinutes) : null,
-    targetIncline: targetIncline !== null && targetIncline !== "" ? Number(targetIncline) : null,
+    metricType,
+    targetMinutes: targetMinutesRaw !== "" ? Number(targetMinutesRaw) : null,
+    targetIncline: targetInclineRaw !== "" ? Number(targetInclineRaw) : null,
     status: "active",
     createdAt: new Date().toISOString(),
     archivedAt: null
-  };
+  });
 
-  userData.challenges = [newChallenge, ...(userData.challenges || [])];
-  await saveUserData(); // Jouw bestaande Firestore/localStorage save-functie
+  await saveUserData(false);
   renderChallengesSection();
-  return newChallenge;
-}
+  showToast(tx.toastChallengeSaved || "Saved", "bg-teal-600");
+};
 
-// Challenge archiveren (loggen wordt geblokkeerd, PR blijft bewaard)
-async function archiveChallenge(challengeId) {
+window.archiveChallenge = async function (challengeId) {
+  const tx = getChallengeTxt();
   const target = (userData.challenges || []).find((c) => c.id === challengeId);
   if (!target || target.status === "archived") return;
+  if (!confirm(tx.archiveConfirm || "")) return;
 
   target.status = "archived";
   target.archivedAt = new Date().toISOString();
 
-  await saveUserData();
+  await saveUserData(false);
   renderChallengesSection();
-}
+  showToast(tx.toastChallengeArchived || "Archived", "bg-slate-700");
+};
 
+window.renderChallengesSection = function () {
+  const root = document.getElementById("challengesSectionContainer");
+  if (!root) return;
+
+  const tx = getChallengeTxt();
+  const locale = typeof currentLang !== "undefined" && currentLang === "en" ? "en-US" : "nl-BE";
+  const allChallenges = Array.isArray(userData.challenges) ? userData.challenges : [];
+  const active = allChallenges.filter((c) => c.status === "active");
+  const archived = allChallenges.filter((c) => c.status === "archived");
+  const exerciseOptions = getAllExerciseObjects()
+    .map((ex) => `<option value="${ex.name.replace(/"/g, "&quot;")}">${ex.name} (${ex.category})</option>`)
+    .join("");
+
+  const renderCard = (ch) => {
+    const meta = getChallengeMetricMeta(ch.metricType);
+    const stats = getChallengeStats(ch);
+    const isArchived = ch.status === "archived";
+
+    const rulesText = [
+      ch.targetMinutes ? `${ch.targetMinutes} ${tx.metricDurationUnit || "min"}` : null,
+      ch.targetIncline !== null && ch.targetIncline !== undefined
+        ? `${tx.inclineLabel || "incline"} ${ch.targetIncline}°`
+        : null
+    ].filter(Boolean).join(" • ");
+
+    const archivedDate = ch.archivedAt ? new Date(ch.archivedAt).toLocaleDateString(locale) : "";
+
+    return `
+      <div class="p-3.5 rounded-2xl border ${isArchived ? "bg-slate-50/80 border-slate-200 opacity-85" : "bg-amber-50/60 border-amber-200"} text-xs space-y-2">
+        <div class="flex items-start justify-between gap-2">
+          <div class="min-w-0">
+            <div class="font-extrabold text-slate-900 flex items-center gap-1.5 flex-wrap">
+              <span>🏅 ${ch.title}</span>
+            </div>
+            <div class="text-[11px] text-slate-600 font-semibold mt-0.5">
+              ${tx.exerciseLabel || "Exercise"}: <strong>${ch.exerciseName}</strong>${rulesText ? ` (${rulesText})` : ""}
+            </div>
+          </div>
+          <span class="px-2 py-0.5 rounded-full text-[10px] font-extrabold shrink-0 ${
+            isArchived ? "bg-slate-200 text-slate-700" : "bg-emerald-100 text-emerald-800"
+          }">
+            ${isArchived ? (tx.statusArchived || "Archived") : (tx.statusActive || "Active")}
+          </span>
+        </div>
+
+        <div class="flex items-center justify-between gap-2 pt-1 border-t border-slate-200/70">
+          <div class="font-extrabold text-amber-950">
+            🏆 ${tx.prLabel || "PR"}: ${stats.bestValue !== null ? `${stats.bestValue} ${meta.unit}` : (tx.noAttemptsYet || "-")}
+          </div>
+          <span class="text-[11px] font-bold text-slate-500">${stats.attemptCount} ${tx.attemptsSuffix || ""}</span>
+        </div>
+
+        ${
+          !isArchived
+            ? `<div class="flex justify-end">
+                 <button type="button" onclick="archiveChallenge('${ch.id}')" class="px-2.5 py-1 rounded-lg bg-white border border-slate-200 hover:border-slate-400 text-slate-700 font-bold text-[11px]">
+                   📦 ${tx.archiveBtn || "Archive"}
+                 </button>
+               </div>`
+            : `<div class="text-[10px] font-semibold text-slate-500">
+                 ${(tx.archivedInfo || "{date}").replace("{date}", archivedDate)}
+               </div>`
+        }
+      </div>
+    `;
+  };
+
+  root.innerHTML = `
+    <div class="rounded-2xl bg-white border border-slate-200 p-3.5 space-y-3">
+      <div class="flex items-center justify-between gap-2">
+        <h3 class="text-sm font-extrabold text-slate-900">🏅 ${tx.heading || "Challenges"}</h3>
+        <button type="button" onclick="toggleNewChallengeForm()" class="px-2.5 py-1 rounded-xl bg-amber-500 hover:bg-amber-600 text-slate-950 text-xs font-extrabold">
+          ${tx.newChallengeBtn || "+"}
+        </button>
+      </div>
+
+      <div id="newChallengeFormBox" class="hidden rounded-2xl bg-slate-50 border border-slate-200 p-3 space-y-2.5 text-xs">
+        <div class="font-extrabold text-slate-800">${tx.createTitle || ""}</div>
+        <div>
+          <label class="block text-[11px] font-bold text-slate-600 mb-1">${tx.titleLabel || ""}</label>
+          <input type="text" id="newChallengeTitleInput" placeholder="${tx.titlePlaceholder || ""}" class="w-full px-3 py-1.5 rounded-xl bg-white border border-slate-200 text-xs font-bold" />
+        </div>
+        <div class="grid grid-cols-1 sm:grid-cols-2 gap-2">
+          <div>
+            <label class="block text-[11px] font-bold text-slate-600 mb-1">${tx.exerciseLabel || ""}</label>
+            <select id="newChallengeExerciseSelect" class="w-full px-2.5 py-1.5 rounded-xl bg-white border border-slate-200 text-xs font-bold">
+              ${exerciseOptions}
+            </select>
+          </div>
+          <div>
+            <label class="block text-[11px] font-bold text-slate-600 mb-1">${tx.metricLabel || ""}</label>
+            <select id="newChallengeMetricSelect" class="w-full px-2.5 py-1.5 rounded-xl bg-white border border-slate-200 text-xs font-bold">
+              <option value="steps">${tx.metricStepsLabel} (${tx.metricStepsUnit})</option>
+              <option value="distance_km">${tx.metricDistanceLabel} (${tx.metricDistanceUnit})</option>
+              <option value="duration_min">${tx.metricDurationLabel} (${tx.metricDurationUnit})</option>
+            </select>
+          </div>
+        </div>
+        <div class="grid grid-cols-2 gap-2">
+          <div>
+            <label class="block text-[11px] font-bold text-slate-600 mb-1">${tx.targetMinutesLabel || ""}</label>
+            <input type="number" id="newChallengeMinutesInput" min="1" placeholder="15" class="w-full px-2.5 py-1.5 rounded-xl bg-white border border-slate-200 text-xs font-bold" />
+          </div>
+          <div>
+            <label class="block text-[11px] font-bold text-slate-600 mb-1">${tx.targetInclineLabel || ""}</label>
+            <input type="number" id="newChallengeInclineInput" step="0.5" min="0" placeholder="8" class="w-full px-2.5 py-1.5 rounded-xl bg-white border border-slate-200 text-xs font-bold" />
+          </div>
+        </div>
+        <div class="flex justify-end gap-1.5 pt-1">
+          <button type="button" onclick="toggleNewChallengeForm(false)" class="px-3 py-1.5 rounded-xl bg-white border border-slate-200 text-slate-700 font-bold text-xs">
+            ${tx.cancelBtn || "Cancel"}
+          </button>
+          <button type="button" onclick="createChallengeFromForm()" class="px-3 py-1.5 rounded-xl bg-teal-600 hover:bg-teal-700 text-white font-extrabold text-xs">
+            ${tx.saveChallengeBtn || "Save"}
+          </button>
+        </div>
+      </div>
+
+      <div class="space-y-2">
+        ${
+          active.length
+            ? active.map(renderCard).join("")
+            : `<p class="text-xs text-slate-400 italic py-2 text-center">${tx.noActiveChallenges || ""}</p>`
+        }
+      </div>
+
+      ${
+        archived.length
+          ? `<details class="pt-1">
+               <summary class="cursor-pointer text-xs font-bold text-slate-500 hover:text-slate-700">
+                 📦 ${tx.archivedHeading || ""} (${archived.length})
+               </summary>
+               <div class="space-y-2 mt-2">
+                 ${archived.map(renderCard).join("")}
+               </div>
+             </details>`
+          : ""
+      }
+    </div>
+  `;
+};
 
 // ==================== 18. BODY TAB ====================
 function computeCyclePhaseForDate(targetDateStr) {
