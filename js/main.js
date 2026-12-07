@@ -429,6 +429,7 @@ function migrateUserData(raw) {
   if (!Array.isArray(merged.workouts)) merged.workouts = [];
   if (!Array.isArray(merged.workoutRoutines)) merged.workoutRoutines = [];
   if (!Array.isArray(merged.goals)) merged.goals = [];
+  if (!Array.isArray(merged.challenges)) merged.challenges = [];
   if (!Array.isArray(merged.photos)) merged.photos = [];
   if (!Array.isArray(merged.bodyMeasurements)) merged.bodyMeasurements = [];
   if (!merged.bodySchedule) merged.bodySchedule = { weighFreq: "weekly", weighDay: 1, measureFreq: "monthly", measureDay: 1 };
@@ -729,7 +730,7 @@ function applyStaticTranslations() {
     if (el && txt !== undefined) el.textContent = txt;
   });
 
-  const placeholders = {
+const placeholders = {
     productDbSearch: t.searchPlaceholder,
     mealFoodSearch: t.searchPlaceholder,
     exerciseDbSearchInput: t.exerciseSearchPlaceholder,
@@ -739,7 +740,7 @@ function applyStaticTranslations() {
     mealPrepSearchInput: t.mealPrepSearchPlaceholder,
     goalTitleInput: t.goalPlaceholder,
     newProfName: t.profileNamePlaceholder,
-    newExerciseNameInput: t.newExercisePlaceholder,
+    editExerciseNameInput: t.newExercisePlaceholder,
     routineNameInput: t.routineNamePlaceholder
   };
   Object.entries(placeholders).forEach(([id, ph]) => {
@@ -4897,7 +4898,7 @@ window.saveMealSlotAsFavorite = async function (slotIdx) {
 
   userData.favoriteMeals.unshift(favEntry);
   await saveUserData(true);
-  if (typeof showToast === "function") showToast(t.favoriteSavedToast, "success");
+  if (typeof showToast === "function") showToast(t.favoriteSavedToast, "bg-emerald-600");
 };
 
 window.deleteFavoriteMeal = async function (favId) {
@@ -4936,7 +4937,7 @@ window.addFavoriteMealToDiary = async function (favId) {
   closeModal("addFoodModal");
   if (typeof renderDiaryTab === "function") renderDiaryTab();
   if (typeof renderDashboardTab === "function") renderDashboardTab();
-  if (typeof showToast === "function") showToast(t.favoriteAddedToast, "success");
+  if (typeof showToast === "function") showToast(t.favoriteAddedToast, "bg-emerald-600");
 };
 
 function renderFavoritesPickerList() {
