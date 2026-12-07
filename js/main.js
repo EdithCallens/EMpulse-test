@@ -107,6 +107,26 @@ let userData = {
   dashboardWidgetOrder: [...DEFAULT_WIDGET_ORDER]
 };
 
+// 1. In je standaard userData-object:
+const DEFAULT_CHALLENGES = [
+  {
+    id: "ch_stairclimber_default",
+    title: "Stairclimber — Trappen-challenge",
+    exerciseName: "Stairclimber", // Exacte naam uit exercises.js
+    metricType: "steps",          // "steps" (trappen/treden) | "distance_km" (km) | "duration_min"
+    targetMinutes: 15,            // Optioneel: vaste tijd (bijv. 15 min)
+    targetIncline: null,          // Optioneel: helling in % of ° (bijv. voor incline walk)
+    status: "active",             // "active" | "archived"
+    createdAt: new Date().toISOString(),
+    archivedAt: null
+  }
+];
+
+// 2. Zorg bij het laden van userData (loadUserData / onSnapshot) voor een fallback:
+if (!Array.isArray(userData.challenges)) {
+  userData.challenges = [];
+}
+
 // ==================== 5. INITIALIZATION & STRICT GOOGLE AUTH ====================
 function detectInAppBrowser() {
   const ua = navigator.userAgent || navigator.vendor || window.opera || "";
@@ -3849,6 +3869,90 @@ function renderSportTab() {
     `;
   }).join("");
 }
+
+// Hulpfunctie: label & eenheid per metricType
+function getChallengeMetricMeta(metricType) {
+  switch (metricType) {
+    case "steps":
+      return { label: "Trappen / treden", unit: "trappen", field: "steps" };
+    case "distance_km":
+      return { label: "Afstand", unit: "km", field: "distanceKm" };
+    case "duration_min":
+    default:
+      return { label: "Duur", unit: "min", field: "durationMinutes" };
+  }
+}
+
+// Bereken het PR en aantal pogingen voor één challenge
+function getChallengeStats(challenge) {
+  const logs = (userData.workoutLogs || []).filter(
+    (log) => log.challengeId === challenge.id
+  );
+
+  if (!logs.length) {
+    return { bestValue: null, bestLog: null, attemptCount: 0 };
+  }
+
+  const meta = getChallengeMetricMeta(challenge.metricType);
+  let bestLog = null;
+  let bestValue = -Infinity;
+
+  logs.forEach((log) => {
+    const val = Number(log[meta.field] ?? log.challengeValue ?? 0);
+    if (val > bestValue) {
+      bestValue = val;
+      bestLog = log;
+    }
+  });
+
+  return {
+    bestValue: bestValue > -Infinity ? bestValue : null,
+    bestLog,
+    attemptCount: logs.length
+  };
+}
+
+// Nieuwe challenge aanmaken
+async function createChallenge({
+  title,
+  exerciseName,
+  metricType,
+  targetMinutes = null,
+  targetIncline = null
+}) {
+  const cleanTitle = (title || "").trim();
+  if (!cleanTitle || !exerciseName) return null;
+
+  const newChallenge = {
+    id: `ch_${Date.now()}_${Math.random().toString(36).slice(2, 6)}`,
+    title: cleanTitle,
+    exerciseName,
+    metricType: metricType || "steps",
+    targetMinutes: targetMinutes ? Number(targetMinutes) : null,
+    targetIncline: targetIncline !== null && targetIncline !== "" ? Number(targetIncline) : null,
+    status: "active",
+    createdAt: new Date().toISOString(),
+    archivedAt: null
+  };
+
+  userData.challenges = [newChallenge, ...(userData.challenges || [])];
+  await saveUserData(); // Jouw bestaande Firestore/localStorage save-functie
+  renderChallengesSection();
+  return newChallenge;
+}
+
+// Challenge archiveren (loggen wordt geblokkeerd, PR blijft bewaard)
+async function archiveChallenge(challengeId) {
+  const target = (userData.challenges || []).find((c) => c.id === challengeId);
+  if (!target || target.status === "archived") return;
+
+  target.status = "archived";
+  target.archivedAt = new Date().toISOString();
+
+  await saveUserData();
+  renderChallengesSection();
+}
+
 
 // ==================== 18. BODY TAB ====================
 function computeCyclePhaseForDate(targetDateStr) {
