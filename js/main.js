@@ -324,12 +324,49 @@ async function loadCloudUserData(user) {
   }
 }
 
+// Beveiliging: de gedeelde lijsten kunnen door elke gebruiker aangevuld worden.
+// Daarom worden id's gecontroleerd en tekens die HTML of JavaScript kunnen breken weggehaald.
+const SAFE_SHARED_ID = /^[A-Za-z0-9_-]{1,100}$/;
+
+function cleanSharedText(value, maxLen = 150) {
+  return String(value ?? "").replace(/[<>"`\\]/g, "").trim().slice(0, maxLen);
+}
+
+function cleanSharedProduct(p) {
+  if (!p || typeof p !== "object" || !SAFE_SHARED_ID.test(String(p.id || ""))) return null;
+  const clean = {};
+  Object.entries(p).forEach(([key, val]) => {
+    if (typeof val === "string") clean[key] = cleanSharedText(val);
+    else if (typeof val === "number" || typeof val === "boolean") clean[key] = val;
+  });
+  if (!clean.name) return null;
+  clean.category = normalizeCategory(clean.category);
+  return clean;
+}
+
+function cleanSharedExercise(data, docId) {
+  const name = cleanSharedText(data?.name || docId || "", 100);
+  if (!name) return null;
+  return {
+    id: cleanSharedText(docId, 100),
+    name,
+    category: cleanSharedText(data?.category || "Core / Functional", 60) || "Core / Functional",
+    type: cleanSharedText(data?.type || "Compound", 30) || "Compound",
+    kcalRate: Number(data?.kcalRate || 280) || 280,
+    regMethod: cleanSharedText(data?.regMethod || "", 40),
+    prMetrics: Array.isArray(data?.prMetrics)
+      ? data.prMetrics.filter(m => typeof m === "string").map(m => cleanSharedText(m, 40))
+      : [],
+    isDefault: false
+  };
+}
+
 async function loadSharedProductsFromCloud() {
   try {
     const snap = await getDocs(collection(db, "shared_products"));
     snap.forEach((docSnap) => {
-      const p = docSnap.data();
-      if (p && p.id) productsMap.set(p.id, { ...p, category: normalizeCategory(p.category) });
+      const p = cleanSharedProduct(docSnap.data());
+      if (p) productsMap.set(p.id, p);
     });
   } catch (e) {
     console.warn("Shared products fetch warning:", e);
@@ -346,20 +383,8 @@ async function loadSharedExercisesFromCloud() {
   try {
     const snap = await getDocs(collection(db, "shared_exercises"));
     snap.forEach((docSnap) => {
-      const data = docSnap.data();
-      const name = String(data?.name || docSnap.id || "").trim();
-      if (name) {
-        exercisesMap.set(name.toLowerCase(), {
-          id: docSnap.id,
-          name,
-          category: data.category || "Core / Functional",
-          type: data.type || "Compound",
-          kcalRate: Number(data.kcalRate || 280),
-          regMethod: data.regMethod || "",
-          prMetrics: Array.isArray(data.prMetrics) ? data.prMetrics : [],
-          isDefault: false
-        });
-      }
+      const ex = cleanSharedExercise(docSnap.data(), docSnap.id);
+      if (ex) exercisesMap.set(ex.name.toLowerCase(), ex);
     });
   } catch (e) {
     console.warn("Shared exercises fetch warning:", e);
@@ -369,20 +394,8 @@ async function loadSharedExercisesFromCloud() {
     try {
       const altSnap = await getDocs(collection(db, "exercises"));
       altSnap.forEach((docSnap) => {
-        const data = docSnap.data();
-        const name = String(data?.name || docSnap.id || "").trim();
-        if (name) {
-          exercisesMap.set(name.toLowerCase(), {
-            id: docSnap.id,
-            name,
-            category: data.category || "Core / Functional",
-            type: data.type || "Compound",
-            kcalRate: Number(data.kcalRate || 280),
-            regMethod: data.regMethod || "",
-            prMetrics: Array.isArray(data.prMetrics) ? data.prMetrics : [],
-            isDefault: false
-          });
-        }
+        const ex = cleanSharedExercise(docSnap.data(), docSnap.id);
+        if (ex) exercisesMap.set(ex.name.toLowerCase(), ex);
       });
     } catch (e) {
       console.warn("Alternative exercises collection fetch warning:", e);
@@ -1266,7 +1279,7 @@ function renderDashboardTab() {
             ? `<p class="text-xs text-slate-500">${t.emptyFridge}</p>`
             : `<div class="flex flex-wrap gap-1.5">${prepStock.map(p => `
                 <span class="px-2.5 py-1 rounded-xl bg-amber-50 border border-amber-200 text-[11px] font-bold text-amber-900">
-                  ${p.location === "freezer" ? "❄️" : "🧊"} ${p.name}: <strong>${p.portions}x</strong>
+                  ${p.location === "freezer" ? "❄️" : "🧊"} ${escapeHtml(p.name)}: <strong>${p.portions}x</strong>
                 </span>
               `).join("")}</div>`
           }
@@ -1376,7 +1389,7 @@ function renderDiaryTab() {
   const profSel = document.getElementById("activeProfileSelect");
   if (profSel) {
     profSel.innerHTML = userData.macroProfiles.map(p =>
-      `<option value="${p.id}" ${p.id === day.profileId ? "selected" : ""}>${p.name} (${p.kcal} kcal)</option>`
+      `<option value="${p.id}" ${p.id === day.profileId ? "selected" : ""}>${escapeHtml(p.name)} (${p.kcal} kcal)</option>`
     ).join("");
   }
 
@@ -1430,7 +1443,7 @@ function renderDiaryTab() {
             <div class="flex items-center justify-between py-2 border-t border-slate-100 text-xs gap-2">
               <div class="min-w-0 flex-1">
                 <div class="font-bold text-slate-800 flex items-center gap-1.5 flex-wrap">
-                  <span class="truncate">${item.isMealPrep ? "🍱 " : ""}${item.name}</span>
+                  <span class="truncate">${item.isMealPrep ? "🍱 " : ""}${escapeHtml(item.name)}</span>
                   <span class="text-slate-400 font-semibold">(${qtyLabel})</span>
                   ${locBadge}
                   ${isPlanned
@@ -1647,7 +1660,7 @@ window.renderMealFoodPicker = function () {
       return `
         <button onclick="selectMealPrepForDiary('${mp.id}')" class="w-full text-left p-3 rounded-2xl border border-amber-200/80 hover:border-amber-400 bg-amber-50/50 transition flex items-center justify-between gap-2">
           <div class="min-w-0">
-            <div class="font-extrabold text-xs text-slate-900 truncate">🍱 ${mp.name}</div>
+            <div class="font-extrabold text-xs text-slate-900 truncate">🍱 ${escapeHtml(mp.name)}</div>
             <div class="text-[11px] text-slate-600">${Math.round(mp.kcal)} kcal • P ${mp.protein.toFixed(1)}g • C ${mp.carbs.toFixed(1)}g • F ${mp.fat.toFixed(1)}g</div>
           </div>
           <div class="flex flex-wrap justify-end gap-1 shrink-0 max-w-[130px]">
@@ -1672,7 +1685,7 @@ window.renderMealFoodPicker = function () {
   listEl.innerHTML = list.map(p => `
     <button onclick="selectProductForMeal('${p.id}')" class="w-full text-left p-3 rounded-2xl border border-slate-100 hover:border-teal-300 bg-slate-50/70 hover:bg-teal-50/50 transition flex items-center justify-between gap-2">
       <div class="min-w-0">
-        <div class="font-bold text-xs text-slate-900 truncate">${p.name}</div>
+        <div class="font-bold text-xs text-slate-900 truncate">${escapeHtml(p.name)}</div>
         <div class="text-[11px] text-slate-500">${getCategoryLabel(p.category, currentLang)} • ${p.kcal} kcal / 100g • P ${p.protein}g</div>
       </div>
       <span class="text-xs font-extrabold text-teal-600">+</span>
@@ -1942,7 +1955,7 @@ window.renderPrepIngSearchResults = function () {
 
   box.innerHTML = matches.map(p => `
     <button onclick="addIngredientToPrepBuilder('${p.id}')" class="w-full text-left px-2.5 py-1.5 rounded-lg bg-white hover:bg-amber-50 border border-slate-100 text-xs flex justify-between items-center">
-      <span class="font-bold text-slate-800 truncate">${p.name}</span>
+      <span class="font-bold text-slate-800 truncate">${escapeHtml(p.name)}</span>
       <span class="text-amber-700 font-extrabold shrink-0 ml-2">+ ${p.kcal} kcal</span>
     </button>
   `).join("");
@@ -2010,7 +2023,7 @@ function renderPrepBuilderIngredients() {
     return `
       <div class="flex items-center justify-between gap-2 bg-slate-50 p-2.5 rounded-xl border border-slate-200 text-xs">
         <div class="min-w-0 flex-1">
-          <div class="font-bold text-slate-800 truncate">${ing.name}</div>
+          <div class="font-bold text-slate-800 truncate">${escapeHtml(ing.name)}</div>
           <div class="text-[11px] text-slate-500">${Math.round(ing.kcal)} kcal • P ${ing.protein}g • C ${ing.carbs}g • F ${ing.fat}g${portions > 1 ? ` <span class="text-teal-700 font-bold">(→ ${perPortionGrams}g / portie)</span>` : ""}</div>
         </div>
         <div class="flex items-center gap-1.5 shrink-0">
@@ -2172,12 +2185,12 @@ function renderFridgeTab() {
       prepsEl.innerHTML = `<p class="text-xs text-slate-400 italic py-3 text-center">${t.emptyMealPrepSearch}</p>`;
     } else {
       prepsEl.innerHTML = filteredPreps.map(mp => {
-        const ingSummary = mp.ingredients.map(i => `${i.name} (${i.grams}g)`).join(", ");
+        const ingSummary = mp.ingredients.map(i => `${escapeHtml(i.name)} (${i.grams}g)`).join(", ");
         return `
           <div class="rounded-2xl bg-amber-50/70 border border-amber-200/80 p-3.5 space-y-2">
             <div class="flex items-start justify-between gap-2">
               <div class="min-w-0">
-                <div class="font-extrabold text-sm text-slate-900">🍱 ${mp.name} <span class="text-xs font-semibold text-slate-500">(${mp.totalGrams}g)</span></div>
+                <div class="font-extrabold text-sm text-slate-900">🍱 ${escapeHtml(mp.name)} <span class="text-xs font-semibold text-slate-500">(${mp.totalGrams}g)</span></div>
                 <div class="text-xs font-extrabold text-amber-900 mt-0.5">${Math.round(mp.kcal)} kcal • P: ${mp.protein}g • C: ${mp.carbs}g • F: ${mp.fat}g • Fib: ${mp.fiber || 0}g</div>
                 <p class="text-[11px] text-slate-600 mt-1 line-clamp-2">${ingSummary}</p>
               </div>
@@ -2214,7 +2227,7 @@ function renderFridgeTab() {
       return `
         <div class="flex items-center justify-between p-3 rounded-2xl ${isPrep ? "bg-amber-50/50 border-amber-200" : "bg-slate-50 border-slate-100"} border text-xs gap-2">
           <div class="min-w-0 flex-1">
-            <div class="font-bold text-slate-900 truncate">${isPrep ? "🍱 " : ""}${item.name}</div>
+            <div class="font-bold text-slate-900 truncate">${isPrep ? "🍱 " : ""}${escapeHtml(item.name)}</div>
             <div class="text-[11px] text-slate-500">${getLocationIcon(locKey)} ${getLocationLabel(locKey)} • <strong>${stockText}</strong></div>
           </div>
           <div class="flex items-center gap-1.5 shrink-0">
@@ -2236,7 +2249,7 @@ window.openAddFridgeModal = function (defaultLoc = "fridge") {
   const sel = document.getElementById("fridgeProductSelect");
   if (sel) {
     const sorted = Array.from(productsMap.values()).sort((a, b) => a.name.localeCompare(b.name));
-    sel.innerHTML = sorted.map(p => `<option value="${p.id}">${p.name}</option>`).join("");
+    sel.innerHTML = sorted.map(p => `<option value="${p.id}">${escapeHtml(p.name)}</option>`).join("");
   }
   const locSel = document.getElementById("fridgeLocationSelect");
   if (locSel) locSel.value = defaultLoc || "fridge";
@@ -2330,7 +2343,7 @@ window.renderProductsTab = function () {
     <div class="bg-white rounded-2xl p-3.5 card-shadow border border-slate-100 flex items-center justify-between gap-3">
       <div class="min-w-0">
         <div class="flex items-center gap-1.5">
-          <span class="font-bold text-xs sm:text-sm text-slate-900 truncate">${p.name}</span>
+          <span class="font-bold text-xs sm:text-sm text-slate-900 truncate">${escapeHtml(p.name)}</span>
           <span class="px-2 py-0.5 rounded-full bg-slate-100 text-slate-600 text-[10px] font-bold shrink-0">${getCategoryLabel(p.category, currentLang)}</span>
         </div>
         <div class="text-[11px] text-slate-500 mt-1">
@@ -2822,7 +2835,7 @@ function renderMacroProfilesModalContent() {
     listEl.innerHTML = userData.macroProfiles.map((p, idx) => `
       <div class="flex items-center justify-between p-3 rounded-2xl bg-slate-50 border border-slate-200 text-xs gap-2">
         <div class="min-w-0">
-          <div class="font-extrabold text-slate-900 truncate">${p.name}</div>
+          <div class="font-extrabold text-slate-900 truncate">${escapeHtml(p.name)}</div>
           <div class="text-slate-500">${p.kcal} kcal • P:${p.protein}g • C:${p.carbs}g • F:${p.fat}g • Fib:${p.fiber}g</div>
         </div>
         <div class="flex items-center gap-1.5 shrink-0">
@@ -2839,7 +2852,7 @@ function renderMacroProfilesModalContent() {
       <div class="flex items-center justify-between text-xs py-1">
         <span class="font-bold text-slate-700">${dayName}</span>
         <select onchange="updateWeeklySchedule(${dow}, this.value)" class="px-2.5 py-1 rounded-xl bg-white border border-teal-200 font-bold text-teal-800">
-          ${userData.macroProfiles.map(p => `<option value="${p.id}" ${userData.weeklySchedule[dow] === p.id ? "selected" : ""}>${p.name}</option>`).join("")}
+          ${userData.macroProfiles.map(p => `<option value="${p.id}" ${userData.weeklySchedule[dow] === p.id ? "selected" : ""}>${escapeHtml(p.name)}</option>`).join("")}
         </select>
       </div>
     `).join("");
@@ -3063,7 +3076,7 @@ function populateExerciseSelect(selectId = "exerciseSelect", searchQuery = "", c
     if (filtered.length === 0) {
       sel.innerHTML = `<option value="">—</option>`;
     } else {
-      sel.innerHTML = filtered.map(ex => `<option value="${ex.name.replace(/"/g, "&quot;")}">${ex.name} (${ex.category})</option>`).join("");
+      sel.innerHTML = filtered.map(ex => `<option value="${escapeHtml(ex.name)}">${escapeHtml(ex.name)} (${escapeHtml(ex.category)})</option>`).join("");
       if (currentVal && filtered.some(ex => ex.name === currentVal)) {
         sel.value = currentVal;
       } else {
@@ -3144,7 +3157,7 @@ window.onWorkoutExerciseSelected = function () {
   const badge = document.getElementById("selectedExerciseMetaBadge");
   if (badge) {
     badge.innerHTML = exName
-      ? `🏷️ <span class="text-slate-700">${meta.category}</span> • <span class="px-2 py-0.5 rounded-full ${meta.type === "Cardio" ? "bg-sky-100 text-sky-800" : "bg-teal-100 text-teal-800"}">${meta.type}</span>`
+      ? `🏷️ <span class="text-slate-700">${escapeHtml(meta.category)}</span> • <span class="px-2 py-0.5 rounded-full ${meta.type === "Cardio" ? "bg-sky-100 text-sky-800" : "bg-teal-100 text-teal-800"}">${escapeHtml(meta.type)}</span>`
       : "";
   }
 
@@ -3350,10 +3363,10 @@ window.renderExerciseDatabaseList = function () {
   box.innerHTML = filtered.map(ex => `
     <div class="flex items-center justify-between gap-2 px-3 py-2 rounded-xl bg-slate-50 border border-slate-100 text-xs">
       <div class="min-w-0 flex-1">
-        <div class="font-extrabold text-slate-900 truncate">${ex.name}</div>
+        <div class="font-extrabold text-slate-900 truncate">${escapeHtml(ex.name)}</div>
         <div class="flex items-center gap-1.5 mt-0.5 flex-wrap">
-          <span class="px-2 py-0.5 rounded-full bg-slate-200/80 text-slate-700 text-[10px] font-bold">${ex.category}</span>
-          <span class="px-2 py-0.5 rounded-full ${ex.type === "Cardio" ? "bg-sky-100 text-sky-800" : "bg-teal-100 text-teal-800"} text-[10px] font-bold">${ex.type}</span>
+          <span class="px-2 py-0.5 rounded-full bg-slate-200/80 text-slate-700 text-[10px] font-bold">${escapeHtml(ex.category)}</span>
+          <span class="px-2 py-0.5 rounded-full ${ex.type === "Cardio" ? "bg-sky-100 text-sky-800" : "bg-teal-100 text-teal-800"} text-[10px] font-bold">${escapeHtml(ex.type)}</span>
           <span class="text-[10px] font-semibold text-amber-800">~${ex.kcalRate || (ex.type === "Cardio" ? 420 : 280)} kcal/u</span>
         </div>
       </div>
@@ -3905,7 +3918,7 @@ function renderRoutineBuilderExercises() {
     return `
       <div class="rounded-2xl bg-slate-50 border border-slate-200 p-3 space-y-2">
         <div class="flex items-center justify-between gap-2">
-          <span class="font-extrabold text-xs text-slate-900">${exIdx + 1}. ${exObj.exercise} <span class="text-[10px] font-bold text-slate-500">(${meta.category})</span></span>
+          <span class="font-extrabold text-xs text-slate-900">${exIdx + 1}. ${exObj.exercise} <span class="text-[10px] font-bold text-slate-500">(${escapeHtml(meta.category)})</span></span>
           <div class="flex items-center gap-1.5">
             ${!isCardio ? `<button type="button" onclick="addSetToRoutineExercise(${exIdx})" class="px-2 py-0.5 rounded-lg bg-indigo-100 text-indigo-800 text-[11px] font-extrabold">${t.addSetBtn}</button>` : ""}
             <button type="button" onclick="removeExerciseFromRoutine(${exIdx})" class="text-rose-500 font-extrabold text-xs px-1">✕</button>
@@ -4112,7 +4125,7 @@ function renderSportTab() {
         <div class="min-w-0 flex-1">
           <div class="font-extrabold text-slate-900 flex items-center gap-1.5 flex-wrap">
             <span>${w.exercise}</span>
-            <span class="px-2 py-0.5 rounded-full bg-slate-200/80 text-slate-600 text-[10px] font-bold">${meta.category}</span>
+            <span class="px-2 py-0.5 rounded-full bg-slate-200/80 text-slate-600 text-[10px] font-bold">${escapeHtml(meta.category)}</span>
             ${linkedCh ? `<span class="px-2 py-0.5 rounded-full bg-amber-100 text-amber-900 border border-amber-300 text-[10px] font-extrabold">🏅 ${escapeHtml(linkedCh.title)}</span>` : ""}
             ${w.routineName ? `<span class="px-2 py-0.5 rounded-full bg-indigo-100 text-indigo-800 text-[10px] font-bold">${w.routineName}</span>` : ""}
             ${w.isPr ? `<span class="px-1.5 py-0.5 rounded bg-amber-300 text-slate-950 text-[10px] font-black">PR!</span>` : ""}
@@ -5195,7 +5208,7 @@ function renderFavoritesPickerList() {
     const items = fav.items || [];
     const totKcal = Math.round(items.reduce((s, x) => s + Number(x.kcal || 0), 0));
     const totProt = items.reduce((s, x) => s + Number(x.protein || 0), 0).toFixed(1);
-    const detailNames = items.map(i => `${i.name} (${i.isMealPrep ? `${i.portions || 1} ${t.portionsUnit}` : `${i.grams}g`})`).join(" • ");
+    const detailNames = items.map(i => `${escapeHtml(i.name)} (${i.isMealPrep ? `${i.portions || 1} ${t.portionsUnit}` : `${i.grams}g`})`).join(" • ");
 
     return `
       <div class="rounded-2xl bg-slate-50 border border-slate-200 p-3 flex items-start justify-between gap-2">
@@ -5334,8 +5347,37 @@ function collectPrSeriesByExercise() {
   return sortedMap;
 }
 
+// Snelheid: Chart.js wordt pas geladen als het tabblad met de grafieken geopend wordt.
+const CHART_JS_URL = "https://cdn.jsdelivr.net/npm/chart.js@4.4.4/dist/chart.umd.min.js";
+let chartJsPromise = null;
+
+function ensureChartJs() {
+  if (typeof Chart !== "undefined") return Promise.resolve();
+  if (!chartJsPromise) {
+    chartJsPromise = new Promise((resolve, reject) => {
+      const s = document.createElement("script");
+      s.src = CHART_JS_URL;
+      s.async = true;
+      s.onload = () => resolve();
+      s.onerror = () => {
+        chartJsPromise = null;
+        reject(new Error("Chart.js kon niet geladen worden"));
+      };
+      document.head.appendChild(s);
+    });
+  }
+  return chartJsPromise;
+}
+
 function renderProgressCharts() {
-  if (typeof Chart === "undefined") return;
+  // Grafieken alleen tekenen als het tabblad zichtbaar is.
+  if (activeTab !== "body") return;
+  if (typeof Chart === "undefined") {
+    ensureChartJs()
+      .then(() => { if (activeTab === "body") renderProgressCharts(); })
+      .catch((e) => console.warn(e));
+    return;
+  }
   const t = (typeof I18N !== "undefined" && I18N[currentLang]) ? I18N[currentLang] : I18N.nl;
 
   // Labels & legend

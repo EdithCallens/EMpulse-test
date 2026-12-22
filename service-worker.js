@@ -1,4 +1,4 @@
-const CACHE_NAME = "empulse-v7-cache-1";
+const CACHE_NAME = "empulse-v7-cache-2";
 
 // Installeer en activeer direct zonder oude Firebase/data-calls te blokkeren
 self.addEventListener("install", (event) => {
@@ -17,11 +17,15 @@ self.addEventListener("activate", (event) => {
 // Network-first: haalt altijd de nieuwste versie op, valt terug op cache bij slecht bereik
 self.addEventListener("fetch", (event) => {
   if (event.request.method !== "GET") return;
+  // Alleen eigen bestanden van de app cachen, geen Firebase-, Google- of CDN-verkeer.
+  if (new URL(event.request.url).origin !== self.location.origin) return;
   event.respondWith(
     fetch(event.request)
       .then((response) => {
-        const clone = response.clone();
-        caches.open(CACHE_NAME).then((cache) => cache.put(event.request, clone));
+        if (response.ok) {
+          const clone = response.clone();
+          caches.open(CACHE_NAME).then((cache) => cache.put(event.request, clone));
+        }
         return response;
       })
       .catch(() => caches.match(event.request))
