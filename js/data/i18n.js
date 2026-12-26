@@ -1033,54 +1033,83 @@ export const CATEGORY_TRANSLATIONS = {
   "Extra": { nl: "Extra", en: "Extras" },
   "Overig": { nl: "Overig", en: "Other" }
 };
-
-const CATEGORY_NORMALIZATION_MAP = {
-  "groente": "Groenten",
-  "groenten": "Groenten",
-  "vegetable": "Groenten",
-  "vegetables": "Groenten",
-  "snack": "Snacks",
-  "snacks": "Snacks",
-  "zuivel": "Melkproduct",
-  "dairy": "Melkproduct",
-  "drank": "Dranken",
-  "dranken": "Dranken",
-  "drink": "Dranken",
-  "drinks": "Dranken",
-  "koffie": "Koffie & Thee",
-  "thee": "Koffie & Thee",
-  "koffie & thee": "Koffie & Thee",
-  "coffee & tea": "Koffie & Thee",
-  "peulvrucht": "Peulvruchten",
-  "peulvruchten": "Peulvruchten",
-  "legume": "Peulvruchten",
-  "legumes": "Peulvruchten",
-  "ei": "Ei",
-  "eieren": "Ei",
-  "egg": "Ei",
-  "eggs": "Ei",
-  "vlees": "Vlees",
-  "meat": "Vlees",
-  "vis": "Vis",
-  "fish": "Vis",
-  "brood": "Brood",
-  "bread": "Brood",
-  "overig": "Overig",
-  "other": "Overig"
+export const PRODUCT_CATEGORY_LABELS_I18N = {
+  "zuivel-eieren": { nl: "Zuivel & eieren", en: "Dairy & eggs" },
+  "vlees": { nl: "Vlees", en: "Meat" },
+  "vis": { nl: "Vis", en: "Fish" },
+  "groenten": { nl: "Groenten", en: "Vegetables" },
+  "fruit": { nl: "Fruit", en: "Fruit" },
+  "brood-granen": { nl: "Brood & granen", en: "Bread & grains" },
+  "vetten-noten-sauzen": { nl: "Vetten, noten & sauzen", en: "Fats, nuts & sauces" },
+  "dranken": { nl: "Dranken", en: "Drinks" },
+  "snacks-zoet": { nl: "Snacks & zoet", en: "Snacks & sweets" },
+  "overig": { nl: "Overig", en: "Other" },
 };
 
-export function getCategoryLabel(catKey, lang = "nl") {
-  if (!catKey) return lang === "en" ? "Other" : "Overig";
-  const found = CATEGORY_TRANSLATIONS[catKey];
-  return found ? (found[lang] || found.nl) : catKey;
+const LEGACY_CATEGORY_TO_ID = {
+  "zuivel": "zuivel-eieren",
+  "zuivel & alternatieven": "zuivel-eieren",
+  "zuivel & eieren": "zuivel-eieren",
+  "melkproduct": "zuivel-eieren",
+  "dairy": "zuivel-eieren",
+  "ei": "zuivel-eieren",
+  "eieren": "zuivel-eieren",
+  "egg": "zuivel-eieren",
+  "eggs": "zuivel-eieren",
+  "vlees": "vlees",
+  "meat": "vlees",
+  "eiwitbronnen": "vlees",
+  "vlees & vis": "vlees",
+  "vis": "vis",
+  "fish": "vis",
+  "groente": "groenten",
+  "groenten": "groenten",
+  "vegetable": "groenten",
+  "vegetables": "groenten",
+  "groenten & fruit": "groenten",
+  "aardappelen & knollen": "groenten",
+  "fruit": "fruit",
+  "brood": "brood-granen",
+  "bread": "brood-granen",
+  "granen": "brood-granen",
+  "brood & granen": "brood-granen",
+  "vetten, noten & sauzen": "vetten-noten-sauzen",
+  "vetten, oliën & noten": "vetten-noten-sauzen",
+  "sauzen, dressings & kruiden": "vetten-noten-sauzen",
+  "drank": "dranken",
+  "dranken": "dranken",
+  "drink": "dranken",
+  "drinks": "dranken",
+  "koffie": "dranken",
+  "thee": "dranken",
+  "koffie & thee": "dranken",
+  "coffee & tea": "dranken",
+  "snack": "snacks-zoet",
+  "snacks": "snacks-zoet",
+  "snacks & zoet": "snacks-zoet",
+  "peulvrucht": "overig",
+  "peulvruchten": "overig",
+  "legume": "overig",
+  "legumes": "overig",
+  "overig": "overig",
+  "other": "overig",
+};
+
+export function normalizeCategoryId(rawCategory = "") {
+  const key = String(rawCategory || "").trim().toLowerCase().replace(/\s+/g, " ");
+  if (!key) return "overig";
+  if (PRODUCT_CATEGORY_LABELS_I18N[key]) return key;
+
+  for (const [id, labels] of Object.entries(PRODUCT_CATEGORY_LABELS_I18N)) {
+    if (labels.nl.toLowerCase() === key || labels.en.toLowerCase() === key) {
+      return id;
+    }
+  }
+  return LEGACY_CATEGORY_TO_ID[key] || "overig";
 }
 
-export function normalizeCategory(cat) {
-  if (!cat) return "Overig";
-  const trimmed = String(cat).trim().replace(/\s+/g, " ");
-  const lower = trimmed.toLowerCase();
-  if (CATEGORY_NORMALIZATION_MAP[lower]) {
-    return CATEGORY_NORMALIZATION_MAP[lower];
-  }
-  return trimmed.charAt(0).toUpperCase() + trimmed.slice(1);
+export function getCategoryLabel(catKeyOrId = "", lang = "nl") {
+  const locale = lang === "en" ? "en" : "nl";
+  const id = normalizeCategoryId(catKeyOrId);
+  return PRODUCT_CATEGORY_LABELS_I18N[id]?.[locale] || PRODUCT_CATEGORY_LABELS_I18N.overig[locale];
 }

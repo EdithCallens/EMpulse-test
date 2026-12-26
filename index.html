@@ -135,19 +135,39 @@
     </div>
   </header>
 
- <!-- ==================== MAIN CONTENT ==================== -->
-  <main class="max-w-3xl mx-auto px-4 pt-4 space-y-4">
+<!-- ==================== MAIN CONTENT ==================== -->
+<main class="max-w-3xl mx-auto px-4 pt-4 space-y-4">
 
-    <!-- SHARED MACRO PROFILE BAR (datum zit nu in #empTopbar) -->
-    <section id="diaryProfileSubbar" class="bg-white rounded-2xl px-4 py-2.5 border border-slate-100 flex items-center justify-between gap-2">
+<!-- FUEL SUBTABS (2027) -->
+<section id="fuelSubnav"  class="hidden sticky top-[56px] sm:top-[60px] z-30 -mx-4 px-4 py-2.5 bg-slate-50/95 backdrop-blur border-b border-slate-200/80 space-y-2.5">
+    <div class="flex items-center justify-between gap-2">
       <div class="flex items-center gap-2 min-w-0">
-        <span class="text-xs font-bold text-slate-500 whitespace-nowrap" id="lblActiveProfile"></span>
-        <select id="activeProfileSelect" onchange="changeDayMacroProfile(this.value)" class="text-xs font-bold text-teal-800 bg-teal-50 border border-teal-200 rounded-xl px-2.5 py-1.5 truncate focus:outline-none"></select>
+        <span class="w-8 h-8 rounded-xl bg-teal-600 text-white flex items-center justify-center text-base shadow-sm shrink-0">🥗</span>
+        <h1 class="text-lg font-black text-slate-900 tracking-tight">Fuel</h1>
       </div>
-      <button onclick="openMacroProfilesModal()" class="text-xs font-bold text-teal-700 hover:text-teal-900 whitespace-nowrap px-2.5 py-1.5 rounded-xl bg-teal-50/70">
-        <span id="btnManageProfiles"></span>
-      </button>
-    </section>
+
+      <div id="fuelHeaderProfileWrap" class="flex items-center gap-1.5 min-w-0">
+        <select id="activeProfileSelect" onchange="changeDayMacroProfile(this.value)"
+          class="max-w-[155px] sm:max-w-[210px] px-2.5 py-1.5 rounded-xl bg-white border border-slate-200 text-xs font-bold text-slate-800 truncate focus:outline-none focus:ring-2 focus:ring-teal-500">
+        </select>
+        <button type="button" onclick="openMacroProfilesModal()"
+          class="w-8 h-8 rounded-xl bg-white border border-slate-200 hover:bg-slate-50 flex items-center justify-center text-sm shrink-0"
+          title="Profiles & Schedule" aria-label="Profiles & Schedule">⚙️</button>
+      </div>
+    </div>
+
+    <div class="grid grid-cols-4 gap-1 p-1 rounded-2xl bg-slate-100 border border-slate-200/70" role="tablist" aria-label="Fuel subtabs">
+      <button type="button" data-fuel-subtab="diary" onclick="switchFuelSubtab('diary')"
+        class="fuel-subtab-btn py-1.5 rounded-xl text-xs font-extrabold transition">Diary</button>
+      <button type="button" data-fuel-subtab="products" onclick="switchFuelSubtab('products')"
+        class="fuel-subtab-btn py-1.5 rounded-xl text-xs font-extrabold transition">Producten</button>
+      <button type="button" data-fuel-subtab="recipes" onclick="switchFuelSubtab('recipes')"
+        class="fuel-subtab-btn py-1.5 rounded-xl text-xs font-extrabold transition">Receptenboek</button>
+      <button type="button" data-fuel-subtab="inventory" onclick="switchFuelSubtab('inventory')"
+        class="fuel-subtab-btn py-1.5 rounded-xl text-xs font-extrabold transition">Voorraad</button>
+    </div>
+  </section>
+  
 
     <!-- TAB 0: DASHBOARD -->
     <div id="tabDashboard" class="space-y-4">
@@ -172,219 +192,108 @@
       <div id="dashboardWidgetsContainer" class="space-y-3.5"></div>
     </div>
 
-  <!-- TAB 1: DIARY & MACROS -->
-    <div id="tabDiary" class="hidden space-y-4">
-      <div id="diaryCycleContextBanner" class="hidden rounded-2xl border border-rose-200/80 bg-rose-50/70 px-4 py-3 text-sm text-slate-700"></div>
+ <!-- TAB 1: DIARY & MACROS (2027) -->
+<div id="tabDiary" class="hidden space-y-3">
+  <div id="diaryCycleContextBanner" class="hidden rounded-2xl border border-rose-200/80 bg-rose-50/70 px-4 py-2.5 text-xs text-slate-700"></div>
 
-      <section class="bg-white rounded-3xl p-5 card-shadow border border-slate-100 space-y-4">
-        <div class="flex items-center justify-between">
-          <div>
-            <h2 id="lblDailyMacros" class="text-sm font-extrabold text-slate-900"></h2>
-            <p id="lblRemainingKcal" class="text-xs text-slate-500 mt-0.5"></p>
-          </div>
-          <div class="text-right">
-            <span id="kcalConsumedText" class="text-2xl font-black text-teal-600">0</span>
-            <span id="kcalTargetText" class="text-xs font-bold text-slate-400">/ 2000 kcal</span>
-          </div>
-        </div>
-
-        <div class="w-full h-3 bg-slate-100 rounded-full overflow-hidden">
-          <div id="kcalProgressBar" class="h-full bg-gradient-to-r from-emerald-500 to-teal-500 rounded-full transition-all duration-300" style="width: 0%"></div>
-        </div>
-
-        <div class="grid grid-cols-2 sm:grid-cols-4 gap-2.5">
-          <div class="rounded-2xl bg-emerald-50/80 border border-emerald-100 p-3">
-            <div class="flex justify-between items-center text-[11px] font-bold text-emerald-800">
-              <span id="lblMacroProtein"></span>
-              <span id="valProtein">0 / 150g</span>
-            </div>
-            <div class="w-full h-1.5 bg-emerald-200/70 rounded-full mt-1.5 overflow-hidden">
-              <div id="barProtein" class="h-full bg-emerald-500 rounded-full" style="width: 0%"></div>
-            </div>
-          </div>
-
-          <div class="rounded-2xl bg-amber-50/80 border border-amber-100 p-3">
-            <div class="flex justify-between items-center text-[11px] font-bold text-amber-800">
-              <span id="lblMacroCarbs"></span>
-              <span id="valCarbs">0 / 200g</span>
-            </div>
-            <div class="w-full h-1.5 bg-amber-200/70 rounded-full mt-1.5 overflow-hidden">
-              <div id="barCarbs" class="h-full bg-amber-500 rounded-full" style="width: 0%"></div>
-            </div>
-          </div>
-
-          <div class="rounded-2xl bg-rose-50/80 border border-rose-100 p-3">
-            <div class="flex justify-between items-center text-[11px] font-bold text-rose-800">
-              <span id="lblMacroFat"></span>
-              <span id="valFat">0 / 65g</span>
-            </div>
-            <div class="w-full h-1.5 bg-rose-200/70 rounded-full mt-1.5 overflow-hidden">
-              <div id="barFat" class="h-full bg-rose-500 rounded-full" style="width: 0%"></div>
-            </div>
-          </div>
-
-          <div class="rounded-2xl bg-violet-50/80 border border-violet-100 p-3">
-            <div class="flex justify-between items-center text-[11px] font-bold text-violet-800">
-              <span id="lblMacroFiber"></span>
-              <span id="valFiber">0 / 30g</span>
-            </div>
-            <div class="w-full h-1.5 bg-violet-200/70 rounded-full mt-1.5 overflow-hidden">
-              <div id="barFiber" class="h-full bg-violet-500 rounded-full" style="width: 0%"></div>
-            </div>
-          </div>
-        </div>
-
-        <div class="flex flex-wrap items-center justify-between gap-2 pt-2 border-t border-slate-100">
-          <div class="flex items-center gap-2">
-            <button type="button" onclick="adjustWater(-250)" class="w-8 h-8 rounded-xl bg-sky-50 text-sky-700 font-bold border border-sky-200">-</button>
-            <span id="waterDisplay" class="text-xs font-extrabold text-sky-700 bg-sky-50 px-3 py-1.5 rounded-xl border border-sky-200">💧 0 ml</span>
-            <button type="button" onclick="adjustWater(250)" class="w-8 h-8 rounded-xl bg-sky-500 text-white font-bold shadow-sm">+250</button>
-          </div>
-          <button type="button" onclick="openScannerModal()" class="px-3.5 py-2 rounded-xl bg-gradient-to-r from-teal-600 to-emerald-600 text-white text-xs font-bold shadow flex items-center gap-1.5">
-            <span>📸</span> <span id="btnAiScanner"></span>
-          </button>
-        </div>
-      </section>
-
-      <div id="mealSlotsContainer" class="space-y-3"></div>
+  <!-- Compacte kaart: Dagelijkse macro's (geen water, geen AI-scanner) -->
+  <section class="bg-white rounded-3xl p-4 card-shadow border border-slate-100 space-y-3">
+    <div class="flex items-baseline justify-between gap-2">
+      <h2 id="lblDailyMacros" class="text-sm font-extrabold text-slate-900">Dagelijkse macro's</h2>
+      <div class="text-right tabular-nums">
+        <span id="kcalConsumedText" class="text-sm font-black text-slate-900">0</span>
+        <span id="kcalTargetText" class="text-xs font-semibold text-slate-400"> / 2000 kcal</span>
+      </div>
     </div>
 
-    <!-- TAB 2: PRODUCTS DATABASE -->
-    <div id="tabProducts" class="hidden space-y-4">
-      <section class="bg-white rounded-3xl p-5 card-shadow border border-slate-100 space-y-3">
-        <div class="flex flex-wrap items-center justify-between gap-2">
-          <div>
-            <h2 id="lblProductsTitle" class="text-base font-extrabold text-slate-900"></h2>
-            <p id="lblProductsCount" class="text-xs text-slate-500"></p>
-          </div>
-          <div class="flex items-center gap-2">
-            <button onclick="openScannerModal()" class="px-3 py-2 rounded-xl bg-teal-50 text-teal-800 border border-teal-200 text-xs font-bold" id="btnScanProductTab"></button>
-            <button onclick="openProductEditorModal(null)" class="px-3.5 py-2 rounded-xl bg-teal-600 text-white text-xs font-bold shadow" id="btnNewProduct"></button>
-          </div>
+    <div class="space-y-2">
+      <!-- Eiwitten -->
+      <div class="flex items-center gap-2.5 text-xs">
+        <div class="w-24 shrink-0 flex items-center gap-1.5 font-bold text-slate-800 tabular-nums">
+          <span>🐟</span>
+          <span id="valProteinLeft">0 / 150</span>
         </div>
-
-        <div class="grid grid-cols-1 sm:grid-cols-3 gap-2">
-          <input type="text" id="productDbSearch" oninput="renderProductsTab()" class="sm:col-span-2 w-full px-3.5 py-2.5 rounded-2xl bg-slate-100 text-sm focus:outline-none focus:ring-2 focus:ring-teal-500" />
-          <select id="productDbCategoryFilter" onchange="renderProductsTab()" class="w-full px-3 py-2.5 rounded-2xl bg-slate-100 text-xs font-bold text-slate-700 focus:outline-none"></select>
+        <div class="flex-1 h-2 bg-slate-100 rounded-full overflow-hidden flex">
+          <div id="barProteinConsumed" class="h-full bg-teal-600 transition-all duration-300" style="width: 0%"></div>
+          <div id="barProteinPlanned" class="h-full bg-teal-600/40 transition-all duration-300" style="width: 0%"></div>
         </div>
-      </section>
+        <span id="valProteinRight" class="w-16 text-right text-[11px] font-semibold text-slate-400 tabular-nums shrink-0">0 / 150 g</span>
+      </div>
 
-      <div id="productsDbList" class="space-y-2"></div>
+      <!-- Koolhydraten -->
+      <div class="flex items-center gap-2.5 text-xs">
+        <div class="w-24 shrink-0 flex items-center gap-1.5 font-bold text-slate-800 tabular-nums">
+          <span>🌾</span>
+          <span id="valCarbsLeft">0 / 200</span>
+        </div>
+        <div class="flex-1 h-2 bg-slate-100 rounded-full overflow-hidden flex">
+          <div id="barCarbsConsumed" class="h-full bg-teal-600 transition-all duration-300" style="width: 0%"></div>
+          <div id="barCarbsPlanned" class="h-full bg-teal-600/40 transition-all duration-300" style="width: 0%"></div>
+        </div>
+        <span id="valCarbsRight" class="w-16 text-right text-[11px] font-semibold text-slate-400 tabular-nums shrink-0">0 / 200 g</span>
+      </div>
+
+      <!-- Vetten -->
+      <div class="flex items-center gap-2.5 text-xs">
+        <div class="w-24 shrink-0 flex items-center gap-1.5 font-bold text-slate-800 tabular-nums">
+          <span>🥑</span>
+          <span id="valFatLeft">0 / 65</span>
+        </div>
+        <div class="flex-1 h-2 bg-slate-100 rounded-full overflow-hidden flex">
+          <div id="barFatConsumed" class="h-full bg-teal-600 transition-all duration-300" style="width: 0%"></div>
+          <div id="barFatPlanned" class="h-full bg-teal-600/40 transition-all duration-300" style="width: 0%"></div>
+        </div>
+        <span id="valFatRight" class="w-16 text-right text-[11px] font-semibold text-slate-400 tabular-nums shrink-0">0 / 65 g</span>
+      </div>
+
+      <!-- Vezels -->
+      <div class="flex items-center gap-2.5 text-xs">
+        <div class="w-24 shrink-0 flex items-center gap-1.5 font-bold text-slate-800 tabular-nums">
+          <span>🥦</span>
+          <span id="valFiberLeft">0 / 30</span>
+        </div>
+        <div class="flex-1 h-2 bg-slate-100 rounded-full overflow-hidden flex">
+          <div id="barFiberConsumed" class="h-full bg-teal-600 transition-all duration-300" style="width: 0%"></div>
+          <div id="barFiberPlanned" class="h-full bg-teal-600/40 transition-all duration-300" style="width: 0%"></div>
+        </div>
+        <span id="valFiberRight" class="w-16 text-right text-[11px] font-semibold text-slate-400 tabular-nums shrink-0">0 / 30 g</span>
+      </div>
+    </div>
+  </section>
+
+  <!-- Dagdelen -->
+  <div id="mealSlotsContainer" class="space-y-3"></div>
+</div>
+
+    <!-- TAB 2: PRODUCTS DATABASE (2027) -->
+<div id="tabProducts" class="hidden space-y-3">
+  <section class="bg-white rounded-3xl p-4 card-shadow border border-slate-100 space-y-3">
+    <div class="flex items-center gap-2">
+      <input type="text" id="productDbSearch" oninput="renderProductsTab()"
+        placeholder="Zoek product..."
+        class="flex-1 min-w-0 px-3.5 py-2 rounded-2xl bg-slate-100 text-xs sm:text-sm font-medium focus:outline-none focus:ring-2 focus:ring-teal-500" />
+      <button type="button" onclick="openProductEditorModal(null)"
+        class="w-9 h-9 rounded-xl bg-teal-600 hover:bg-teal-700 text-white font-black text-base flex items-center justify-center shrink-0 shadow-sm"
+        title="Nieuw product" aria-label="Nieuw product">+</button>
+      <button type="button" onclick="notifyScannerParked()"
+        class="w-9 h-9 rounded-xl bg-slate-100 text-slate-400 border border-slate-200 flex items-center justify-center text-sm shrink-0"
+        title="AI-etiketscanner (geparkeerd)" aria-label="AI-etiketscanner (geparkeerd)">📷</button>
     </div>
 
-    <!-- TAB 3: FRIDGE, FREEZER, PANTRY & MEAL PREP -->
-    <div id="tabFridge" class="hidden space-y-4">
-      <section class="bg-white rounded-3xl p-5 card-shadow border border-slate-100 space-y-3.5">
-        <div class="flex flex-wrap items-center justify-between gap-2">
-          <div>
-            <h2 id="lblMealPrepsTitle" class="text-base font-extrabold text-slate-900"></h2>
-            <p id="lblMealPrepsSub" class="text-xs text-slate-500"></p>
-          </div>
-          <button onclick="openMealPrepBuilderModal(null, false)" class="px-3.5 py-2 rounded-xl bg-amber-500 hover:bg-amber-600 text-slate-950 text-xs font-extrabold shadow" id="btnNewMealPrep"></button>
-        </div>
-
-        <div class="relative">
-          <input type="text" id="mealPrepSearchInput" oninput="renderFridgeTab()" onkeyup="renderFridgeTab()" class="w-full px-3.5 py-2.5 rounded-2xl bg-slate-100 text-xs sm:text-sm font-semibold focus:outline-none focus:ring-2 focus:ring-amber-500" />
-        </div>
-
-        <div id="mealPrepsList" class="space-y-3 max-h-[340px] overflow-y-auto custom-scroll pr-1"></div>
-      </section>
-
-      <section class="bg-white rounded-3xl p-5 card-shadow border border-teal-100 space-y-3.5">
-        <div class="flex flex-wrap items-center justify-between gap-2">
-          <div class="flex items-center gap-2">
-            <span class="w-8 h-8 rounded-xl bg-teal-50 border border-teal-200 flex items-center justify-center text-base">🧊</span>
-            <div>
-              <h2 id="lblFridgeOnlyTitle" class="text-base font-extrabold text-slate-900"></h2>
-              <p id="lblFridgeOnlySub" class="text-xs text-slate-500"></p>
-            </div>
-          </div>
-          <button onclick="openAddFridgeModal('fridge')" class="px-3 py-1.5 rounded-xl bg-teal-600 hover:bg-teal-700 text-white text-xs font-bold shadow" id="btnAddFridgeItem"></button>
-        </div>
-        <div id="fridgeOnlyList" class="space-y-2 max-h-[260px] overflow-y-auto custom-scroll pr-1"></div>
-      </section>
-
-      <section class="bg-white rounded-3xl p-5 card-shadow border border-sky-100 space-y-3.5">
-        <div class="flex flex-wrap items-center justify-between gap-2">
-          <div class="flex items-center gap-2">
-            <span class="w-8 h-8 rounded-xl bg-sky-50 border border-sky-200 flex items-center justify-center text-base">❄️</span>
-            <div>
-              <h2 id="lblFreezerOnlyTitle" class="text-base font-extrabold text-slate-900"></h2>
-              <p id="lblFreezerOnlySub" class="text-xs text-slate-500"></p>
-            </div>
-          </div>
-          <button onclick="openAddFridgeModal('freezer')" class="px-3 py-1.5 rounded-xl bg-sky-600 hover:bg-sky-700 text-white text-xs font-bold shadow" id="btnAddFreezerItem"></button>
-        </div>
-        <div id="freezerOnlyList" class="space-y-2 max-h-[260px] overflow-y-auto custom-scroll pr-1"></div>
-      </section>
-
-      <section class="bg-white rounded-3xl p-5 card-shadow border border-amber-100 space-y-3.5">
-        <div class="flex flex-wrap items-center justify-between gap-2">
-          <div class="flex items-center gap-2">
-            <span class="w-8 h-8 rounded-xl bg-amber-50 border border-amber-200 flex items-center justify-center text-base">🗄️</span>
-            <div>
-              <h2 id="lblPantryOnlyTitle" class="text-base font-extrabold text-slate-900"></h2>
-              <p id="lblPantryOnlySub" class="text-xs text-slate-500"></p>
-            </div>
-          </div>
-          <button onclick="openAddFridgeModal('pantry')" class="px-3 py-1.5 rounded-xl bg-amber-500 hover:bg-amber-600 text-slate-950 text-xs font-extrabold shadow" id="btnAddPantryItem"></button>
-        </div>
-        <div id="pantryOnlyList" class="space-y-2 max-h-[260px] overflow-y-auto custom-scroll pr-1"></div>
-      </section>
+    <div class="flex items-center gap-2">
+      <select id="productDbCategoryFilter" onchange="renderProductsTab()"
+        class="flex-1 px-3 py-1.5 rounded-xl bg-slate-100 text-xs font-bold text-slate-700 focus:outline-none"></select>
+      <select id="productDbScopeFilter" onchange="renderProductsTab()"
+        class="px-3 py-1.5 rounded-xl bg-slate-100 text-xs font-bold text-slate-700 focus:outline-none">
+        <option value="all">Alles</option>
+        <option value="general">🌐 Algemeen</option>
+        <option value="private">🔒 Privé</option>
+      </select>
     </div>
+  </section>
 
-    <!-- TAB 4: SPORT & PR TRACKER (MASTER REQUIREMENTS v7) -->
-    <div id="tabSport" class="hidden space-y-4">
-      <!-- 1. Full Workout Templates -->
-      <section class="bg-white rounded-3xl p-5 card-shadow border border-slate-100 space-y-3">
-        <div class="flex flex-wrap items-center justify-between gap-2">
-          <div>
-            <h2 id="lblWorkoutRoutinesTitle" class="text-base font-extrabold text-slate-900"></h2>
-            <p id="lblWorkoutRoutinesSub" class="text-xs text-slate-500"></p>
-          </div>
-          <button onclick="openRoutineBuilderModal(null)" class="px-3.5 py-2 rounded-xl bg-indigo-600 hover:bg-indigo-700 text-white text-xs font-bold shadow" id="btnNewRoutine"></button>
-        </div>
-        <div id="workoutRoutinesList" class="space-y-2.5 max-h-[300px] overflow-y-auto custom-scroll pr-1"></div>
-   
-      </section>
-
-      <!-- 2. Logged Workouts & PR Tracker (Unified v7 Engine) -->
-      <section class="bg-white rounded-3xl p-5 card-shadow border border-slate-100 space-y-4">
-        <div class="flex flex-wrap items-center justify-between gap-2">
-          <div>
-            <h2 id="lblSportTitle" class="text-base font-extrabold text-slate-900"></h2>
-            <p id="lblSportSub" class="text-xs text-slate-500"></p>
-          </div>
-          <button onclick="openWorkoutModal(null)" class="px-3.5 py-2 rounded-xl bg-teal-600 hover:bg-teal-700 text-white text-xs font-bold shadow" id="btnLogWorkout"></button>
-        </div>
-        <div id="prSummaryBadges" class="flex gap-2 overflow-x-auto no-scrollbar pb-1"></div>
-        <div id="workoutsList" class="space-y-2.5 max-h-[440px] overflow-y-auto custom-scroll pr-1"></div>
-      </section>
-
-
-      <!-- Eigen kaart voor Challenges -->
-      <section class="bg-white rounded-3xl p-5 card-shadow border border-slate-100 space-y-3">
-        <div id="challengesSectionContainer" class="space-y-3"></div>
-      </section>
-      
-      <!-- 3. Searchable & Editable Exercise Database (Deduplicated + PR Config + Indicative Kcal/hr) -->
-      <section class="bg-white rounded-3xl p-5 card-shadow border border-slate-100 space-y-3">
-        <div class="flex flex-wrap items-center justify-between gap-2">
-          <div>
-            <h2 id="lblExerciseDbTitle" class="text-base font-extrabold text-slate-900"></h2>
-            <p id="lblExerciseDbSub" class="text-xs text-slate-500"></p>
-          </div>
-          <button onclick="openExerciseEditorModal(null)" class="px-3.5 py-2 rounded-xl bg-slate-900 hover:bg-slate-800 text-white text-xs font-bold shadow" id="btnAddDbExercise"></button>
-        </div>
-        <div class="grid grid-cols-1 sm:grid-cols-3 gap-2">
-          <input type="text" id="exerciseDbSearchInput" oninput="renderExerciseDatabaseList()" class="px-3 py-2 rounded-xl bg-slate-100 text-xs font-bold focus:outline-none focus:ring-2 focus:ring-teal-500" />
-          <select id="exerciseDbCategoryFilter" onchange="renderExerciseDatabaseList()" class="px-3 py-2 rounded-xl bg-slate-100 text-xs font-bold"></select>
-          <select id="exerciseDbTypeFilter" onchange="renderExerciseDatabaseList()" class="px-3 py-2 rounded-xl bg-slate-100 text-xs font-bold"></select>
-        </div>
-        <p id="lblKcalRefDisclaimer" class="text-[11px] text-slate-500 bg-slate-50 border border-slate-200/80 rounded-xl px-3 py-2"></p>
-        <div id="exerciseDatabaseList" class="space-y-1.5 max-h-[380px] overflow-y-auto custom-scroll pr-1"></div>
-      </section>
-    </div>
+  <div id="productsDbList" class="space-y-2"></div>
+</div>
 
  <!-- TAB 5: BODY -->
     <div id="tabBody" class="hidden space-y-4">
@@ -514,7 +423,6 @@
         <div id="goalsList" class="space-y-3"></div>
       </section>
     </div>
-<!-- TAB 7: FRIENDS (2027 PLACEHOLDER) -->
 <!-- TAB 7: FRIENDS (2027 PLACEHOLDER) -->
 <div id="tabFriends" class="hidden space-y-4">
   <section class="bg-white rounded-3xl p-6 card-shadow border border-slate-100 text-center space-y-2">
@@ -712,50 +620,98 @@
     </div>
   </div>
 
-  <!-- 3. PRODUCT CREATE / EDIT MODAL -->
-  <div id="productEditorModal" class="hidden fixed inset-0 z-50 bg-slate-900/60 backdrop-blur-xs flex items-end sm:items-center justify-center p-0 sm:p-4">
-    <div class="bg-white w-full max-w-lg rounded-t-3xl sm:rounded-3xl p-5 max-h-[90vh] overflow-y-auto space-y-4 shadow-2xl">
-      <div class="flex items-center justify-between">
-        <h3 id="productEditorTitle" class="font-extrabold text-slate-900 text-base"></h3>
-        <button onclick="closeModal('productEditorModal')" class="w-8 h-8 rounded-full bg-slate-100 text-slate-600 font-bold">✕</button>
-      </div>
+  <!-- 3. PRODUCT CREATE / EDIT MODAL (2027) -->
+<div id="productEditorModal" class="hidden fixed inset-0 z-50 bg-slate-900/60 backdrop-blur-xs flex items-end sm:items-center justify-center p-0 sm:p-4">
+  <div class="bg-white w-full max-w-lg rounded-t-3xl sm:rounded-3xl p-5 max-h-[90vh] overflow-y-auto space-y-4 shadow-2xl">
+    <div class="flex items-center justify-between">
+      <h3 id="productEditorTitle" class="font-extrabold text-slate-900 text-base"></h3>
+      <button type="button" onclick="closeModal('productEditorModal')" class="w-8 h-8 rounded-full bg-slate-100 text-slate-600 font-bold">✕</button>
+    </div>
 
-      <input type="hidden" id="editProdId" />
+    <form id="productEditorForm" onsubmit="saveProductFromEditor(event)" class="space-y-3">
+      <input type="hidden" id="editProductId" />
 
-      <div class="space-y-3">
-        <div>
-          <label id="lblProdName" class="block text-xs font-bold text-slate-700 mb-1"></label>
-          <input type="text" id="editProdName" class="w-full px-3.5 py-2.5 rounded-2xl bg-slate-100 text-sm font-bold focus:outline-none focus:ring-2 focus:ring-teal-500" />
+      <div class="grid grid-cols-1 sm:grid-cols-2 gap-2.5">
+        <div class="sm:col-span-2">
+          <label id="lblProdName" for="prodNameInput" class="block text-xs font-bold text-slate-700 mb-1">Productnaam *</label>
+          <input type="text" id="prodNameInput" required class="w-full px-3.5 py-2.5 rounded-2xl bg-slate-100 text-sm font-bold focus:outline-none focus:ring-2 focus:ring-teal-500" />
         </div>
 
         <div>
-          <label id="lblProdCategory" class="block text-xs font-bold text-slate-700 mb-1"></label>
+          <label for="prodBrandInput" class="block text-xs font-bold text-slate-700 mb-1">Merk</label>
+          <input type="text" id="prodBrandInput" class="w-full px-3.5 py-2.5 rounded-2xl bg-slate-100 text-sm font-bold focus:outline-none focus:ring-2 focus:ring-teal-500" />
+        </div>
+
+        <div>
+          <label id="lblProdCategory" for="editProdCategorySelect" class="block text-xs font-bold text-slate-700 mb-1">Categorie</label>
           <select id="editProdCategorySelect" onchange="toggleNewCategoryInput()" class="w-full px-3.5 py-2.5 rounded-2xl bg-slate-100 text-sm font-bold focus:outline-none"></select>
         </div>
+      </div>
 
-        <div id="newCategoryInputWrap" class="hidden">
-          <label id="lblNewCategoryName" class="block text-xs font-bold text-teal-700 mb-1"></label>
-          <input type="text" id="editProdNewCategory" class="w-full px-3.5 py-2.5 rounded-2xl bg-teal-50 border border-teal-200 text-sm font-bold focus:outline-none" />
+      <div id="newCategoryInputWrap" class="hidden">
+        <label id="lblNewCategoryName" for="editProdNewCategory" class="block text-xs font-bold text-teal-700 mb-1"></label>
+        <input type="text" id="editProdNewCategory" class="w-full px-3.5 py-2.5 rounded-2xl bg-teal-50 border border-teal-200 text-sm font-bold focus:outline-none" />
+      </div>
+
+      <div class="grid grid-cols-3 gap-2">
+        <div>
+          <label for="prodPackageVolumeInput" class="block text-[11px] font-bold text-slate-600 mb-1">Inhoud</label>
+          <input type="number" id="prodPackageVolumeInput" min="0" step="1" class="w-full px-3 py-2 rounded-xl bg-slate-100 text-sm font-bold focus:outline-none focus:ring-2 focus:ring-teal-500" />
         </div>
-
-        <p id="lblPer100gHint" class="text-xs font-extrabold text-slate-500 uppercase tracking-wide pt-1"></p>
-
-        <div class="grid grid-cols-3 gap-2.5">
-          <div><label class="text-[11px] font-bold text-slate-600">Kcal</label><input type="number" step="0.1" id="editProdKcal" class="w-full px-3 py-2 rounded-xl bg-slate-100 text-sm font-bold mt-0.5" /></div>
-          <div><label id="lblEditProt" class="text-[11px] font-bold text-emerald-700"></label><input type="number" step="0.1" id="editProdProt" class="w-full px-3 py-2 rounded-xl bg-emerald-50 text-sm font-bold mt-0.5" /></div>
-          <div><label id="lblEditCarbs" class="text-[11px] font-bold text-amber-700"></label><input type="number" step="0.1" id="editProdCarbs" class="w-full px-3 py-2 rounded-xl bg-amber-50 text-sm font-bold mt-0.5" /></div>
-          <div><label id="lblEditFat" class="text-[11px] font-bold text-rose-700"></label><input type="number" step="0.1" id="editProdFat" class="w-full px-3 py-2 rounded-xl bg-rose-50 text-sm font-bold mt-0.5" /></div>
-          <div><label id="lblEditFiber" class="text-[11px] font-bold text-violet-700"></label><input type="number" step="0.1" id="editProdFiber" class="w-full px-3 py-2 rounded-xl bg-violet-50 text-sm font-bold mt-0.5" /></div>
-          <div><label id="lblEditSalt" class="text-[11px] font-bold text-slate-600"></label><input type="number" step="0.01" id="editProdSalt" class="w-full px-3 py-2 rounded-xl bg-slate-100 text-sm font-bold mt-0.5" /></div>
+        <div>
+          <label for="prodUnitVolumeInput" class="block text-[11px] font-bold text-slate-600 mb-1">Stukvolume</label>
+          <input type="number" id="prodUnitVolumeInput" min="0" step="1" class="w-full px-3 py-2 rounded-xl bg-slate-100 text-sm font-bold focus:outline-none focus:ring-2 focus:ring-teal-500" />
         </div>
+        <div>
+          <label for="prodUnitInput" class="block text-[11px] font-bold text-slate-600 mb-1">Eenheid</label>
+          <select id="prodUnitInput" class="w-full px-3 py-2 rounded-xl bg-slate-100 text-xs font-bold text-slate-800 focus:outline-none focus:ring-2 focus:ring-teal-500">
+            <option value="mg">mg</option>
+            <option value="ml">ml</option>
+          </select>
+        </div>
+      </div>
+
+      <div class="pt-1 border-t border-slate-100">
+        <p id="lblPer100gHint" class="text-xs font-extrabold text-slate-500 uppercase tracking-wide mb-2">Voedingswaarden (per 100g / 100ml)</p>
+        <div class="grid grid-cols-2 sm:grid-cols-5 gap-2">
+          <div>
+            <label for="prodKcalInput" class="block text-[10px] font-bold text-slate-500 mb-1">🔥 kcal</label>
+            <input type="number" id="prodKcalInput" min="0" step="1" required class="w-full px-2.5 py-2 rounded-xl bg-slate-100 text-sm font-bold focus:outline-none focus:ring-2 focus:ring-teal-500" />
+          </div>
+          <div>
+            <label for="prodFatInput" class="block text-[10px] font-bold text-slate-500 mb-1">🥑 Vet (g)</label>
+            <input type="number" id="prodFatInput" min="0" step="0.1" class="w-full px-2.5 py-2 rounded-xl bg-slate-100 text-sm font-bold focus:outline-none focus:ring-2 focus:ring-teal-500" />
+          </div>
+          <div>
+            <label for="prodCarbsInput" class="block text-[10px] font-bold text-slate-500 mb-1">🌾 Koolh. (g)</label>
+            <input type="number" id="prodCarbsInput" min="0" step="0.1" class="w-full px-2.5 py-2 rounded-xl bg-slate-100 text-sm font-bold focus:outline-none focus:ring-2 focus:ring-teal-500" />
+          </div>
+          <div>
+            <label for="prodFiberInput" class="block text-[10px] font-bold text-slate-500 mb-1">🥦 Vezels (g)</label>
+            <input type="number" id="prodFiberInput" min="0" step="0.1" class="w-full px-2.5 py-2 rounded-xl bg-slate-100 text-sm font-bold focus:outline-none focus:ring-2 focus:ring-teal-500" />
+          </div>
+          <div>
+            <label for="prodProteinInput" class="block text-[10px] font-bold text-slate-500 mb-1">🐟 Eiwit (g)</label>
+            <input type="number" id="prodProteinInput" min="0" step="0.1" class="w-full px-2.5 py-2 rounded-xl bg-slate-100 text-sm font-bold focus:outline-none focus:ring-2 focus:ring-teal-500" />
+          </div>
+        </div>
+      </div>
+
+      <div>
+        <label for="prodScopeInput" class="block text-xs font-bold text-slate-700 mb-1">Opslaan in</label>
+        <select id="prodScopeInput" class="w-full px-3 py-2 rounded-xl bg-slate-100 text-xs font-bold text-slate-800 focus:outline-none focus:ring-2 focus:ring-teal-500">
+          <option value="private">🔒 Privé productlijst</option>
+          <option value="general">🌐 Algemene productlijst</option>
+        </select>
       </div>
 
       <div class="flex gap-2 pt-2">
-        <button onclick="closeModal('productEditorModal')" class="flex-1 py-3 rounded-2xl bg-slate-100 text-slate-700 font-bold text-sm" id="btnCancelProdEdit"></button>
-        <button onclick="saveProductFromEditor()" class="flex-1 py-3 rounded-2xl bg-teal-600 text-white font-bold text-sm shadow" id="btnSaveProdEdit"></button>
+        <button type="button" onclick="closeModal('productEditorModal')" class="flex-1 py-3 rounded-2xl bg-slate-100 text-slate-700 font-bold text-sm" id="btnCancelProdEdit">Annuleren</button>
+        <button type="submit" class="flex-1 py-3 rounded-2xl bg-teal-600 text-white font-bold text-sm shadow" id="btnSaveProdEdit">Opslaan</button>
       </div>
-    </div>
+    </form>
   </div>
+</div>
 
 <!-- 4. SETTINGS MODAL -->
   <div id="settingsModal" class="hidden fixed inset-0 z-50 bg-slate-900/60 backdrop-blur-xs flex items-end sm:items-center justify-center p-0 sm:p-4">

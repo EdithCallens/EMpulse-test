@@ -7,12 +7,14 @@ import {
   doc, getDoc, setDoc, collection, getDocs
 } from "./config/firebase.js";
 
-import {
-  I18N, CATEGORY_TRANSLATIONS, getCategoryLabel, normalizeCategory
-} from "./data/i18n.js";
+import { I18N, CATEGORY_TRANSLATIONS } from "./data/i18n.js";
 
 import {
-  EXCEL_PRODUCTS_286, ALL_DEFAULT_PRODUCTS
+  EXCEL_PRODUCTS_286,
+  ALL_DEFAULT_PRODUCTS,
+  PRODUCT_CATEGORIES_2027,
+  getCategoryLabel,
+  normalizeCategory,
 } from "./data/products.js";
 
 import {
@@ -492,18 +494,53 @@ function cleanSharedExercise(data, docId) {
 }
 
 async function loadSharedProductsFromCloud() {
+  const uid =
+    (typeof currentUser !== "undefined" && currentUser?.uid)
+      ? currentUser.uid
+      : (typeof userData?.uid === "string" ? userData.uid : "");
+
   try {
     const snap = await getDocs(collection(db, "shared_products"));
     snap.forEach((docSnap) => {
-      const p = cleanSharedProduct(docSnap.data());
-      if (p) productsMap.set(p.id, p);
+      const rawDoc = { id: docSnap.id, ...docSnap.data() };
+      const cleaned = typeof cleanSharedProduct === "function"
+        ? cleanSharedProduct(rawDoc)
+        : rawDoc;
+      if (!cleaned) return;
+
+      const p = normalizeProductRecord(
+        {
+          ...cleaned,
+          id: cleaned.id || docSnap.id,
+          category: typeof normalizeCategory === "function"
+            ? normalizeCategory(cleaned.category)
+            : cleaned.category,
+          scope: "general",
+        },
+        uid
+      );
+      if (p?.id) productsMap.set(String(p.id), p);
     });
   } catch (e) {
     console.warn("Shared products fetch warning:", e);
   }
-  if (userData.customProducts && typeof userData.customProducts === "object") {
-    Object.values(userData.customProducts).forEach(p => {
-      if (p && p.id) productsMap.set(p.id, { ...p, category: normalizeCategory(p.category) });
+
+  if (userData?.customProducts && typeof userData.customProducts === "object") {
+    Object.entries(userData.customProducts).forEach(([key, raw]) => {
+      if (!raw || typeof raw !== "object") return;
+      const p = normalizeProductRecord(
+        {
+          ...raw,
+          id: raw.id || key,
+          category: typeof normalizeCategory === "function"
+            ? normalizeCategory(raw.category)
+            : raw.category,
+          scope: "private",
+          ownerId: raw.ownerId || uid,
+        },
+        uid
+      );
+      if (p?.id) productsMap.set(String(p.id), p);
     });
   }
 }
@@ -925,8 +962,18 @@ window.switchTab = function (tab) {
 
   const showDateBar = (tab === "dashboard" || tab === "diary" || tab === "sport");
   document.getElementById("dateProfileBar")?.classList.toggle("hidden", !showDateBar);
-  document.getElementById("diaryProfileSubbar")?.classList.toggle("hidden", tab !== "diary");
+
+  const isFuel = (tab === "diary" || tab === "products" || tab === "fridge");
+  document.getElementById("fuelSubnav")?.classList.toggle("hidden", !isFuel);
+
   renderAllViews();
+
+  if (isFuel && typeof switchFuelSubtab === "function") {
+    const targetSubtab = tab === "products"
+      ? "products"
+      : (tab === "fridge" ? (activeFuelSubtab === "recipes" ? "recipes" : "inventory") : "diary");
+    switchFuelSubtab(targetSubtab);
+  }
 };
 
 window.changeDate = function (delta) {
@@ -1556,53 +1603,165 @@ function getLocationLabel(loc) {
 }
 
 // ==================== 10. DIARY & MACROS ====================
+// --- FUEL v2027 HELPERS & SUBTAB ROUTING ---
+let activeFuelSubtab = "diary";
+
+const FUEL_ICONS = {
+  kcal: "🔥",
+  fat: "🥑",
+  carbs: "🌾",
+  fiber: "🥦",
+  protein: "🐟",
+};
+
+function fmtInt(val) {
+  const n = Number(val || 0);
+  return Number.isFinite(n) ? Math.round(n) : 0;
+}
+
+function populateCategorySelects(selectedCategory = "overig") {
+  const normalized = typeof normalizeCategory === "function"
+    ? normalizeCategory(selectedCategory)
+    : "overig";
+
+  const editorSelect = document.getElementById("editProdCategorySelect");
+  if (editorSelect) {
+    editorSelect.innerHTML = PRODUCT_CATEGORIES_2027
+      .map((c) => `<option value="${c.id}">${c.label}</option>`)
+      .join("");
+    editorSelect.value = normalized;
+  }
+
+  const filterSelect = document.querySelector('#fuelSubnav ~ * select, select[id*="CategoryFilter"], select[id*="prodCategory"]');
+  if (filterSelect && filterSelect !== editorSelect && filterSelect.options.length <= 1) {
+    const current = filterSelect.value || "all";
+    filterSelect.innerHTML = [
+      `<option value="all">Alle categorieën</option>`,
+      ...PRODUCT_CATEGORIES_2027.map((c) => `<option value="${c.id}">${c.label}</option>`),
+    ].join("");
+    filterSelect.value = current;
+  }
+}
+
+function formatFuelMacrosLine(m = {}, mode = "meal") {
+  const kcal = fmtInt(m.kcal);
+  const fat = fmtInt(m.fat);
+  const carbs = fmtInt(m.carbs);
+  const fiber = fmtInt(m.fiber);
+  const protein = fmtInt(m.protein);
+
+  // Etiketvolgorde voor Producten/Recepten: Energie · Vetten · Koolhydraten · Vezels · Eiwitten
+  if (mode === "label") {
+    return `${FUEL_ICONS.kcal} ${kcal} · ${FUEL_ICONS.fat} ${fat} · ${FUEL_ICONS.carbs} ${carbs} · ${FUEL_ICONS.fiber} ${fiber} · ${FUEL_ICONS.protein} ${protein}`;
+  }
+  // Diary-maaltijdregel: compact met iconen en hele getallen
+  return `${FUEL_ICONS.protein} ${protein}  ${FUEL_ICONS.carbs} ${carbs}  ${FUEL_ICONS.fat} ${fat}  ${FUEL_ICONS.fiber} ${fiber}`;
+}
+
+function syncFuelStickyOffset() {
+  const sub = document.getElementById("fuelSubnav");
+  if (!sub) return;
+  const topbar =
+    document.getElementById("empTopbar") ||
+    document.getElementById("dateProfileBar") ||
+    document.querySelector("header.sticky, header.fixed, [data-topbar]");
+  const height = topbar ? Math.round(topbar.getBoundingClientRect().height) : 64;
+  sub.style.top = `${height}px`;
+}
+window.addEventListener("resize", syncFuelStickyOffset);
+
+function shouldTrackWater() {
+  return userData?.settings?.trackWater !== false;
+}
+
+window.switchFuelSubtab = function (subtab) {
+  const allowed = ["diary", "products", "recipes", "inventory"];
+  activeFuelSubtab = allowed.includes(subtab) ? subtab : "diary";
+
+  document.querySelectorAll(".fuel-subtab-btn").forEach((btn) => {
+    const isActive = btn.dataset.fuelSubtab === activeFuelSubtab;
+    btn.className = isActive
+      ? "fuel-subtab-btn py-1.5 rounded-xl text-xs font-extrabold transition bg-teal-600 text-white shadow-sm"
+      : "fuel-subtab-btn py-1.5 rounded-xl text-xs font-bold transition text-slate-600 hover:text-slate-900";
+  });
+
+  // Alleen profiel-dropdown tonen op Diary
+  const profWrap = document.getElementById("fuelHeaderProfileWrap");
+  if (profWrap) profWrap.classList.toggle("hidden", activeFuelSubtab !== "diary");
+
+  // Tijdelijke koppeling naar bestaande legacy-containers tot Stap 4/5 Receptenboek & Voorraad splitsen
+  const showDiary = activeFuelSubtab === "diary";
+  const showProducts = activeFuelSubtab === "products";
+  const showFridgeLegacy = activeFuelSubtab === "recipes" || activeFuelSubtab === "inventory";
+
+  document.getElementById("tabDiary")?.classList.toggle("hidden", !showDiary);
+  document.getElementById("tabProducts")?.classList.toggle("hidden", !showProducts);
+  document.getElementById("tabFridge")?.classList.toggle("hidden", !showFridgeLegacy);
+
+  if (showDiary && typeof renderDiaryTab === "function") renderDiaryTab();
+  if (showProducts && typeof renderProductsTab === "function") renderProductsTab();
+  if (showFridgeLegacy && typeof renderFridgeTab === "function") renderFridgeTab();
+};
+
 function renderDiaryTab() {
-  const t = (typeof I18N !== "undefined" && I18N[currentLang]) ? I18N[currentLang] : I18N.nl;
-  const { day, activeProf, totKcal, totProt, totCarbs, totFat, totFiber } = calculateDayTotals(selectedDate);
+  const t = (typeof I18N !== "undefined" && I18N?.[currentLang]) ? I18N[currentLang] : (I18N?.nl || {});
+  const { day, activeProf } = calculateDayTotals(selectedDate);
   const mealsMap = (day && typeof day.meals === "object" && day.meals) ? day.meals : {};
   const macroProfiles = Array.isArray(userData?.macroProfiles) ? userData.macroProfiles : [];
   const mealSlots = Array.isArray(userData?.mealSlots) ? userData.mealSlots : [];
 
+  // Macroprofiel-dropdown in #fuelSubnav vullen
   const profSel = document.getElementById("activeProfileSelect");
   if (profSel) {
     profSel.innerHTML = macroProfiles.map(p =>
-      `<option value="${escapeHtml(String(p.id))}" ${p.id === day.profileId ? "selected" : ""}>${escapeHtml(p.name)} (${Number(p.kcal || 0)} kcal)</option>`
+      `<option value="${escapeHtml(String(p.id))}" ${p.id === day?.profileId ? "selected" : ""}>${escapeHtml(String(p.name || ""))}</option>`
     ).join("");
   }
+
+  // Splitst verbruikt vs. gepland zodat de voortgangsbalk 100% + ~70% kan tonen
+  const consumed = { kcal: 0, protein: 0, carbs: 0, fat: 0, fiber: 0 };
+  const planned = { kcal: 0, protein: 0, carbs: 0, fat: 0, fiber: 0 };
+
+  mealSlots.forEach((_, idx) => {
+    const items = Array.isArray(mealsMap[String(idx)]) ? mealsMap[String(idx)] : [];
+    items.forEach(item => {
+      const target = item?.status === "planned" ? planned : consumed;
+      target.kcal += Number(item?.kcal || 0);
+      target.protein += Number(item?.protein || 0);
+      target.carbs += Number(item?.carbs || 0);
+      target.fat += Number(item?.fat || 0);
+      target.fiber += Number(item?.fiber || 0);
+    });
+  });
 
   const setText = (id, val) => {
     const el = document.getElementById(id);
     if (el) el.textContent = val;
   };
-  const setWidth = (id, pct) => {
-    const el = document.getElementById(id);
-    if (el) el.style.width = `${Math.max(0, Math.min(100, pct))}%`;
+  const setMacroRow = (key, cVal, pVal, goalVal) => {
+    const safeGoal = Math.max(1, Number(goalVal || 0));
+    const cPct = Math.max(0, Math.min(100, (cVal / safeGoal) * 100));
+    const pPct = Math.max(0, Math.min(100 - cPct, (pVal / safeGoal) * 100));
+    const totalRounded = fmtInt(cVal + pVal);
+    const goalRounded = fmtInt(goalVal);
+
+    setText(`val${key}Left`, `${totalRounded} / ${goalRounded}`);
+    setText(`val${key}Right`, `${totalRounded} / ${goalRounded} g`);
+
+    const cBar = document.getElementById(`bar${key}Consumed`);
+    const pBar = document.getElementById(`bar${key}Planned`);
+    if (cBar) cBar.style.width = `${cPct}%`;
+    if (pBar) pBar.style.width = `${pPct}%`;
   };
 
-  setText("kcalConsumedText", Math.round(totKcal));
-  setText("kcalTargetText", `/ ${Number(activeProf.kcal || 0)} kcal`);
+  setText("lblDailyMacros", t.dailyMacrosTitle || "Dagelijkse macro's");
+  setText("kcalConsumedText", String(fmtInt(consumed.kcal + planned.kcal)));
+  setText("kcalTargetText", ` / ${fmtInt(activeProf?.kcal || 0)} kcal`);
 
-  const diff = Math.round(Number(activeProf.kcal || 0) - totKcal);
-  setText("lblRemainingKcal", diff >= 0
-    ? t.remainingKcal.replace("{0}", diff)
-    : t.overKcal.replace("{0}", Math.abs(diff)));
-
-  const safeKcalGoal = Math.max(1, Number(activeProf.kcal || 1));
-  setWidth("kcalProgressBar", (totKcal / safeKcalGoal) * 100);
-
-  setText("valProtein", `${Math.round(totProt)} / ${Number(activeProf.protein || 0)}g`);
-  setWidth("barProtein", (totProt / Math.max(1, Number(activeProf.protein || 1))) * 100);
-
-  setText("valCarbs", `${Math.round(totCarbs)} / ${Number(activeProf.carbs || 0)}g`);
-  setWidth("barCarbs", (totCarbs / Math.max(1, Number(activeProf.carbs || 1))) * 100);
-
-  setText("valFat", `${Math.round(totFat)} / ${Number(activeProf.fat || 0)}g`);
-  setWidth("barFat", (totFat / Math.max(1, Number(activeProf.fat || 1))) * 100);
-
-  setText("valFiber", `${Math.round(totFiber)} / ${Number(activeProf.fiber || 0)}g`);
-  setWidth("barFiber", (totFiber / Math.max(1, Number(activeProf.fiber || 1))) * 100);
-
-  setText("waterDisplay", `💧 ${Number(day.waterMl || 0)} / ${Number(userData?.waterGoal || 2000)} ml`);
+  setMacroRow("Protein", consumed.protein, planned.protein, activeProf?.protein || 0);
+  setMacroRow("Carbs", consumed.carbs, planned.carbs, activeProf?.carbs || 0);
+  setMacroRow("Fat", consumed.fat, planned.fat, activeProf?.fat || 0);
+  setMacroRow("Fiber", consumed.fiber, planned.fiber, activeProf?.fiber || 0);
 
   if (typeof renderCycleContextHints === "function") {
     renderCycleContextHints(selectedDate);
@@ -1613,63 +1772,60 @@ function renderDiaryTab() {
 
   container.innerHTML = mealSlots.map((slotName, idx) => {
     const items = Array.isArray(mealsMap[String(idx)]) ? mealsMap[String(idx)] : [];
-    const slotKcal = items.reduce((s, x) => s + Number(x?.kcal || 0), 0);
-    const slotProt = items.reduce((s, x) => s + Number(x?.protein || 0), 0);
 
     const itemsHtml = items.length === 0
-      ? `<p class="text-xs text-slate-400 italic py-1">${escapeHtml(t.emptySlot || "")}</p>`
+      ? `<p class="text-xs text-slate-400 italic py-2 border-t border-slate-100">${escapeHtml(t.emptySlot || "Nog niets gepland")}</p>`
       : items.map((item, itemIdx) => {
           const isPlanned = item?.status === "planned";
-          const qtyLabel = escapeHtml(item?.isMealPrep
-            ? `${Number(item.portions || 1)} ${t.portionsUnit || ""}`
-            : `${Number(item?.grams || 0)}g`);
-          const locBadge = item?.deductedFromStock
-            ? `<span class="px-1.5 py-0.5 rounded bg-sky-50 text-sky-700 text-[10px] font-bold">${getLocationIcon(item.deductedLocation)}</span>`
-            : "";
+          const qtyText = item?.isMealPrep
+            ? `${fmtInt(item.portions || 1)} ${escapeHtml(String(t.portionsUnit || "port."))}`
+            : `${fmtInt(item?.grams || 0)}g`;
+
+          const statusBtn = isPlanned
+            ? `<button type="button" onclick="markMealItemConsumed(${idx}, ${itemIdx})"
+                 class="w-6 h-6 rounded-full border-2 border-slate-300 hover:border-teal-600 shrink-0 transition"
+                 title="${escapeHtml(t.markConsumedBtn || "Markeer als verbruikt")}"></button>`
+            : `<span class="w-6 h-6 rounded-full bg-teal-600 text-white flex items-center justify-center text-xs font-black shrink-0">✓</span>`;
+
           return `
-            <div class="flex items-center justify-between py-2 border-t border-slate-100 text-xs gap-2">
-              <div class="min-w-0 flex-1">
-                <div class="font-bold text-slate-800 flex items-center gap-1.5 flex-wrap">
-                  <span class="truncate">${item?.isMealPrep ? "🍱 " : ""}${escapeHtml(String(item?.name || ""))}</span>
-                  <span class="text-slate-400 font-semibold">(${qtyLabel})</span>
-                  ${locBadge}
-                  ${isPlanned
-                    ? `<span class="px-1.5 py-0.5 rounded bg-amber-100 text-amber-800 text-[10px] font-extrabold">${escapeHtml(t.statusPlannedBadge || "")}</span>`
-                    : `<span class="px-1.5 py-0.5 rounded bg-emerald-50 text-emerald-700 text-[10px] font-bold">${escapeHtml(t.statusConsumedBadge || "")}</span>`
-                  }
-                </div>
-                <div class="text-[11px] text-slate-500">
-                  ${Math.round(Number(item?.kcal || 0))} kcal • P: ${Number(item?.protein || 0).toFixed(1)}g • C: ${Number(item?.carbs || 0).toFixed(1)}g • F: ${Number(item?.fat || 0).toFixed(1)}g • Fib: ${Number(item?.fiber || 0).toFixed(1)}g
+            <div class="flex items-start justify-between gap-2.5 py-2.5 border-t border-slate-100">
+              <div class="flex items-start gap-2.5 min-w-0 flex-1">
+                ${statusBtn}
+                <div class="min-w-0 flex-1">
+                  <div class="text-xs leading-snug break-words">
+                    <span class="font-bold text-slate-900">${escapeHtml(String(item?.name || ""))}</span>
+                    <span class="text-slate-400 font-medium ml-1 whitespace-nowrap">${qtyText}</span>
+                  </div>
+                  <div class="text-[11px] text-slate-500 mt-0.5 tabular-nums">
+                    ${formatFuelMacrosLine(item, "meal")}
+                  </div>
                 </div>
               </div>
-              <div class="flex items-center gap-1 shrink-0">
-                ${isPlanned ? `<button onclick="markMealItemConsumed(${idx}, ${itemIdx})" class="px-2 py-1 rounded-lg bg-emerald-100 text-emerald-800 text-[10px] font-extrabold">${escapeHtml(t.markConsumedBtn || "")}</button>` : ""}
-                <button onclick="removeMealItem(${idx}, ${itemIdx})" class="p-1.5 rounded-lg text-rose-500 hover:bg-rose-50 font-bold" title="Remove & restore stock">✕</button>
+              <div class="flex items-center gap-1.5 shrink-0">
+                <span class="text-xs font-bold text-slate-800 tabular-nums whitespace-nowrap">${fmtInt(item?.kcal || 0)} kcal</span>
+                <button type="button" onclick="removeMealItem(${idx}, ${itemIdx})"
+                  class="w-6 h-6 rounded-lg text-slate-300 hover:text-rose-500 hover:bg-rose-50 flex items-center justify-center text-xs transition"
+                  title="Verwijderen">✕</button>
               </div>
             </div>
           `;
         }).join("");
 
     return `
-      <div class="bg-white rounded-3xl p-4 card-shadow border border-slate-100">
-        <div class="flex items-center justify-between mb-2">
-          <div>
-            <h3 class="font-extrabold text-slate-900 text-sm">${escapeHtml(String(slotName || ""))}</h3>
-            <p class="text-[11px] text-slate-500 font-semibold">${Math.round(slotKcal)} kcal • ${Math.round(slotProt)}g ${escapeHtml(t.protein || "")}</p>
-          </div>
-          <div class="flex items-center gap-1.5">
-            ${items.length > 0 ? `
-              <button onclick="saveMealSlotAsFavorite(${idx})" class="px-2.5 py-1.5 rounded-xl bg-amber-50 hover:bg-amber-100 text-amber-800 border border-amber-200 text-xs font-extrabold transition">
-                ${escapeHtml(t.saveAsFavoriteBtn || "")}
-              </button>
-            ` : ""}
-            <button onclick="openAddFoodModal(${idx})" class="px-3 py-1.5 rounded-xl bg-teal-50 hover:bg-teal-100 text-teal-800 text-xs font-extrabold transition">
-              ${escapeHtml(t.addFoodBtn || "")}
-            </button>
+      <section class="bg-white rounded-3xl p-4 card-shadow border border-slate-100">
+        <div class="flex items-center justify-between gap-2 mb-2">
+          <h3 class="font-extrabold text-slate-900 text-sm">${escapeHtml(String(slotName || ""))}</h3>
+          <div class="flex items-center gap-1.5 shrink-0">
+            <button type="button" onclick="saveMealSlotAsFavorite(${idx})"
+              class="w-7 h-7 rounded-lg border border-slate-200 hover:bg-amber-50 hover:border-amber-200 text-slate-500 hover:text-amber-600 flex items-center justify-center text-xs transition"
+              title="${escapeHtml(t.saveAsFavoriteBtn || "Favoriet")}" aria-label="Favoriet">♡</button>
+            <button type="button" onclick="openAddFoodModal(${idx})"
+              class="w-7 h-7 rounded-lg border border-slate-200 hover:bg-teal-50 hover:border-teal-200 text-slate-700 hover:text-teal-700 flex items-center justify-center text-sm font-bold transition"
+              title="${escapeHtml(t.addFoodBtn || "Toevoegen")}" aria-label="Toevoegen">+</button>
           </div>
         </div>
         <div>${itemsHtml}</div>
-      </div>
+      </section>
     `;
   }).join("");
 }
@@ -2496,110 +2652,253 @@ window.deleteFridgeItem = async function (idx) {
 };
 
 // ==================== 13. PRODUCTS DATABASE & EDITOR ====================
-function getAllUniqueCategories() {
-  const set = new Set(Object.keys(CATEGORY_TRANSLATIONS));
-  productsMap.forEach(p => { if (p.category) set.add(p.category); });
-  const locale = currentLang === "en" ? "en" : "nl";
-  return Array.from(set).sort((a, b) =>
-    getCategoryLabel(a, currentLang).localeCompare(getCategoryLabel(b, currentLang), locale)
-  );
+
+function toProductDoc2027(raw = {}, fallbackOwnerId = "") {
+  const src = (raw && typeof raw === "object") ? raw : {};
+  const m = (src.macros && typeof src.macros === "object") ? src.macros : {};
+
+  const num = (v, d = 0) => {
+    const n = Number(v);
+    return Number.isFinite(n) ? n : d;
+  };
+
+  const rawUnit = String(src.unit || "").toLowerCase();
+  const unit = (rawUnit === "ml" || rawUnit === "mg") ? rawUnit : "mg";
+
+  const scope = src.scope === "private" ? "private" : "general";
+  const reviewStatus = (src.reviewStatus === "pending_review" || src.reviewStatus === "approved")
+    ? src.reviewStatus
+    : (scope === "general" ? "pending_review" : "approved");
+
+  const category = typeof normalizeCategory === "function"
+    ? normalizeCategory(src.category)
+    : (String(src.category || "").trim() || "overig");
+
+  const macros = {
+    kcal: num(m.kcal ?? src.kcal, 0),
+    fat: num(m.fat ?? src.fat, 0),
+    carbs: num(m.carbs ?? src.carbs, 0),
+    fiber: num(m.fiber ?? src.fiber, 0),
+    protein: num(m.protein ?? src.protein, 0),
+  };
+
+  return {
+    id: String(src.id || ""),
+    name: String(src.name || "").trim(),
+    brand: String(src.brand || "").trim(),
+    category,
+    packageVolume: num(src.packageVolume ?? src.volume ?? src.packSize, 0),
+    unitVolume: num(src.unitVolume ?? src.portionSize, 0),
+    unit,
+    scope,
+    ownerId: String(src.ownerId || fallbackOwnerId || ""),
+    reviewStatus,
+    macros,
+    // Tijdelijke compatibiliteit tot alle callers macros.* lezen
+    kcal: macros.kcal,
+    fat: macros.fat,
+    carbs: macros.carbs,
+    fiber: macros.fiber,
+    protein: macros.protein,
+  };
 }
 
-function populateCategoryDropdowns() {
-  const t = I18N[currentLang];
-  const cats = getAllUniqueCategories();
-  const optionsHtml = `<option value="">${t.allCategories}</option>` +
-    cats.map(c => `<option value="${c}">${getCategoryLabel(c, currentLang)}</option>`).join("");
+function normalizeProductRecord(raw = {}, fallbackOwnerId = "") {
+  return toProductDoc2027(raw, fallbackOwnerId);
+}
+
+function getCategoryList2027() {
+  if (Array.isArray(PRODUCT_CATEGORIES_2027) && PRODUCT_CATEGORIES_2027.length > 0) {
+    return PRODUCT_CATEGORIES_2027;
+  }
+  return [
+    { id: "zuivel-eieren", label: "Zuivel & eieren" },
+    { id: "vlees", label: "Vlees" },
+    { id: "vis", label: "Vis" },
+    { id: "groenten", label: "Groenten" },
+    { id: "fruit", label: "Fruit" },
+    { id: "brood-granen", label: "Brood & granen" },
+    { id: "vetten-noten-sauzen", label: "Vetten, noten & sauzen" },
+    { id: "dranken", label: "Dranken" },
+    { id: "snacks-zoet", label: "Snacks & zoet" },
+    { id: "overig", label: "Overig" },
+  ];
+}
+
+function getProductCategoryLabel(catIdOrLabel) {
+  const normalized = typeof normalizeCategory === "function"
+    ? normalizeCategory(catIdOrLabel)
+    : String(catIdOrLabel || "overig");
+
+  const match = getCategoryList2027().find(c => c.id === normalized);
+  if (match) {
+    if (currentLang === "en" && typeof getCategoryLabel === "function") {
+      return getCategoryLabel(normalized, "en");
+    }
+    return match.label;
+  }
+  return typeof getCategoryLabel === "function"
+    ? getCategoryLabel(normalized, currentLang)
+    : "Overig";
+}
+
+function populateCategoryDropdowns(selectedEditorCategory = null) {
+  const t = (typeof I18N !== "undefined" && I18N?.[currentLang]) ? I18N[currentLang] : (I18N?.nl || {});
+  const cats = getCategoryList2027();
+
+  const filterHtml =
+    `<option value="">${escapeHtml(t.allCategories || "Alle categorieën")}</option>` +
+    cats.map(c => `<option value="${c.id}">${escapeHtml(getProductCategoryLabel(c.id))}</option>`).join("");
 
   ["productDbCategoryFilter", "mealFoodCatFilter"].forEach(id => {
     const el = document.getElementById(id);
-    if (el) {
-      const prev = el.value;
-      el.innerHTML = optionsHtml;
-      if (prev) el.value = prev;
-    }
+    if (!el) return;
+    const prev = el.value;
+    el.innerHTML = filterHtml;
+    if (prev && cats.some(c => c.id === prev)) el.value = prev;
+    else el.value = "";
   });
 
-  const scanSel = document.getElementById("scanProdCat");
-  if (scanSel) {
-    scanSel.innerHTML = cats.map(c => `<option value="${c}">${getCategoryLabel(c, currentLang)}</option>`).join("");
-  }
+  const baseEditorHtml = cats
+    .map(c => `<option value="${c.id}">${escapeHtml(getProductCategoryLabel(c.id))}</option>`)
+    .join("");
+
+  const editorSelectHtml =
+    baseEditorHtml +
+    `<option value="__NEW__">${escapeHtml(t.newCategoryOption || "+ Nieuwe categorie…")}</option>`;
+
+  ["editProdCategorySelect", "scanProdCat"].forEach(id => {
+    const el = document.getElementById(id);
+    if (!el) return;
+
+    const isEditorSelect = id === "editProdCategorySelect";
+    const currentTarget = selectedEditorCategory ?? el.value ?? "overig";
+    const normalized = currentTarget === "__NEW__" && isEditorSelect
+      ? "__NEW__"
+      : (typeof normalizeCategory === "function" ? normalizeCategory(currentTarget) : "overig");
+
+    el.innerHTML = isEditorSelect ? editorSelectHtml : baseEditorHtml;
+    el.value = normalized;
+  });
 }
 
 window.renderProductsTab = function () {
-  const t = I18N[currentLang];
-  const q = (document.getElementById("productDbSearch")?.value || "").toLowerCase().trim();
-  const cat = document.getElementById("productDbCategoryFilter")?.value || "";
-
-  const all = Array.from(productsMap.values());
-  const countEl = document.getElementById("lblProductsCount");
-  if (countEl) countEl.textContent = t.productsCount.replace("{0}", all.length);
-
-  const filtered = all.filter(p => {
-    const matchQ = !q || p.name.toLowerCase().includes(q);
-    const matchC = !cat || p.category === cat;
-    return matchQ && matchC;
-  });
-
+  const t = (typeof I18N !== "undefined" && I18N?.[currentLang]) ? I18N[currentLang] : (I18N?.nl || {});
   const listEl = document.getElementById("productsDbList");
   if (!listEl) return;
-  listEl.innerHTML = filtered.slice(0, 120).map(p => `
-    <div class="bg-white rounded-2xl p-3.5 card-shadow border border-slate-100 flex items-center justify-between gap-3">
-      <div class="min-w-0">
-        <div class="flex items-center gap-1.5">
-          <span class="font-bold text-xs sm:text-sm text-slate-900 truncate">${escapeHtml(p.name)}</span>
-          <span class="px-2 py-0.5 rounded-full bg-slate-100 text-slate-600 text-[10px] font-bold shrink-0">${getCategoryLabel(p.category, currentLang)}</span>
+
+  populateCategoryDropdowns();
+
+  const q = (document.getElementById("productDbSearch")?.value || "").toLowerCase().trim();
+  const rawCat = document.getElementById("productDbCategoryFilter")?.value || "";
+  const catFilter = rawCat ? normalizeCategory(rawCat) : "";
+  const scopeFilter = document.getElementById("productDbScopeFilter")?.value || "all";
+
+  const allRaw = (typeof productsMap !== "undefined" && productsMap instanceof Map)
+    ? Array.from(productsMap.values())
+    : (Array.isArray(userData?.products) ? userData.products : []);
+
+  const countEl = document.getElementById("lblProductsCount");
+  if (countEl && t.productsCount) {
+    countEl.textContent = String(t.productsCount).replace("{0}", String(allRaw.length));
+  }
+
+  const normalized = allRaw.map(item => normalizeProductRecord(item));
+
+  const filtered = normalized.filter(p => {
+    const matchScope = scopeFilter === "all" || p.scope === scopeFilter;
+    const catLabel = getProductCategoryLabel(p.category).toLowerCase();
+    const matchQ = !q || `${p.name} ${p.brand} ${p.category} ${catLabel}`.toLowerCase().includes(q);
+    const matchC = !catFilter || p.category === catFilter;
+    return matchScope && matchQ && matchC;
+  });
+
+  if (filtered.length === 0) {
+    listEl.innerHTML = `
+      <div class="bg-white rounded-3xl p-6 text-center text-xs text-slate-400 border border-slate-100">
+        ${escapeHtml(t.noProductsFound || "Geen producten gevonden.")}
+      </div>`;
+    return;
+  }
+
+  listEl.innerHTML = filtered.slice(0, 120).map(p => {
+    const scopeBadge = p.scope === "private"
+      ? `<span class="px-2 py-0.5 rounded-full bg-slate-100 text-slate-700 text-[10px] font-bold shrink-0">🔒 Privé</span>`
+      : `<span class="px-2 py-0.5 rounded-full bg-teal-50 text-teal-700 text-[10px] font-bold shrink-0">🌐 Algemeen</span>`;
+
+    const catLabel = getProductCategoryLabel(p.category);
+    const metaParts = [
+      p.brand,
+      catLabel,
+      p.packageVolume > 0 ? `${fmtInt(p.packageVolume)} ${p.unit}` : "",
+    ].filter(Boolean).map(part => escapeHtml(String(part))).join(" · ");
+
+    const unitHint = p.unitVolume > 0
+      ? `<span class="text-[10px] text-slate-400 ml-1">(${fmtInt(p.unitVolume)} ${p.unit}/stuk)</span>`
+      : "";
+
+    return `
+      <article onclick="openProductEditorModal('${escapeHtml(p.id)}')"
+        class="bg-white rounded-2xl p-3.5 border border-slate-100 card-shadow cursor-pointer hover:border-teal-200 transition space-y-1.5">
+        <div class="flex items-start justify-between gap-2">
+          <div class="min-w-0">
+            <h3 class="text-sm font-extrabold text-slate-900 truncate">${escapeHtml(p.name)}</h3>
+            <p class="text-[11px] text-slate-500 truncate">${metaParts}${unitHint}</p>
+          </div>
+          ${scopeBadge}
         </div>
-        <div class="text-[11px] text-slate-500 mt-1">
-          <strong class="text-teal-700">${p.kcal} kcal</strong> • P: ${p.protein}g • C: ${p.carbs}g • F: ${p.fat}g • Fib: ${p.fiber || 0}g
+        <div class="text-[11px] font-semibold text-slate-700 tabular-nums">
+          ${formatFuelMacrosLine(p.macros, "label")}
         </div>
-      </div>
-      <button onclick="openProductEditorModal('${p.id}')" class="px-3 py-1.5 rounded-xl bg-slate-100 hover:bg-teal-50 text-slate-700 hover:text-teal-800 text-xs font-bold shrink-0">
-        ✏️ ${t.editBtn}
-      </button>
-    </div>
-  `).join("");
+      </article>
+    `;
+  }).join("");
 };
 
-window.openProductEditorModal = function (prodId) {
-  const t = I18N[currentLang];
-  const cats = getAllUniqueCategories();
-  const catSel = document.getElementById("editProdCategorySelect");
-  if (catSel) {
-    catSel.innerHTML = cats.map(c => `<option value="${c}">${getCategoryLabel(c, currentLang)}</option>`).join("") +
-      `<option value="__NEW__">${t.newCatOption}</option>`;
+window.openProductEditorModal = function (productId = null) {
+  const defaultScope = userData?.settings?.defaultProductList === "general" ? "general" : "private";
+  const raw = (productId && typeof productsMap !== "undefined" && productsMap instanceof Map)
+    ? productsMap.get(String(productId))
+    : null;
+  const p = raw ? normalizeProductRecord(raw) : null;
+  const initialCategory = p ? p.category : "overig";
+
+  populateCategoryDropdowns(initialCategory);
+
+  const setVal = (id, val) => {
+    const el = document.getElementById(id);
+    if (el) el.value = val;
+  };
+
+  const titleEl = document.getElementById("productEditorTitle");
+  if (titleEl) {
+    const t = (typeof I18N !== "undefined" && I18N?.[currentLang]) ? I18N[currentLang] : (I18N?.nl || {});
+    titleEl.textContent = p
+      ? (t.editProduct || "Product bewerken")
+      : (t.newProduct || "Nieuw product");
   }
+
+  setVal("editProductId", p ? p.id : "");
+  setVal("prodNameInput", p ? p.name : "");
+  setVal("prodBrandInput", p ? p.brand : "");
+  setVal("editProdCategorySelect", initialCategory);
+  setVal("editProdNewCategory", "");
+  setVal("prodPackageVolumeInput", p?.packageVolume || "");
+  setVal("prodUnitVolumeInput", p?.unitVolume || "");
+  setVal("prodUnitInput", p ? p.unit : "mg");
+  setVal("prodKcalInput", p ? Math.round(p.macros.kcal) : "");
+  setVal("prodFatInput", p ? p.macros.fat : 0);
+  setVal("prodCarbsInput", p ? p.macros.carbs : 0);
+  setVal("prodFiberInput", p ? p.macros.fiber : 0);
+  setVal("prodProteinInput", p ? p.macros.protein : 0);
+  setVal("prodScopeInput", p ? p.scope : defaultScope);
 
   document.getElementById("newCategoryInputWrap")?.classList.add("hidden");
-  const newCatInput = document.getElementById("editProdNewCategory");
-  if (newCatInput) newCatInput.value = "";
-
-  if (prodId && productsMap.has(prodId)) {
-    const p = productsMap.get(prodId);
-    document.getElementById("productEditorTitle").textContent = t.editProductTitle;
-    document.getElementById("editProdId").value = p.id;
-    document.getElementById("editProdName").value = p.name;
-    if (catSel) catSel.value = cats.includes(p.category) ? p.category : "Overig";
-    document.getElementById("editProdKcal").value = p.kcal;
-    document.getElementById("editProdProt").value = p.protein;
-    document.getElementById("editProdCarbs").value = p.carbs;
-    document.getElementById("editProdFat").value = p.fat;
-    document.getElementById("editProdFiber").value = p.fiber || 0;
-    document.getElementById("editProdSalt").value = p.salt || 0;
-  } else {
-    document.getElementById("productEditorTitle").textContent = t.createProductTitle;
-    document.getElementById("editProdId").value = "";
-    document.getElementById("editProdName").value = "";
-    if (catSel) catSel.value = "Overig";
-    document.getElementById("editProdKcal").value = "";
-    document.getElementById("editProdProt").value = "";
-    document.getElementById("editProdCarbs").value = "";
-    document.getElementById("editProdFat").value = "";
-    document.getElementById("editProdFiber").value = "";
-    document.getElementById("editProdSalt").value = "";
-  }
-
   document.getElementById("productEditorModal")?.classList.remove("hidden");
+};
+
+window.closeProductEditorModal = function () {
+  document.getElementById("productEditorModal")?.classList.add("hidden");
 };
 
 window.toggleNewCategoryInput = function () {
@@ -2607,39 +2906,60 @@ window.toggleNewCategoryInput = function () {
   document.getElementById("newCategoryInputWrap")?.classList.toggle("hidden", val !== "__NEW__");
 };
 
-window.saveProductFromEditor = async function () {
-  const name = (document.getElementById("editProdName")?.value || "").trim();
-  if (!name) return;
+window.saveProductFromEditor = async function (event) {
+  event?.preventDefault();
+  const getVal = (id) => document.getElementById(id)?.value ?? "";
 
-  let category = document.getElementById("editProdCategorySelect")?.value || "Overig";
-  if (category === "__NEW__") {
-    const customCat = (document.getElementById("editProdNewCategory")?.value || "").trim();
-    category = customCat || "Overig";
-  }
-  category = normalizeCategory(category);
+  const existingId = String(getVal("editProductId") || "").trim();
+  const id = existingId || `prod_${Date.now()}`;
+  const isNew = !existingId;
+  const scope = getVal("prodScopeInput") === "general" ? "general" : "private";
+  const unit = getVal("prodUnitInput") === "ml" ? "ml" : "mg";
 
-  const existingId = document.getElementById("editProdId")?.value || "";
-  const id = existingId || `custom_${Date.now()}`;
+const selectedCat = getVal("editProdCategorySelect") || "overig";
+const customCat = getVal("editProdNewCategory").trim();
+const rawCategory = (selectedCat === "__NEW__" && customCat) ? customCat : selectedCat;
 
-  const productObj = {
+  const uid = (typeof currentUser !== "undefined" && currentUser?.uid) ? currentUser.uid : "";
+  const existing = (typeof productsMap !== "undefined" && productsMap instanceof Map)
+    ? productsMap.get(id)
+    : null;
+
+  const product = toProductDoc2027({
     id,
-    name,
-    category,
-    kcal: Number(document.getElementById("editProdKcal")?.value || 0),
-    protein: Number(document.getElementById("editProdProt")?.value || 0),
-    carbs: Number(document.getElementById("editProdCarbs")?.value || 0),
-    fat: Number(document.getElementById("editProdFat")?.value || 0),
-    fiber: Number(document.getElementById("editProdFiber")?.value || 0),
-    salt: Number(document.getElementById("editProdSalt")?.value || 0),
-    isCustom: true,
-    updatedAt: new Date().toISOString()
-  };
+    name: getVal("prodNameInput"),
+    brand: getVal("prodBrandInput"),
+    category: rawCategory,
+    packageVolume: getVal("prodPackageVolumeInput"),
+    unitVolume: getVal("prodUnitVolumeInput"),
+    unit,
+    scope,
+    ownerId: existing?.ownerId || uid,
+    reviewStatus: scope === "general"
+      ? (isNew ? "pending_review" : (existing?.reviewStatus || "pending_review"))
+      : "approved",
+    macros: {
+      kcal: getVal("prodKcalInput"),
+      fat: getVal("prodFatInput"),
+      carbs: getVal("prodCarbsInput"),
+      fiber: getVal("prodFiberInput"),
+      protein: getVal("prodProteinInput"),
+    },
+  }, uid);
 
-  await saveProductToSharedCloud(productObj);
-  closeModal("productEditorModal");
-  populateCategoryDropdowns();
-  renderProductsTab();
-  showToast(I18N[currentLang].toastProductSaved, "bg-emerald-600");
+  if (!product.name) return;
+
+  if (typeof productsMap !== "undefined" && productsMap instanceof Map) {
+    productsMap.set(product.id, product);
+  }
+  if (typeof saveProductToFirestore === "function") {
+    await saveProductToFirestore(product);
+  } else if (typeof persistUserData === "function") {
+    await persistUserData();
+  }
+
+  closeProductEditorModal();
+  if (typeof renderProductsTab === "function") renderProductsTab();
 };
 
 // ==================== 14. SETTINGS MODAL ====================
