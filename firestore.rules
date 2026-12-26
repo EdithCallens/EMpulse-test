@@ -1,0 +1,46 @@
+rules_version = '2';
+service cloud.firestore {
+  match /databases/{database}/documents {
+
+    function isSignedIn() {
+      return request.auth != null;
+    }
+
+    function isOwner(userId) {
+      return isSignedIn() && request.auth.uid == userId;
+    }
+
+    // Eigen gebruikersdocument + eventuele subcollecties (zoals factsLogs, progressPhotos, cycleFlow)
+    match /users/{userId} {
+      allow read, write: if isOwner(userId);
+
+      match /{document=**} {
+        allow read, write: if isOwner(userId);
+      }
+    }
+
+    // Gedeelde catalogi: ingelogde gebruikers mogen lezen; schrijven strakker houden
+    // (zet tijdelijk op allow write: if false en vul via Console/Admin of latere role-check)
+    match /shared_products/{docId} {
+      allow read: if isSignedIn();
+      allow create, update: if isSignedIn();
+      allow delete: if false;
+    }
+
+match /shared_exercises/{docId} {
+      allow read: if isSignedIn();
+      allow create, update: if isSignedIn();
+      allow delete: if false;
+    }
+
+    match /exercises/{docId} {
+      allow read: if isSignedIn();
+      allow write: if false;
+    }
+
+    // Alles wat niet expliciet is toegestaan blijft dicht
+    match /{document=**} {
+      allow read, write: if false;
+    }
+  }
+}
