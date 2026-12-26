@@ -27,7 +27,7 @@ const MONTHS_EN = ["JAN", "FEB", "MAR", "APR", "MAY", "JUN", "JUL", "AUG", "SEP"
 // Tijdelijke brug tussen 2027-tabs en bestaande tabs in main.js
 const V2027_TAB_TO_LEGACY = {
   pulse: "dashboard",
-  fitness: "workouts",
+  fitness: "sport",
   fuel: "diary",
   facts: "body",
   focus: "progress",
