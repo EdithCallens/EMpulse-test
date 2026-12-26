@@ -293,7 +293,7 @@ async function initApp() {
           if (typeof switchTab === "function") switchTab(legacyTab);
         },
         renderAllFn: () => {
-          if (typeof renderAll === "function") renderAll();
+          if (typeof renderAllViews === "function") renderAllViews();
         },
         openSettingsFn: () => {
           document.getElementById("settingsModal")?.classList.remove("hidden");
