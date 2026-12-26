@@ -3077,11 +3077,17 @@ function populateExerciseSelect(selectId = "exerciseSelect", searchQuery = "", c
       sel.innerHTML = `<option value="">—</option>`;
     } else {
       sel.innerHTML = filtered.map(ex => `<option value="${escapeHtml(ex.name)}">${escapeHtml(ex.name)} (${escapeHtml(ex.category)})</option>`).join("");
-      if (currentVal && filtered.some(ex => ex.name === currentVal)) {
-        sel.value = currentVal;
-      } else {
-        sel.selectedIndex = 0;
-      }
+     const prevVal = currentVal;
+
+if (currentVal && filtered.some(ex => ex.name === currentVal)) {
+  sel.value = currentVal;
+} else if (sel.options.length > 0) {
+  sel.selectedIndex = 0;
+}
+
+if (prevVal !== sel.value && selectId === "exerciseSelect") {
+  onWorkoutExerciseSelected();
+}
     }
   }
   if (selectId === "exerciseSelect") onWorkoutExerciseSelected();
