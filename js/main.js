@@ -948,7 +948,7 @@ const placeholders = {
 // ==================== 8. NAVIGATION & DATE HELPERS ====================
 window.switchTab = function (tab) {
   activeTab = tab;
-  const allTabs = ["dashboard", "diary", "products", "fridge", "sport", "body", "progress", "friends"];
+  const allTabs = ["dashboard", "diary", "products", "fridge", "recipes", "sport", "body", "progress", "friends"];
   allTabs.forEach(k => {
     const panel = document.getElementById("tab" + k.charAt(0).toUpperCase() + k.slice(1));
     if (panel) panel.classList.toggle("hidden", k !== tab);
@@ -963,7 +963,7 @@ window.switchTab = function (tab) {
   const showDateBar = (tab === "dashboard" || tab === "diary" || tab === "sport");
   document.getElementById("dateProfileBar")?.classList.toggle("hidden", !showDateBar);
 
-  const isFuel = (tab === "diary" || tab === "products" || tab === "fridge");
+  const isFuel = (tab === "diary" || tab === "products" || tab === "fridge" || tab === "recipes");
   document.getElementById("fuelSubnav")?.classList.toggle("hidden", !isFuel);
 
   renderAllViews();
@@ -971,8 +971,13 @@ window.switchTab = function (tab) {
   if (isFuel && typeof switchFuelSubtab === "function") {
     const targetSubtab = tab === "products"
       ? "products"
-      : (tab === "fridge" ? (activeFuelSubtab === "recipes" ? "recipes" : "inventory") : "diary");
+      : (tab === "recipes"
+          ? "recipes"
+          : (tab === "fridge" ? (activeFuelSubtab === "recipes" ? "recipes" : "inventory") : "diary"));
     switchFuelSubtab(targetSubtab);
+    if (targetSubtab === "recipes" && typeof renderRecipesTab === "function") {
+      renderRecipesTab();
+    }
   }
 };
 
@@ -1710,13 +1715,19 @@ function renderDiaryTab() {
   const macroProfiles = Array.isArray(userData?.macroProfiles) ? userData.macroProfiles : [];
   const mealSlots = Array.isArray(userData?.mealSlots) ? userData.mealSlots : [];
 
-  // Macroprofiel-dropdown in #fuelSubnav vullen
-  const profSel = document.getElementById("activeProfileSelect");
-  if (profSel) {
-    profSel.innerHTML = macroProfiles.map(p =>
-      `<option value="${escapeHtml(String(p.id))}" ${p.id === day?.profileId ? "selected" : ""}>${escapeHtml(String(p.name || ""))}</option>`
-    ).join("");
-  }
+ // Macroprofiel-dropdown in #fuelSubnav vullen
+const profSel = document.getElementById("activeProfileSelect");
+if (profSel && Array.isArray(macroProfiles)) {
+  const activeProfileId = day?.profileId || "";
+  profSel.innerHTML = macroProfiles
+    .map(p => {
+      const id = String(p?.id ?? "");
+      const name = String(p?.name ?? "");
+      const selected = id === String(activeProfileId) ? " selected" : "";
+      return `<option value="${escapeHtml(id)}"${selected}>${escapeHtml(name)}</option>`;
+    })
+    .join("");
+}
 
   // Splitst verbruikt vs. gepland zodat de voortgangsbalk 100% + ~70% kan tonen
   const consumed = { kcal: 0, protein: 0, carbs: 0, fat: 0, fiber: 0 };
@@ -2960,6 +2971,427 @@ const rawCategory = (selectedCat === "__NEW__" && customCat) ? customCat : selec
 
   closeProductEditorModal();
   if (typeof renderProductsTab === "function") renderProductsTab();
+};
+
+// ==================== 14. RECIPES BOOK (FR-FUEL-REC) ====================
+
+window.recipesMap = (typeof window.recipesMap !== "undefined" && window.recipesMap instanceof Map)
+  ? window.recipesMap
+  : new Map();
+
+function normalizeRecipeRecord(raw = {}, fallbackOwnerId = "") {
+  const src = (raw && typeof raw === "object") ? raw : {};
+  const servings = Math.max(1, Number(src.servings) || 1);
+  const ingredients = Array.isArray(src.ingredients)
+    ? src.ingredients
+        .map(ing => ({
+          productId: String(ing?.productId || "").trim(),
+          amount: Math.max(0, Number(ing?.amount) || 0),
+          unit: ing?.unit === "ml" ? "ml" : "mg",
+        }))
+        .filter(ing => ing.productId && ing.amount > 0)
+    : [];
+
+  return {
+    id: String(src.id || "").trim(),
+    title: String(src.title || "").trim(),
+    servings,
+    imageUrl: String(src.imageUrl || src.photoUrl || "").trim(),
+    notes: String(src.notes || "").trim(),
+    ingredients,
+    ownerId: String(src.ownerId || fallbackOwnerId || ""),
+    updatedAt: src.updatedAt || null,
+  };
+}
+
+function getSafeUserData() {
+  if (typeof userData !== "undefined" && userData && typeof userData === "object") return userData;
+  if (typeof window.userData === "object" && window.userData) return window.userData;
+  return null;
+}
+
+function getRecipesList() {
+  if (window.recipesMap instanceof Map && window.recipesMap.size > 0) {
+    return Array.from(window.recipesMap.values()).map(r => normalizeRecipeRecord(r));
+  }
+  const ud = getSafeUserData();
+  if (Array.isArray(ud?.recipes)) {
+    return ud.recipes.map(r => normalizeRecipeRecord(r));
+  }
+  return [];
+}
+
+function computeRecipeMacros(recipe) {
+  const total = { kcal: 0, fat: 0, carbs: 0, fiber: 0, protein: 0 };
+  const map = (typeof productsMap !== "undefined" && productsMap instanceof Map) ? productsMap : null;
+
+  for (const ing of (recipe.ingredients || [])) {
+    const rawProd = map?.get(ing.productId);
+    if (!rawProd) continue;
+    const p = normalizeProductRecord(rawProd);
+    const factor = (Number(ing.amount) || 0) / 100; // waarden per 100 g/ml
+    total.kcal += (p.macros?.kcal ?? p.kcal ?? 0) * factor;
+    total.fat += (p.macros?.fat ?? p.fat ?? 0) * factor;
+    total.carbs += (p.macros?.carbs ?? p.carbs ?? 0) * factor;
+    total.fiber += (p.macros?.fiber ?? p.fiber ?? 0) * factor;
+    total.protein += (p.macros?.protein ?? p.protein ?? 0) * factor;
+  }
+
+  const servings = Math.max(1, Number(recipe.servings) || 1);
+  const perServing = {
+    kcal: total.kcal / servings,
+    fat: total.fat / servings,
+    carbs: total.carbs / servings,
+    fiber: total.fiber / servings,
+    protein: total.protein / servings,
+  };
+
+  return { total, perServing };
+}
+
+function readRecipeIngredientsFromDom() {
+  return Array.from(document.querySelectorAll("#recipeIngredientsContainer .recipe-ing-row"))
+    .map(row => ({
+      productId: row.querySelector(".ing-product")?.value || "",
+      amount: Number(row.querySelector(".ing-amount")?.value || 0),
+      unit: row.querySelector(".ing-unit")?.value === "ml" ? "ml" : "mg",
+    }))
+    .filter(ing => ing.productId && ing.amount > 0);
+}
+
+function formatRecipeMacrosPreview(m) {
+  const r = (v) => Math.round(Number(v) || 0);
+  const d = (v) => (Number(v) || 0).toFixed(1).replace(".", ",");
+  return `${r(m.kcal)} kcal · E ${d(m.protein)}g · K ${d(m.carbs)}g · V ${d(m.fat)}g · Vz ${d(m.fiber)}g`;
+}
+
+window.stockBatches = (typeof window.stockBatches !== "undefined" && Array.isArray(window.stockBatches))
+  ? window.stockBatches
+  : [];
+
+function getTodayIsoDate() {
+  return new Date().toISOString().slice(0, 10);
+}
+
+window.openRecipeStockModal = function (recipeId) {
+  const recipe = getRecipesList().find(r => r.id === String(recipeId));
+  if (!recipe) return;
+
+  document.getElementById("stockRecipeId").value = recipe.id;
+  document.getElementById("recipeStockTitle").textContent = "Porties naar voorraad";
+  document.getElementById("recipeStockSubtitle").textContent = `${recipe.title} · ${recipe.servings} porties totaal`;
+
+  const wrap = document.getElementById("recipeStockRows");
+  if (wrap) wrap.innerHTML = "";
+
+  addRecipeStockRow({
+    portions: recipe.servings,
+    location: "fridge",
+    productionDate: getTodayIsoDate(),
+    expiryDate: "",
+  });
+
+  document.getElementById("recipeStockModal")?.classList.remove("hidden");
+};
+
+window.closeRecipeStockModal = function () {
+  document.getElementById("recipeStockModal")?.classList.add("hidden");
+};
+
+window.addRecipeStockRow = function (batch = {}) {
+  const wrap = document.getElementById("recipeStockRows");
+  if (!wrap) return;
+
+  const prodDate = batch.productionDate || getTodayIsoDate();
+  const expDate = batch.expiryDate || "";
+  const loc = batch.location || "fridge";
+  const portions = Number(batch.portions ?? 1) || 1;
+
+  const row = document.createElement("div");
+  row.className = "stock-alloc-row bg-slate-50 border border-slate-200 rounded-2xl p-3 space-y-2.5";
+  row.innerHTML = `
+    <div class="flex items-center gap-2">
+      <select class="stock-loc min-w-0 flex-1 w-full px-3 py-2 rounded-xl bg-white border border-slate-200 text-xs font-bold text-slate-800 focus:outline-none focus:ring-2 focus:ring-teal-500">
+        <option value="fridge" ${loc === "fridge" ? "selected" : ""}>Koelkast</option>
+        <option value="freezer" ${loc === "freezer" ? "selected" : ""}>Diepvries</option>
+        <option value="pantry" ${loc === "pantry" ? "selected" : ""}>Voorraadkast</option>
+      </select>
+      <div class="relative w-24 shrink-0">
+        <input type="number" min="0.25" step="0.25" value="${portions}" oninput="updateRecipeStockSummary()"
+          class="stock-portions w-full px-2.5 py-2 pr-10 rounded-xl bg-white border border-slate-200 text-xs font-extrabold text-slate-800 tabular-nums focus:outline-none focus:ring-2 focus:ring-teal-500" />
+        <span class="pointer-events-none absolute right-2.5 top-1/2 -translate-y-1/2 text-[10px] font-bold text-slate-400">port.</span>
+      </div>
+      <button type="button" onclick="this.closest('.stock-alloc-row').remove(); updateRecipeStockSummary();"
+        class="w-8 h-8 rounded-xl bg-white border border-slate-200 text-slate-400 hover:text-rose-600 font-bold shrink-0">
+        ✕
+      </button>
+    </div>
+    <div class="grid grid-cols-1 sm:grid-cols-2 gap-2">
+      <div class="min-w-0">
+        <label class="block text-[10px] font-bold text-slate-500 mb-0.5">Productiedatum</label>
+        <input type="date" value="${prodDate}" class="stock-prod-date w-full min-w-0 px-2.5 py-1.5 rounded-xl bg-white border border-slate-200 text-xs font-semibold text-slate-800" />
+      </div>
+      <div class="min-w-0">
+        <label class="block text-[10px] font-bold text-slate-500 mb-0.5">THT-datum</label>
+        <input type="date" value="${expDate}" class="stock-exp-date w-full min-w-0 px-2.5 py-1.5 rounded-xl bg-white border border-slate-200 text-xs font-semibold text-slate-800" />
+      </div>
+    </div>
+  `;
+  wrap.appendChild(row);
+  updateRecipeStockSummary();
+};
+
+window.updateRecipeStockSummary = function () {
+  const recipeId = document.getElementById("stockRecipeId")?.value;
+  const recipe = getRecipesList().find(r => r.id === recipeId);
+  const totalServings = recipe ? recipe.servings : 0;
+
+  const allocated = Array.from(document.querySelectorAll("#recipeStockRows .stock-alloc-row"))
+    .reduce((sum, row) => sum + (Number(row.querySelector(".stock-portions")?.value) || 0), 0);
+
+  const el = document.getElementById("recipeStockSummary");
+  if (!el) return;
+  const over = totalServings > 0 && allocated > totalServings;
+  el.className = over
+    ? "text-xs font-extrabold text-amber-700 tabular-nums"
+    : "text-xs font-extrabold text-slate-700 tabular-nums";
+  el.textContent = `${allocated} / ${totalServings} porties verdeeld`;
+};
+
+window.saveRecipeStockAllocations = async function (event) {
+  event?.preventDefault();
+  const recipeId = document.getElementById("stockRecipeId")?.value;
+  const recipe = getRecipesList().find(r => r.id === recipeId);
+  if (!recipe) return;
+
+  const { perServing } = computeRecipeMacros(recipe);
+  const rows = Array.from(document.querySelectorAll("#recipeStockRows .stock-alloc-row"));
+
+  const newBatches = rows
+    .map(row => ({
+      id: `batch_${Date.now()}_${Math.random().toString(36).slice(2, 6)}`,
+      kind: "recipe",
+      refId: recipe.id,
+      title: recipe.title,
+      imageUrl: recipe.imageUrl || "",
+      location: row.querySelector(".stock-loc")?.value || "fridge",
+      portions: Number(row.querySelector(".stock-portions")?.value) || 0,
+      productionDate: row.querySelector(".stock-prod-date")?.value || getTodayIsoDate(),
+      expiryDate: row.querySelector(".stock-exp-date")?.value || "",
+      macrosPerServing: perServing,
+      createdAt: new Date().toISOString(),
+    }))
+    .filter(b => b.portions > 0);
+
+  if (newBatches.length === 0) return;
+
+  window.stockBatches.push(...newBatches);
+
+  const ud = (typeof getSafeUserData === "function") ? getSafeUserData() : null;
+  if (ud) {
+    ud.stockBatches = Array.isArray(ud.stockBatches) ? ud.stockBatches : [];
+    ud.stockBatches.push(...newBatches);
+  }
+
+  if (typeof persistUserData === "function") {
+    await persistUserData();
+  }
+  if (typeof renderInventoryTab === "function") {
+    renderInventoryTab();
+  }
+
+  closeRecipeStockModal();
+};
+
+// ==================== RENDEREN, INGREDIËNTEN & OPSLAAN ====================
+
+function renderRecipeThumbnail(imageUrl, title) {
+  const safeUrl = String(imageUrl || "").trim();
+  const fallback = `
+    <div class="w-16 h-16 rounded-2xl bg-teal-50 text-teal-700 flex items-center justify-center text-lg font-extrabold shrink-0">
+      🍽️
+    </div>`;
+  if (!safeUrl) return fallback;
+
+  return `
+    <div class="relative w-16 h-16 rounded-2xl overflow-hidden shrink-0 border border-slate-100 bg-teal-50">
+      <img src="${escapeHtml(safeUrl)}" alt="${escapeHtml(title || "Recept")}"
+        loading="lazy"
+        onerror="this.classList.add('hidden')"
+        class="w-full h-full object-cover" />
+      <span aria-hidden="true" class="pointer-events-none absolute inset-0 flex items-center justify-center text-lg font-extrabold text-teal-700 -z-10">
+        🍽️
+      </span>
+    </div>
+  `;
+}
+
+window.renderRecipesTab = function () {
+  const listEl = document.getElementById("recipesList");
+  if (!listEl) return;
+
+  const q = (document.getElementById("recipeSearchInput")?.value || "").toLowerCase().trim();
+  const recipes = getRecipesList().filter(r => !q || r.title.toLowerCase().includes(q));
+
+  if (recipes.length === 0) {
+    listEl.innerHTML = `
+      <div class="bg-white rounded-3xl p-6 text-center text-xs text-slate-400 border border-slate-100">
+        Nog geen recepten gevonden.
+      </div>`;
+    return;
+  }
+
+  listEl.innerHTML = recipes.map(r => {
+    const { perServing } = computeRecipeMacros(r);
+    const macrosLine = typeof formatFuelMacrosLine === "function"
+      ? formatFuelMacrosLine(perServing, "label")
+      : formatRecipeMacrosPreview(perServing);
+
+    return `
+      <article class="bg-white rounded-2xl p-3 border border-slate-100 card-shadow flex items-center gap-3">
+        ${renderRecipeThumbnail(r.imageUrl, r.title)}
+        <div class="min-w-0 flex-1 cursor-pointer" onclick="openRecipeEditorModal('${escapeHtml(r.id)}')">
+          <div class="flex items-center justify-between gap-2">
+            <h3 class="text-sm font-extrabold text-slate-900 truncate">${escapeHtml(r.title)}</h3>
+            <span class="text-[10px] font-bold px-2 py-0.5 rounded-full bg-slate-100 text-slate-600 shrink-0">
+              ${r.servings} ${r.servings === 1 ? "portie" : "porties"}
+            </span>
+          </div>
+          <p class="text-[11px] font-semibold text-slate-600 tabular-nums mt-0.5">${macrosLine} / portie</p>
+        </div>
+        <div class="flex items-center gap-1.5 shrink-0">
+          <button type="button" onclick="openRecipeStockModal('${escapeHtml(r.id)}')"
+            class="px-2.5 py-1.5 rounded-xl bg-slate-100 text-slate-700 text-[11px] font-extrabold hover:bg-slate-200">
+            + Voorraad
+          </button>
+          <button type="button" onclick="logRecipeServingToDiary('${escapeHtml(r.id)}')"
+            class="px-2.5 py-1.5 rounded-xl bg-teal-50 text-teal-700 text-[11px] font-extrabold hover:bg-teal-100">
+            + Diary
+          </button>
+        </div>
+      </article>
+    `;
+  }).join("");
+};
+
+function buildProductOptionsHtml(selectedId = "") {
+  const list = (typeof productsMap !== "undefined" && productsMap instanceof Map)
+    ? Array.from(productsMap.values()).map(p => normalizeProductRecord(p))
+    : [];
+  list.sort((a, b) => a.name.localeCompare(b.name, "nl"));
+  return `<option value="">Kies product…</option>` + list.map(p =>
+    `<option value="${escapeHtml(p.id)}" ${p.id === selectedId ? "selected" : ""}>${escapeHtml(p.name)}</option>`
+  ).join("");
+}
+
+window.updateRecipeMacrosPreview = function () {
+  const previewEl = document.getElementById("recipeMacrosPreview");
+  if (!previewEl) return;
+
+  const servings = Math.max(1, Number(document.getElementById("recipeServingsInput")?.value) || 1);
+  const ingredients = readRecipeIngredientsFromDom();
+  const { total, perServing } = computeRecipeMacros({ servings, ingredients });
+
+  previewEl.innerHTML = `
+    <div class="flex flex-wrap items-center justify-between gap-2 text-[11px]">
+      <span class="font-bold text-slate-500">Totaal gerecht</span>
+      <span class="font-extrabold text-slate-800 tabular-nums">${formatRecipeMacrosPreview(total)}</span>
+    </div>
+    <div class="flex flex-wrap items-center justify-between gap-2 text-[11px] mt-1">
+      <span class="font-bold text-teal-700">Per portie (÷ ${servings})</span>
+      <span class="font-extrabold text-teal-800 tabular-nums">${formatRecipeMacrosPreview(perServing)}</span>
+    </div>
+  `;
+};
+
+window.addRecipeIngredientRow = function (ing = { productId: "", amount: 100, unit: "mg" }) {
+  const wrap = document.getElementById("recipeIngredientsContainer");
+  if (!wrap) return;
+
+  const row = document.createElement("div");
+  row.className = "recipe-ing-row bg-slate-50 border border-slate-200/80 rounded-2xl p-2.5 space-y-2";
+  row.innerHTML = `
+    <div class="flex items-center gap-2">
+      <select onchange="updateRecipeMacrosPreview()"
+        class="ing-product min-w-0 flex-1 w-full px-3 py-2 rounded-xl bg-white border border-slate-200 text-xs font-bold text-slate-800 truncate focus:outline-none focus:ring-2 focus:ring-teal-500">
+        ${buildProductOptionsHtml(ing.productId)}
+      </select>
+      <button type="button" onclick="this.closest('.recipe-ing-row').remove(); updateRecipeMacrosPreview();"
+        class="w-8 h-8 rounded-xl bg-white border border-slate-200 text-slate-400 hover:text-rose-600 font-bold shrink-0">
+        ✕
+      </button>
+    </div>
+    <div class="flex items-center gap-2">
+      <input type="number" min="0" step="1" value="${Number(ing.amount) || 0}" oninput="updateRecipeMacrosPreview()"
+        class="ing-amount min-w-0 flex-1 px-3 py-2 rounded-xl bg-white border border-slate-200 text-xs font-extrabold text-slate-800 tabular-nums focus:outline-none focus:ring-2 focus:ring-teal-500" />
+      <select onchange="updateRecipeMacrosPreview()"
+        class="ing-unit w-28 px-2.5 py-2 rounded-xl bg-white border border-slate-200 text-xs font-bold text-slate-800 shrink-0 focus:outline-none focus:ring-2 focus:ring-teal-500">
+        <option value="mg" ${ing.unit === "mg" ? "selected" : ""}>g (totale)</option>
+        <option value="ml" ${ing.unit === "ml" ? "selected" : ""}>ml (totale)</option>
+      </select>
+    </div>
+  `;
+  wrap.appendChild(row);
+  updateRecipeMacrosPreview();
+};
+
+window.openRecipeEditorModal = function (recipeId = null) {
+  const existing = recipeId ? getRecipesList().find(r => r.id === String(recipeId)) : null;
+  const wrap = document.getElementById("recipeIngredientsContainer");
+  if (wrap) wrap.innerHTML = "";
+
+  document.getElementById("recipeEditorTitle").textContent = existing ? "Recept bewerken" : "Nieuw recept";
+  document.getElementById("editRecipeId").value = existing?.id || "";
+  document.getElementById("recipeTitleInput").value = existing?.title || "";
+  document.getElementById("recipeServingsInput").value = existing?.servings || 1;
+  document.getElementById("recipeImageInput").value = existing?.imageUrl || "";
+  document.getElementById("recipeNotesInput").value = existing?.notes || "";
+
+  const rows = existing?.ingredients?.length ? existing.ingredients : [{ productId: "", amount: 100, unit: "mg" }];
+  rows.forEach(addRecipeIngredientRow);
+
+  updateRecipeMacrosPreview();
+  document.getElementById("recipeEditorModal")?.classList.remove("hidden");
+};
+
+window.closeRecipeEditorModal = function () {
+  document.getElementById("recipeEditorModal")?.classList.add("hidden");
+};
+
+window.saveRecipeFromEditor = async function (event) {
+  event?.preventDefault();
+  const uid = (typeof currentUser !== "undefined" && currentUser?.uid) ? currentUser.uid : "";
+  const id = String(document.getElementById("editRecipeId")?.value || "").trim() || `rec_${Date.now()}`;
+
+  const recipe = normalizeRecipeRecord({
+    id,
+    title: document.getElementById("recipeTitleInput")?.value || "",
+    servings: document.getElementById("recipeServingsInput")?.value || 1,
+    imageUrl: document.getElementById("recipeImageInput")?.value || "",
+    notes: document.getElementById("recipeNotesInput")?.value || "",
+    ingredients: readRecipeIngredientsFromDom(),
+    updatedAt: new Date().toISOString(),
+  }, uid);
+
+  if (!recipe.title) return;
+
+  if (typeof recipesMap !== "undefined" && recipesMap instanceof Map) {
+    recipesMap.set(recipe.id, recipe);
+  }
+  if (Array.isArray(userData?.recipes)) {
+    const idx = userData.recipes.findIndex(r => r.id === recipe.id);
+    if (idx >= 0) userData.recipes[idx] = recipe;
+    else userData.recipes.push(recipe);
+  }
+
+  if (typeof saveRecipeToFirestore === "function") {
+    await saveRecipeToFirestore(recipe);
+  } else if (typeof persistUserData === "function") {
+    await persistUserData();
+  }
+
+  closeRecipeEditorModal();
+  renderRecipesTab();
 };
 
 // ==================== 14. SETTINGS MODAL ====================
