@@ -1,3 +1,5 @@
+import { loadVersionConfig } from "./config/featureFlags.js";
+
 import {
   auth, db, googleProvider,
   signInWithPopup, signInWithRedirect, getRedirectResult,
@@ -19,6 +21,115 @@ import {
 } from "./data/exercises.js";
 
 // ==================== 4. APP STATE ====================
+const MONTHS_NL = ["JAN", "FEB", "MRT", "APR", "MEI", "JUN", "JUL", "AUG", "SEP", "OKT", "NOV", "DEC"];
+const MONTHS_EN = ["JAN", "FEB", "MAR", "APR", "MAY", "JUN", "JUL", "AUG", "SEP", "OCT", "NOV", "DEC"];
+
+// Tijdelijke brug tussen 2027-tabs en bestaande tabs in main.js
+const V2027_TAB_TO_LEGACY = {
+  pulse: "dashboard",
+  fitness: "workouts",
+  fuel: "food",
+  facts: "body",
+  focus: "goals",
+  friends: "social"
+};
+
+function formatCompactDate(isoDate, lang = "nl") {
+  const [y, m, d] = String(isoDate || "").split("-").map(Number);
+  if (!y || !m || !d) return "";
+  const months = lang === "en" ? MONTHS_EN : MONTHS_NL;
+  return `${String(d).padStart(2, "0")} ${months[m - 1]} ${y}`;
+}
+
+function shiftIsoDate(isoDate, deltaDays) {
+  const [y, m, d] = String(isoDate || "").split("-").map(Number);
+  const dt = new Date(Date.UTC(y, (m || 1) - 1, (d || 1) + deltaDays));
+  return dt.toISOString().slice(0, 10);
+}
+
+function syncV2027ShellUI() {
+  const label = document.getElementById("empDateLabel");
+  if (label) label.textContent = formatCompactDate(selectedDate, currentLang);
+
+  const picker = document.getElementById("empDatePicker");
+  if (picker && picker.value !== selectedDate) {
+    picker.value = selectedDate;
+  }
+
+  const initialsEl = document.getElementById("empProfileInitials");
+  if (initialsEl && currentUser?.displayName) {
+    const parts = currentUser.displayName.trim().split(/\s+/);
+    initialsEl.textContent = ((parts[0]?.[0] || "") + (parts[1]?.[0] || "")).toUpperCase() || "U";
+  }
+}
+
+async function initV2027Shell({ switchTabFn, renderAllFn, openSettingsFn, openProfileFn } = {}) {
+  const cfg = await loadVersionConfig();
+  const topbar = document.getElementById("empTopbar");
+  const bottomNav = document.getElementById("empBottomNav");
+
+  if (!cfg.features.v2027Shell || !topbar || !bottomNav) return cfg;
+
+  document.body.classList.add("emp-v2027-shell-active");
+  topbar.classList.remove("hidden");
+  bottomNav.classList.remove("hidden");
+
+  const applyDateChange = (delta) => {
+    selectedDate = shiftIsoDate(selectedDate, delta);
+    syncV2027ShellUI();
+    renderAllFn?.();
+  };
+
+  document.getElementById("empPrevDayBtn")?.addEventListener("click", () => applyDateChange(-1));
+  document.getElementById("empNextDayBtn")?.addEventListener("click", () => applyDateChange(1));
+  document.getElementById("empLogoBtn")?.addEventListener("click", () => activateTab("pulse"));
+  document.getElementById("empSettingsBtn")?.addEventListener("click", () => openSettingsFn?.());
+  document.getElementById("empProfileBtn")?.addEventListener("click", () => openProfileFn?.());
+
+  const dateLabelBtn = document.getElementById("empDateLabel");
+  const datePicker = document.getElementById("empDatePicker");
+
+  if (dateLabelBtn && datePicker) {
+    dateLabelBtn.addEventListener("click", () => {
+      datePicker.value = selectedDate;
+      if (typeof datePicker.showPicker === "function") {
+        datePicker.showPicker();
+      } else {
+        datePicker.focus();
+        datePicker.click();
+      }
+    });
+
+    datePicker.addEventListener("change", (e) => {
+      const val = e.target.value;
+      if (!val) return;
+      if (typeof window.selectDate === "function") {
+        window.selectDate(val);
+      } else {
+        selectedDate = val;
+        syncV2027ShellUI();
+        renderAllFn?.();
+      }
+    });
+  }
+
+  const activateTab = (v2027Tab) => {
+    activeTab = v2027Tab;
+    bottomNav.querySelectorAll("[data-emp-tab]").forEach((btn) => {
+      btn.setAttribute("aria-selected", String(btn.getAttribute("data-emp-tab") === v2027Tab));
+    });
+    const legacyTab = V2027_TAB_TO_LEGACY[v2027Tab] || v2027Tab;
+    switchTabFn?.(legacyTab);
+  };
+
+  bottomNav.querySelectorAll("[data-emp-tab]").forEach((btn) => {
+    btn.addEventListener("click", () => activateTab(btn.getAttribute("data-emp-tab")));
+  });
+
+  syncV2027ShellUI();
+  return cfg;
+}
+
 let currentLang = localStorage.getItem("empulse_lang") || "nl";
 let currentUser = null;
 let activeTab = "dashboard";
@@ -168,15 +279,34 @@ async function initApp() {
     showAuthError(err);
   }
 
-  onAuthStateChanged(auth, async (user) => {
+ onAuthStateChanged(auth, async (user) => {
     if (user) {
       currentUser = user;
       await loadCloudUserData(user);
       await loadSharedProductsFromCloud();
       await loadSharedExercisesFromCloud();
       enterMainApp();
+
+      // 2027-shell starten zodra de app geladen is
+      await initV2027Shell({
+        switchTabFn: (legacyTab) => {
+          if (typeof switchTab === "function") switchTab(legacyTab);
+        },
+        renderAllFn: () => {
+          if (typeof renderAll === "function") renderAll();
+        },
+        openSettingsFn: () => {
+          document.getElementById("settingsModal")?.classList.remove("hidden");
+        },
+        openProfileFn: () => {
+          document.getElementById("profileModal")?.classList.remove("hidden");
+        }
+      });
     } else {
       currentUser = null;
+      document.getElementById("empTopbar")?.classList.add("hidden");
+      document.getElementById("empBottomNav")?.classList.add("hidden");
+      document.body.classList.remove("emp-v2027-shell-active");
       document.getElementById("splashScreen")?.classList.add("hidden");
       document.getElementById("authScreen")?.classList.remove("hidden");
     }
@@ -805,12 +935,16 @@ window.changeDate = function (delta) {
   selectedDate = d.toISOString().slice(0, 10);
   const picker = document.getElementById("datePicker");
   if (picker) picker.value = selectedDate;
+  syncV2027ShellUI();
   renderAllViews();
 };
 
 window.selectDate = function (val) {
   if (!val) return;
   selectedDate = val;
+  const picker = document.getElementById("datePicker");
+  if (picker) picker.value = selectedDate;
+  syncV2027ShellUI();
   renderAllViews();
 };
 

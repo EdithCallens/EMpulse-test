@@ -1,0 +1,172 @@
+:root {
+  --emp-topbar-h: 52px;
+  --emp-bottomnav-h: 60px;
+  --emp-bg: #f8fafc;
+  --emp-surface: #ffffff;
+  --emp-border: #e2e8f0;
+  --emp-text: #0f172a;
+  --emp-muted: #64748b;
+  --emp-accent: #0f766e;
+}
+
+body.emp-v2027-shell-active {
+  background: var(--emp-bg);
+  padding-top: calc(var(--emp-topbar-h) + env(safe-area-inset-top, 0px));
+  padding-bottom: calc(var(--emp-bottomnav-h) + env(safe-area-inset-bottom, 0px));
+}
+
+.emp-topbar {
+  position: fixed;
+  top: 0;
+  left: 0;
+  right: 0;
+  z-index: 40;
+  height: calc(var(--emp-topbar-h) + env(safe-area-inset-top, 0px));
+  padding: env(safe-area-inset-top, 0px) 12px 0;
+  display: grid;
+  grid-template-columns: auto 1fr auto;
+  align-items: center;
+  gap: 8px;
+  background: rgba(255, 255, 255, 0.96);
+  backdrop-filter: blur(8px);
+  border-bottom: 1px solid var(--emp-border);
+}
+
+.emp-brand-btn {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 34px;
+  height: 34px;
+  border-radius: 10px;
+  border: 0;
+  background: transparent;
+  padding: 0;
+  cursor: pointer;
+}
+
+.emp-brand-btn img {
+  width: 28px;
+  height: 28px;
+  object-fit: contain;
+  border-radius: 8px;
+}
+
+.emp-date-banner {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  gap: 6px;
+  justify-self: center;
+  padding: 4px 10px;
+  border-radius: 999px;
+  border: 1px solid var(--emp-border);
+  background: var(--emp-surface);
+  font-size: 13px;
+  font-weight: 600;
+  color: var(--emp-text);
+  white-space: nowrap;
+}
+
+.emp-date-banner button {
+  border: 0;
+  background: transparent;
+  color: var(--emp-muted);
+  font-size: 15px;
+  line-height: 1;
+  padding: 2px 6px;
+  cursor: pointer;
+}
+
+.emp-topbar-actions {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+}
+
+.emp-icon-btn {
+  width: 34px;
+  height: 34px;
+  border-radius: 999px;
+  border: 1px solid var(--emp-border);
+  background: var(--emp-surface);
+  color: var(--emp-text);
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  cursor: pointer;
+  overflow: hidden;
+  padding: 0;
+}
+
+.emp-icon-btn img {
+  width: 100%;
+  height: 100%;
+  object-fit: cover;
+}
+
+.emp-bottomnav {
+  position: fixed;
+  bottom: 0;
+  left: 0;
+  right: 0;
+  z-index: 40;
+  height: calc(var(--emp-bottomnav-h) + env(safe-area-inset-bottom, 0px));
+  padding: 0 4px env(safe-area-inset-bottom, 0px);
+  display: grid;
+  grid-template-columns: repeat(6, 1fr);
+  background: var(--emp-surface);
+  border-top: 1px solid var(--emp-border);
+}
+
+.emp-nav-tab {
+  border: 0;
+  background: transparent;
+  color: var(--emp-muted);
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  justify-content: center;
+  gap: 2px;
+  font-size: 11px;
+  font-weight: 500;
+  cursor: pointer;
+}
+
+.emp-nav-tab[aria-selected="true"] {
+  color: var(--emp-accent);
+  font-weight: 700;
+}
+
+.emp-date-label-btn {
+  position: relative;
+  border: 0;
+  background: transparent;
+  color: inherit;
+  font: inherit;
+  padding: 2px 4px;
+  border-radius: 999px;
+  cursor: pointer;
+}
+
+.emp-date-label-btn:hover {
+  background: rgba(15, 118, 110, 0.08);
+}
+
+.emp-date-banner {
+  position: relative;
+}
+
+.emp-hidden-date-input {
+  position: fixed;
+  top: 52px;
+  left: 50%;
+  transform: translateX(-50%);
+  width: 1px;
+  height: 1px;
+  opacity: 0;
+  pointer-events: none;
+  border: 0;
+  padding: 0;
+  margin: 0;
+}

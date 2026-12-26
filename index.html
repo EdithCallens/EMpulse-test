@@ -9,12 +9,31 @@
   <link href="https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600;700;800;900&display=swap" rel="stylesheet" />
  <link rel="stylesheet" href="./css/empulse.css" />
   <link rel="stylesheet" href="./css/tailwind.css" />
+  <link rel="stylesheet" href="./css/empulse-2027-shell.css" />
   <link rel="manifest" href="./manifest.json" />
 <meta name="theme-color" content="#0d9488" />
 <link rel="apple-touch-icon" href="./icon-192.png" />
 </head>
 <body class="min-h-screen pb-24">
+ <!-- ==================== 2027 HEADER ==================== -->
+  <header id="empTopbar" class="emp-topbar hidden" aria-label="EMpulse topbar">
+  <button id="empLogoBtn" type="button" class="emp-brand-btn" title="Pulse">
+    <img src="./icon-192.png" alt="EMpulse" />
+  </button>
 
+  <div class="emp-date-banner" role="group" aria-label="Date selector">
+  <button id="empPrevDayBtn" type="button" aria-label="Previous day">&lsaquo;</button>
+  <button id="empDateLabel" type="button" class="emp-date-label-btn" title="Kies een datum">26 DEC 2026</button>
+  <button id="empNextDayBtn" type="button" aria-label="Next day">&rsaquo;</button>
+  <input id="empDatePicker" type="date" class="emp-hidden-date-input" aria-label="Kies datum" tabindex="-1" />
+</div>
+  <div class="emp-topbar-actions">
+    <button id="empSettingsBtn" type="button" class="emp-icon-btn" aria-label="Settings">&#9881;</button>
+    <button id="empProfileBtn" type="button" class="emp-icon-btn" aria-label="MyProfile">
+      <span id="empProfileInitials">EC</span>
+    </button>
+  </div>
+</header>
   <!-- ==================== SPLASH SCREEN ==================== -->
   <div id="splashScreen" class="fixed inset-0 z-50 bg-gradient-to-br from-slate-950 via-teal-950 to-slate-900 text-white flex flex-col items-center justify-center p-6">
     <div class="w-16 h-16 rounded-2xl bg-gradient-to-tr from-emerald-500 to-teal-400 flex items-center justify-center text-3xl font-black shadow-xl mb-4">EM</div>
@@ -70,7 +89,8 @@
   <div id="toastBanner" class="hidden fixed top-4 left-1/2 -translate-x-1/2 z-50 max-w-sm w-[92%] rounded-2xl px-4 py-3 text-xs font-bold text-white shadow-xl flex items-center justify-between gap-2 transition-all"></div>
 
   <!-- ==================== TOP HEADER ==================== -->
-  <header class="sticky top-0 z-30 bg-white/95 backdrop-blur-md border-b border-slate-200/80">
+  
+  <header id="legacyHeader" class="hidden sticky top-0 z-30 bg-white/95 backdrop-blur-md border-b border-slate-200/80" >
     <div class="max-w-3xl mx-auto px-4 py-2.5 flex items-center justify-between gap-2">
       <div class="flex items-center gap-2.5 min-w-0 cursor-pointer" onclick="switchTab('dashboard')">
         <div class="w-9 h-9 rounded-xl bg-gradient-to-tr from-emerald-600 to-teal-500 text-white font-black text-sm flex items-center justify-center shadow shrink-0">EM</div>
@@ -115,29 +135,18 @@
     </div>
   </header>
 
-  <!-- ==================== MAIN CONTENT ==================== -->
+ <!-- ==================== MAIN CONTENT ==================== -->
   <main class="max-w-3xl mx-auto px-4 pt-4 space-y-4">
 
-    <!-- SHARED DATE BAR -->
-    <section id="dateProfileBar" class="bg-white rounded-3xl p-4 card-shadow border border-slate-100 space-y-3">
-      <div class="flex items-center justify-between gap-2">
-        <button onclick="changeDate(-1)" class="p-2.5 rounded-xl bg-slate-100 hover:bg-slate-200 text-slate-700 font-bold transition">◀</button>
-        <div class="text-center flex-1">
-          <input type="date" id="datePicker" onchange="selectDate(this.value)" class="font-extrabold text-slate-900 text-sm bg-transparent text-center focus:outline-none cursor-pointer" />
-          <p id="dateReadable" class="text-xs text-slate-500 font-medium"></p>
-        </div>
-        <button onclick="changeDate(1)" class="p-2.5 rounded-xl bg-slate-100 hover:bg-slate-200 text-slate-700 font-bold transition">▶</button>
+    <!-- SHARED MACRO PROFILE BAR (datum zit nu in #empTopbar) -->
+    <section id="diaryProfileSubbar" class="bg-white rounded-2xl px-4 py-2.5 border border-slate-100 flex items-center justify-between gap-2">
+      <div class="flex items-center gap-2 min-w-0">
+        <span class="text-xs font-bold text-slate-500 whitespace-nowrap" id="lblActiveProfile"></span>
+        <select id="activeProfileSelect" onchange="changeDayMacroProfile(this.value)" class="text-xs font-bold text-teal-800 bg-teal-50 border border-teal-200 rounded-xl px-2.5 py-1.5 truncate focus:outline-none"></select>
       </div>
-
-      <div id="diaryProfileSubbar" class="flex items-center justify-between gap-2 pt-2 border-t border-slate-100">
-        <div class="flex items-center gap-2 min-w-0">
-          <span class="text-xs font-bold text-slate-500 whitespace-nowrap" id="lblActiveProfile"></span>
-          <select id="activeProfileSelect" onchange="changeDayMacroProfile(this.value)" class="text-xs font-bold text-teal-800 bg-teal-50 border border-teal-200 rounded-xl px-2.5 py-1.5 truncate focus:outline-none"></select>
-        </div>
-        <button onclick="openMacroProfilesModal()" class="text-xs font-bold text-teal-700 hover:text-teal-900 whitespace-nowrap px-2.5 py-1.5 rounded-xl bg-teal-50/70">
-          <span id="btnManageProfiles"></span>
-        </button>
-      </div>
+      <button onclick="openMacroProfilesModal()" class="text-xs font-bold text-teal-700 hover:text-teal-900 whitespace-nowrap px-2.5 py-1.5 rounded-xl bg-teal-50/70">
+        <span id="btnManageProfiles"></span>
+      </button>
     </section>
 
     <!-- TAB 0: DASHBOARD -->
@@ -534,7 +543,15 @@
       </button>
     </div>
   </nav>
-
+    <!-- ==================== 2027 BOTTOM NAVIGATION ==================== -->
+<nav id="empBottomNav" class="emp-bottomnav hidden" aria-label="Primary navigation">
+  <button type="button" class="emp-nav-tab" data-emp-tab="pulse" aria-selected="true">Pulse</button>
+  <button type="button" class="emp-nav-tab" data-emp-tab="fitness" aria-selected="false">Fitness</button>
+  <button type="button" class="emp-nav-tab" data-emp-tab="fuel" aria-selected="false">Fuel</button>
+  <button type="button" class="emp-nav-tab" data-emp-tab="facts" aria-selected="false">Facts</button>
+  <button type="button" class="emp-nav-tab" data-emp-tab="focus" aria-selected="false">Focus</button>
+  <button type="button" class="emp-nav-tab" data-emp-tab="friends" aria-selected="false">Friends</button>
+</nav>
   <!-- ==================== MODALS ==================== -->
 
   <!-- 1. ADD FOOD / MEAL PREP TO DIARY SLOT MODAL -->
