@@ -28,9 +28,9 @@ const MONTHS_EN = ["JAN", "FEB", "MAR", "APR", "MAY", "JUN", "JUL", "AUG", "SEP"
 const V2027_TAB_TO_LEGACY = {
   pulse: "dashboard",
   fitness: "workouts",
-  fuel: "food",
+  fuel: "diary",
   facts: "body",
-  focus: "goals",
+  focus: "progress",
   friends: "social"
 };
 
@@ -1207,9 +1207,20 @@ function renderDashboardTab() {
   }
 
   const renderers = {
-    dailyScore: () => {
-      const { totalPct, nutritionPts, waterPts, sportPts } = computeDailyHealthScore(selectedDate);
-      const badgeColor = totalPct >= 80 ? "text-emerald-600 bg-emerald-50 border-emerald-200" : (totalPct >= 50 ? "text-amber-600 bg-amber-50 border-amber-200" : "text-slate-700 bg-slate-100 border-slate-200");
+   dailyScore: () => {
+      const t = (typeof I18N !== "undefined" && I18N[currentLang]) ? I18N[currentLang] : I18N.nl;
+      const rawScore = computeDailyHealthScore(selectedDate) || {};
+      const nutritionPts = Number(rawScore.nutritionPts || 0);
+      const waterPts = Number(rawScore.waterPts || 0);
+      const sportPts = Number(rawScore.sportPts || 0);
+      const totalPct = Math.max(0, Math.min(100, Number(rawScore.totalPct || 0)));
+
+      const badgeColor = totalPct >= 80
+        ? "text-emerald-600 bg-emerald-50 border-emerald-200"
+        : (totalPct >= 50
+          ? "text-amber-600 bg-amber-50 border-amber-200"
+          : "text-slate-700 bg-slate-100 border-slate-200");
+
       return `
         <section class="bg-white rounded-3xl p-4 card-shadow border border-slate-100 space-y-2.5 flex flex-col justify-between h-full">
           <div class="flex items-center justify-between gap-2">
@@ -1267,36 +1278,43 @@ function renderDashboardTab() {
       const day = getDayRecord(selectedDate);
       const progMap = day.dailyGoalsProgress || {};
 
-      return dailyGoals.map(g => {
+return dailyGoals.map(g => {
         const entry = progMap[g.id];
+        const safeId = escapeHtml(String(g.id ?? ""));
+        const safeTitle = escapeHtml(g.title || "");
+        const safeUnit = escapeHtml(g.unit || "");
+
         if (g.goalType === "counter") {
           const target = Math.max(1, Number(g.targetVal || 1));
-          const current = typeof entry === "object" ? Number(entry.value || 0) : (entry ? target : 0);
+          const rawCurrent = typeof entry === "object" ? Number(entry.value || 0) : (entry ? target : 0);
+          const current = Number.isFinite(rawCurrent) ? Math.max(0, rawCurrent) : 0;
           const pct = Math.min(100, Math.round((current / target) * 100));
           const isDone = current >= target;
+          const remainingDelta = Math.max(0, target - current);
+
           return `
             <section class="bg-white rounded-3xl p-4 card-shadow border ${isDone ? "border-emerald-300 bg-emerald-50/30" : "border-slate-100"} space-y-2.5">
               <div class="flex items-center justify-between gap-2">
-                <span class="text-xs font-extrabold text-slate-900">🎯 ${g.title}</span>
-                <span class="text-xs font-black ${isDone ? "text-emerald-600" : "text-teal-700"}">${current} / ${target} ${g.unit || ""} (${pct}%)</span>
+                <span class="text-xs font-extrabold text-slate-900">🎯 ${safeTitle}</span>
+                <span class="text-xs font-black ${isDone ? "text-emerald-600" : "text-teal-700"}">${current} / ${target} ${safeUnit} (${pct}%)</span>
               </div>
               <div class="w-full h-2 bg-slate-100 rounded-full overflow-hidden">
                 <div class="h-full ${isDone ? "bg-emerald-500" : "bg-teal-500"} rounded-full transition-all" style="width:${pct}%"></div>
               </div>
               <div class="flex items-center gap-2">
-                <button onclick="adjustDailyGoalCounterOnDate('${g.id}', -1, ${target})" class="w-8 h-8 rounded-xl bg-slate-100 text-slate-700 font-extrabold">-</button>
-                <button onclick="adjustDailyGoalCounterOnDate('${g.id}', 1, ${target})" class="px-3 py-1.5 rounded-xl bg-teal-600 text-white text-xs font-extrabold">+1 ${g.unit || ""}</button>
-                <button onclick="adjustDailyGoalCounterOnDate('${g.id}', ${target - current}, ${target})" class="ml-auto px-2.5 py-1.5 rounded-xl bg-emerald-50 text-emerald-700 border border-emerald-200 text-[11px] font-extrabold">✓ ${t.dailyGoalDoneToday}</button>
+                <button onclick="adjustDailyGoalCounterOnDate('${safeId}', -1, ${target})" class="w-8 h-8 rounded-xl bg-slate-100 text-slate-700 font-extrabold">-</button>
+                <button onclick="adjustDailyGoalCounterOnDate('${safeId}', 1, ${target})" class="px-3 py-1.5 rounded-xl bg-teal-600 text-white text-xs font-extrabold">+1 ${safeUnit}</button>
+                <button onclick="adjustDailyGoalCounterOnDate('${safeId}', ${remainingDelta}, ${target})" class="ml-auto px-2.5 py-1.5 rounded-xl bg-emerald-50 text-emerald-700 border border-emerald-200 text-[11px] font-extrabold">✓ ${t.dailyGoalDoneToday}</button>
               </div>
             </section>
           `;
         } else {
           const isDone = typeof entry === "object" ? !!entry.done : !!entry;
           return `
-            <section onclick="toggleDailyGoalDoneOnDate('${g.id}')" class="bg-white rounded-3xl p-4 card-shadow border ${isDone ? "border-emerald-300 bg-emerald-50/40" : "border-slate-100"} flex items-center justify-between gap-3 cursor-pointer transition">
+            <section onclick="toggleDailyGoalDoneOnDate('${safeId}')" class="bg-white rounded-3xl p-4 card-shadow border ${isDone ? "border-emerald-300 bg-emerald-50/40" : "border-slate-100"} flex items-center justify-between gap-3 cursor-pointer transition">
               <div class="flex items-center gap-3 min-w-0">
-                <input type="checkbox" ${isDone ? "checked" : ""} onclick="event.stopPropagation(); toggleDailyGoalDoneOnDate('${g.id}')" class="w-5 h-5 rounded-lg text-emerald-600 cursor-pointer" />
-                <span class="text-xs font-extrabold ${isDone ? "line-through text-slate-400" : "text-slate-900"} truncate">🎯 ${g.title}</span>
+                <input type="checkbox" ${isDone ? "checked" : ""} onclick="event.stopPropagation(); toggleDailyGoalDoneOnDate('${safeId}')" class="w-5 h-5 rounded-lg text-emerald-600 cursor-pointer" />
+                <span class="text-xs font-extrabold ${isDone ? "line-through text-slate-400" : "text-slate-900"} truncate">🎯 ${safeTitle}</span>
               </div>
               <span class="px-2.5 py-1 rounded-full text-[10px] font-extrabold shrink-0 ${isDone ? "bg-emerald-100 text-emerald-800" : "bg-slate-100 text-slate-600"}">
                 ${isDone ? "✓ 100%" : "0%"}
@@ -1365,20 +1383,25 @@ function renderDashboardTab() {
       `;
     },
 
-    body: () => {
-      const sorted = [...userData.bodyMeasurements].sort((a, b) => b.date.localeCompare(a.date));
+body: () => {
+      const measurements = Array.isArray(userData?.bodyMeasurements) ? userData.bodyMeasurements : [];
+      const sorted = [...measurements].sort((a, b) =>
+        String(b?.date || "").localeCompare(String(a?.date || ""))
+      );
       const latest = sorted[0];
+      const safeDate = latest?.date ? escapeHtml(String(latest.date)) : "";
+
       return `
         <section onclick="switchTab('body')" class="bg-white rounded-3xl p-4 card-shadow border border-slate-100 space-y-2 cursor-pointer">
           <div class="flex items-center justify-between">
             <span class="text-xs font-extrabold text-slate-800 uppercase tracking-wide">📏 ${t.widgetBodyTitle}</span>
-            <span class="text-[11px] font-bold text-slate-400">${latest ? latest.date : ""}</span>
+            <span class="text-[11px] font-bold text-slate-400">${safeDate}</span>
           </div>
           ${latest
             ? `<div class="grid grid-cols-3 gap-2 text-center text-xs">
-                 <div class="rounded-xl bg-teal-50 p-2"><span class="text-[10px] text-slate-500 block">${t.latestWeight}</span><strong class="text-teal-800">${latest.weight ? latest.weight + " kg" : "-"}</strong></div>
-                 <div class="rounded-xl bg-slate-50 p-2"><span class="text-[10px] text-slate-500 block">${t.latestWaist}</span><strong>${latest.waist ? latest.waist + " cm" : "-"}</strong></div>
-                 <div class="rounded-xl bg-slate-50 p-2"><span class="text-[10px] text-slate-500 block">${t.latestHips}</span><strong>${latest.hips ? latest.hips + " cm" : "-"}</strong></div>
+                 <div class="rounded-xl bg-teal-50 p-2"><span class="text-[10px] text-slate-500 block">${t.latestWeight}</span><strong class="text-teal-800">${latest.weight ? `${Number(latest.weight)} kg` : "-"}</strong></div>
+                 <div class="rounded-xl bg-slate-50 p-2"><span class="text-[10px] text-slate-500 block">${t.latestWaist}</span><strong>${latest.waist ? `${Number(latest.waist)} cm` : "-"}</strong></div>
+                 <div class="rounded-xl bg-slate-50 p-2"><span class="text-[10px] text-slate-500 block">${t.latestHips}</span><strong>${latest.hips ? `${Number(latest.hips)} cm` : "-"}</strong></div>
                </div>`
             : `<p class="text-xs text-slate-500">${t.emptyMeasurements}</p>`
           }
@@ -1421,13 +1444,16 @@ function renderDashboardTab() {
       `;
     },
 
-    sport: () => {
-      const dayWorkouts = userData.workouts.filter(wk => wk.date === selectedDate);
+   sport: () => {
+      const workouts = Array.isArray(userData?.workouts) ? userData.workouts : [];
+      const dayWorkouts = workouts.filter(wk => wk?.date === selectedDate);
       const hasWorkouts = dayWorkouts.length > 0;
+      const safeDate = escapeHtml(String(selectedDate || ""));
+
       return `
         <section onclick="switchTab('sport')" class="bg-white rounded-3xl p-4 card-shadow border border-slate-100 space-y-2.5 cursor-pointer hover:border-teal-200 transition">
           <div class="flex flex-wrap items-center justify-between gap-2">
-            <span class="text-xs font-extrabold text-slate-800 uppercase tracking-wide">🏋️ ${t.widgetSportTitle} (${selectedDate})</span>
+            <span class="text-xs font-extrabold text-slate-800 uppercase tracking-wide">🏋️ ${t.widgetSportTitle} (${safeDate})</span>
             <div class="flex items-center gap-1.5 shrink-0">
               <button
                 type="button"
@@ -1442,20 +1468,28 @@ function renderDashboardTab() {
             </div>
           </div>
           ${hasWorkouts
-            ? `<div class="space-y-1.5">${dayWorkouts.map(wk => `
-                <div class="text-xs text-slate-700 font-semibold flex items-center justify-between gap-2 bg-slate-50 px-2.5 py-1.5 rounded-xl border border-slate-100">
-                  <span class="truncate">• <strong>${wk.exercise}</strong>${wk.routineName ? ` <span class="text-[10px] px-1.5 py-0.5 rounded bg-indigo-100 text-indigo-800 font-bold">${wk.routineName}</span>` : ""}: ${formatWorkoutSetsSummary(wk)}</span>
-                  ${wk.isPr ? `<span class="px-1.5 py-0.5 rounded bg-amber-300 text-slate-950 text-[10px] font-black shrink-0">PR!</span>` : ""}
-                </div>
-              `).join("")}</div>`
+            ? `<div class="space-y-1.5">${dayWorkouts.map(wk => {
+                const safeExercise = escapeHtml(String(wk?.exercise || ""));
+                const safeRoutine = wk?.routineName
+                  ? ` <span class="text-[10px] px-1.5 py-0.5 rounded bg-indigo-100 text-indigo-800 font-bold">${escapeHtml(String(wk.routineName))}</span>`
+                  : "";
+                const safeSummary = escapeHtml(String(formatWorkoutSetsSummary(wk) || ""));
+                return `
+                  <div class="text-xs text-slate-700 font-semibold flex items-center justify-between gap-2 bg-slate-50 px-2.5 py-1.5 rounded-xl border border-slate-100">
+                    <span class="truncate">• <strong>${safeExercise}</strong>${safeRoutine}: ${safeSummary}</span>
+                    ${wk?.isPr ? `<span class="px-1.5 py-0.5 rounded bg-amber-300 text-slate-950 text-[10px] font-black shrink-0">PR!</span>` : ""}
+                  </div>
+                `;
+              }).join("")}</div>`
             : `<p class="text-xs text-slate-400 italic">${t.emptyDashWorkoutsToday}</p>`
           }
         </section>
       `;
     },
+prs: () => {
+      const rawList = typeof computeStrengthPRList === "function" ? computeStrengthPRList() : [];
+      const prList = Array.isArray(rawList) ? rawList : [];
 
-    prs: () => {
-      const prList = computeStrengthPRList();
       return `
         <section onclick="switchTab('sport')" class="bg-white rounded-3xl p-4 card-shadow border border-amber-200/80 space-y-2.5 cursor-pointer hover:border-amber-300 transition">
           <div class="flex items-center justify-between gap-2">
@@ -1464,17 +1498,23 @@ function renderDashboardTab() {
           </div>
           ${prList.length === 0
             ? `<p class="text-xs text-slate-400 italic">${t.emptyDashPrs}</p>`
-            : `<div class="max-h-44 overflow-y-auto custom-scroll pr-1 space-y-1.5">${prList.map(pr => `
-                <div class="flex items-center justify-between gap-2 bg-amber-50/70 border border-amber-200/70 px-3 py-2 rounded-xl text-xs">
-                  <div class="min-w-0 flex-1">
-                    <div class="font-extrabold text-slate-900 truncate">${pr.exercise}</div>
-                    <div class="text-[10px] font-semibold text-slate-500">📅 ${pr.date}</div>
+            : `<div class="max-h-44 overflow-y-auto custom-scroll pr-1 space-y-1.5">${prList.map(pr => {
+                const safeExercise = escapeHtml(String(pr?.exercise || ""));
+                const safeDate = escapeHtml(String(pr?.date || ""));
+                const reps = Number(pr?.reps ?? 0);
+                const weight = Number(pr?.weight ?? 0);
+                return `
+                  <div class="flex items-center justify-between gap-2 bg-amber-50/70 border border-amber-200/70 px-3 py-2 rounded-xl text-xs">
+                    <div class="min-w-0 flex-1">
+                      <div class="font-extrabold text-slate-900 truncate">${safeExercise}</div>
+                      <div class="text-[10px] font-semibold text-slate-500">📅 ${safeDate}</div>
+                    </div>
+                    <span class="px-2.5 py-1 rounded-lg bg-white border border-amber-200 font-black text-amber-900 shrink-0">
+                      ${reps} reps × ${weight} kg
+                    </span>
                   </div>
-                  <span class="px-2.5 py-1 rounded-lg bg-white border border-amber-200 font-black text-amber-900 shrink-0">
-                    ${pr.reps} reps × ${pr.weight} kg
-                  </span>
-                </div>
-              `).join("")}</div>`
+                `;
+              }).join("")}</div>`
           }
         </section>
       `;
@@ -1517,40 +1557,52 @@ function getLocationLabel(loc) {
 
 // ==================== 10. DIARY & MACROS ====================
 function renderDiaryTab() {
-  const t = I18N[currentLang];
+  const t = (typeof I18N !== "undefined" && I18N[currentLang]) ? I18N[currentLang] : I18N.nl;
   const { day, activeProf, totKcal, totProt, totCarbs, totFat, totFiber } = calculateDayTotals(selectedDate);
+  const mealsMap = (day && typeof day.meals === "object" && day.meals) ? day.meals : {};
+  const macroProfiles = Array.isArray(userData?.macroProfiles) ? userData.macroProfiles : [];
+  const mealSlots = Array.isArray(userData?.mealSlots) ? userData.mealSlots : [];
 
   const profSel = document.getElementById("activeProfileSelect");
   if (profSel) {
-    profSel.innerHTML = userData.macroProfiles.map(p =>
-      `<option value="${p.id}" ${p.id === day.profileId ? "selected" : ""}>${escapeHtml(p.name)} (${p.kcal} kcal)</option>`
+    profSel.innerHTML = macroProfiles.map(p =>
+      `<option value="${escapeHtml(String(p.id))}" ${p.id === day.profileId ? "selected" : ""}>${escapeHtml(p.name)} (${Number(p.kcal || 0)} kcal)</option>`
     ).join("");
   }
 
-  document.getElementById("kcalConsumedText").textContent = Math.round(totKcal);
-  document.getElementById("kcalTargetText").textContent = `/ ${activeProf.kcal} kcal`;
+  const setText = (id, val) => {
+    const el = document.getElementById(id);
+    if (el) el.textContent = val;
+  };
+  const setWidth = (id, pct) => {
+    const el = document.getElementById(id);
+    if (el) el.style.width = `${Math.max(0, Math.min(100, pct))}%`;
+  };
 
-  const diff = Math.round(activeProf.kcal - totKcal);
-  document.getElementById("lblRemainingKcal").textContent = diff >= 0
+  setText("kcalConsumedText", Math.round(totKcal));
+  setText("kcalTargetText", `/ ${Number(activeProf.kcal || 0)} kcal`);
+
+  const diff = Math.round(Number(activeProf.kcal || 0) - totKcal);
+  setText("lblRemainingKcal", diff >= 0
     ? t.remainingKcal.replace("{0}", diff)
-    : t.overKcal.replace("{0}", Math.abs(diff));
+    : t.overKcal.replace("{0}", Math.abs(diff)));
 
-  const pct = Math.min(100, Math.round((totKcal / Math.max(1, activeProf.kcal)) * 100));
-  document.getElementById("kcalProgressBar").style.width = `${pct}%`;
+  const safeKcalGoal = Math.max(1, Number(activeProf.kcal || 1));
+  setWidth("kcalProgressBar", (totKcal / safeKcalGoal) * 100);
 
-  document.getElementById("valProtein").textContent = `${Math.round(totProt)} / ${activeProf.protein}g`;
-  document.getElementById("barProtein").style.width = `${Math.min(100, (totProt / Math.max(1, activeProf.protein)) * 100)}%`;
+  setText("valProtein", `${Math.round(totProt)} / ${Number(activeProf.protein || 0)}g`);
+  setWidth("barProtein", (totProt / Math.max(1, Number(activeProf.protein || 1))) * 100);
 
-  document.getElementById("valCarbs").textContent = `${Math.round(totCarbs)} / ${activeProf.carbs}g`;
-  document.getElementById("barCarbs").style.width = `${Math.min(100, (totCarbs / Math.max(1, activeProf.carbs)) * 100)}%`;
+  setText("valCarbs", `${Math.round(totCarbs)} / ${Number(activeProf.carbs || 0)}g`);
+  setWidth("barCarbs", (totCarbs / Math.max(1, Number(activeProf.carbs || 1))) * 100);
 
-  document.getElementById("valFat").textContent = `${Math.round(totFat)} / ${activeProf.fat}g`;
-  document.getElementById("barFat").style.width = `${Math.min(100, (totFat / Math.max(1, activeProf.fat)) * 100)}%`;
+  setText("valFat", `${Math.round(totFat)} / ${Number(activeProf.fat || 0)}g`);
+  setWidth("barFat", (totFat / Math.max(1, Number(activeProf.fat || 1))) * 100);
 
-  document.getElementById("valFiber").textContent = `${Math.round(totFiber)} / ${activeProf.fiber}g`;
-  document.getElementById("barFiber").style.width = `${Math.min(100, (totFiber / Math.max(1, activeProf.fiber)) * 100)}%`;
+  setText("valFiber", `${Math.round(totFiber)} / ${Number(activeProf.fiber || 0)}g`);
+  setWidth("barFiber", (totFiber / Math.max(1, Number(activeProf.fiber || 1))) * 100);
 
-  document.getElementById("waterDisplay").textContent = `💧 ${day.waterMl || 0} / ${userData.waterGoal} ml`;
+  setText("waterDisplay", `💧 ${Number(day.waterMl || 0)} / ${Number(userData?.waterGoal || 2000)} ml`);
 
   if (typeof renderCycleContextHints === "function") {
     renderCycleContextHints(selectedDate);
@@ -1558,60 +1610,61 @@ function renderDiaryTab() {
 
   const container = document.getElementById("mealSlotsContainer");
   if (!container) return;
-  container.innerHTML = userData.mealSlots.map((slotName, idx) => {
-    const items = day.meals[String(idx)] || [];
-    const slotKcal = items.reduce((s, x) => s + Number(x.kcal || 0), 0);
-    const slotProt = items.reduce((s, x) => s + Number(x.protein || 0), 0);
+
+  container.innerHTML = mealSlots.map((slotName, idx) => {
+    const items = Array.isArray(mealsMap[String(idx)]) ? mealsMap[String(idx)] : [];
+    const slotKcal = items.reduce((s, x) => s + Number(x?.kcal || 0), 0);
+    const slotProt = items.reduce((s, x) => s + Number(x?.protein || 0), 0);
 
     const itemsHtml = items.length === 0
-      ? `<p class="text-xs text-slate-400 italic py-1">${t.emptySlot}</p>`
+      ? `<p class="text-xs text-slate-400 italic py-1">${escapeHtml(t.emptySlot || "")}</p>`
       : items.map((item, itemIdx) => {
-          const isPlanned = item.status === "planned";
-          const qtyLabel = item.isMealPrep
-            ? `${item.portions || 1} ${t.portionsUnit}`
-            : `${item.grams}g`;
-          const locBadge = item.deductedFromStock
+          const isPlanned = item?.status === "planned";
+          const qtyLabel = escapeHtml(item?.isMealPrep
+            ? `${Number(item.portions || 1)} ${t.portionsUnit || ""}`
+            : `${Number(item?.grams || 0)}g`);
+          const locBadge = item?.deductedFromStock
             ? `<span class="px-1.5 py-0.5 rounded bg-sky-50 text-sky-700 text-[10px] font-bold">${getLocationIcon(item.deductedLocation)}</span>`
             : "";
           return `
             <div class="flex items-center justify-between py-2 border-t border-slate-100 text-xs gap-2">
               <div class="min-w-0 flex-1">
                 <div class="font-bold text-slate-800 flex items-center gap-1.5 flex-wrap">
-                  <span class="truncate">${item.isMealPrep ? "🍱 " : ""}${escapeHtml(item.name)}</span>
+                  <span class="truncate">${item?.isMealPrep ? "🍱 " : ""}${escapeHtml(String(item?.name || ""))}</span>
                   <span class="text-slate-400 font-semibold">(${qtyLabel})</span>
                   ${locBadge}
                   ${isPlanned
-                    ? `<span class="px-1.5 py-0.5 rounded bg-amber-100 text-amber-800 text-[10px] font-extrabold">${t.statusPlannedBadge}</span>`
-                    : `<span class="px-1.5 py-0.5 rounded bg-emerald-50 text-emerald-700 text-[10px] font-bold">${t.statusConsumedBadge}</span>`
+                    ? `<span class="px-1.5 py-0.5 rounded bg-amber-100 text-amber-800 text-[10px] font-extrabold">${escapeHtml(t.statusPlannedBadge || "")}</span>`
+                    : `<span class="px-1.5 py-0.5 rounded bg-emerald-50 text-emerald-700 text-[10px] font-bold">${escapeHtml(t.statusConsumedBadge || "")}</span>`
                   }
                 </div>
                 <div class="text-[11px] text-slate-500">
-                  ${Math.round(item.kcal)} kcal • P: ${Number(item.protein).toFixed(1)}g • C: ${Number(item.carbs).toFixed(1)}g • F: ${Number(item.fat).toFixed(1)}g • Fib: ${Number(item.fiber || 0).toFixed(1)}g
+                  ${Math.round(Number(item?.kcal || 0))} kcal • P: ${Number(item?.protein || 0).toFixed(1)}g • C: ${Number(item?.carbs || 0).toFixed(1)}g • F: ${Number(item?.fat || 0).toFixed(1)}g • Fib: ${Number(item?.fiber || 0).toFixed(1)}g
                 </div>
               </div>
               <div class="flex items-center gap-1 shrink-0">
-                ${isPlanned ? `<button onclick="markMealItemConsumed(${idx}, ${itemIdx})" class="px-2 py-1 rounded-lg bg-emerald-100 text-emerald-800 text-[10px] font-extrabold">${t.markConsumedBtn}</button>` : ""}
+                ${isPlanned ? `<button onclick="markMealItemConsumed(${idx}, ${itemIdx})" class="px-2 py-1 rounded-lg bg-emerald-100 text-emerald-800 text-[10px] font-extrabold">${escapeHtml(t.markConsumedBtn || "")}</button>` : ""}
                 <button onclick="removeMealItem(${idx}, ${itemIdx})" class="p-1.5 rounded-lg text-rose-500 hover:bg-rose-50 font-bold" title="Remove & restore stock">✕</button>
               </div>
             </div>
           `;
         }).join("");
 
-   return `
+    return `
       <div class="bg-white rounded-3xl p-4 card-shadow border border-slate-100">
         <div class="flex items-center justify-between mb-2">
           <div>
-            <h3 class="font-extrabold text-slate-900 text-sm">${slotName}</h3>
-            <p class="text-[11px] text-slate-500 font-semibold">${Math.round(slotKcal)} kcal • ${Math.round(slotProt)}g ${t.protein}</p>
+            <h3 class="font-extrabold text-slate-900 text-sm">${escapeHtml(String(slotName || ""))}</h3>
+            <p class="text-[11px] text-slate-500 font-semibold">${Math.round(slotKcal)} kcal • ${Math.round(slotProt)}g ${escapeHtml(t.protein || "")}</p>
           </div>
           <div class="flex items-center gap-1.5">
             ${items.length > 0 ? `
               <button onclick="saveMealSlotAsFavorite(${idx})" class="px-2.5 py-1.5 rounded-xl bg-amber-50 hover:bg-amber-100 text-amber-800 border border-amber-200 text-xs font-extrabold transition">
-                ${t.saveAsFavoriteBtn}
+                ${escapeHtml(t.saveAsFavoriteBtn || "")}
               </button>
             ` : ""}
             <button onclick="openAddFoodModal(${idx})" class="px-3 py-1.5 rounded-xl bg-teal-50 hover:bg-teal-100 text-teal-800 text-xs font-extrabold transition">
-              ${t.addFoodBtn}
+              ${escapeHtml(t.addFoodBtn || "")}
             </button>
           </div>
         </div>
@@ -1625,32 +1678,37 @@ window.changeDayMacroProfile = async function (profId) {
   const day = getDayRecord(selectedDate);
   day.profileId = profId;
   await saveUserData(false);
-  renderDiaryTab();
-  renderDashboardTab();
+  if (typeof renderAllViews === "function") renderAllViews();
+  else { renderDiaryTab(); renderDashboardTab?.(); }
 };
 
 window.adjustWater = async function (delta) {
   const day = getDayRecord(selectedDate);
-  day.waterMl = Math.max(0, (day.waterMl || 0) + delta);
+  day.waterMl = Math.max(0, Number(day.waterMl || 0) + Number(delta || 0));
   await saveUserData(false);
-  renderDiaryTab();
-  renderDashboardTab();
+  if (typeof renderAllViews === "function") renderAllViews();
+  else { renderDiaryTab(); renderDashboardTab?.(); }
 };
 
 window.markMealItemConsumed = async function (slotIdx, itemIdx) {
   const day = getDayRecord(selectedDate);
-  const item = day.meals[String(slotIdx)]?.[itemIdx];
+  day.meals = (day.meals && typeof day.meals === "object") ? day.meals : {};
+  const arr = Array.isArray(day.meals[String(slotIdx)]) ? day.meals[String(slotIdx)] : [];
+  const item = arr[itemIdx];
   if (!item) return;
   item.status = "consumed";
   await saveUserData(false);
-  renderDiaryTab();
+  if (typeof renderAllViews === "function") renderAllViews();
+  else renderDiaryTab();
 };
 
 window.removeMealItem = async function (slotIdx, itemIdx) {
   const day = getDayRecord(selectedDate);
-  const arr = day.meals[String(slotIdx)] || [];
+  day.meals = (day.meals && typeof day.meals === "object") ? day.meals : {};
+  const arr = Array.isArray(day.meals[String(slotIdx)]) ? day.meals[String(slotIdx)] : [];
   const [removed] = arr.splice(itemIdx, 1);
   day.meals[String(slotIdx)] = arr;
+  userData.fridge = Array.isArray(userData?.fridge) ? userData.fridge : [];
 
   if (removed && removed.deductedFromStock) {
     if (removed.isMealPrep && removed.mealPrepId) {
@@ -1690,7 +1748,8 @@ window.removeMealItem = async function (slotIdx, itemIdx) {
   }
 
   await saveUserData(false);
-  renderAllViews();
+  if (typeof renderAllViews === "function") renderAllViews();
+  else { renderDiaryTab(); renderDashboardTab?.(); }
 };
 
 // ==================== 11. ADD FOOD / MEAL PREP TO DIARY ====================
@@ -4642,14 +4701,24 @@ window.saveBodyMeasurement = async function () {
       : null
   };
 
-  if (!entry.weight && !entry.waist && !entry.hips && !entry.chest && !entry.thigh && !entry.arm && !entry.neck) return;
+  const hasAnyValue = [
+    entry.weight, entry.waist, entry.hips, entry.chest, entry.thigh, entry.arm, entry.neck
+  ].some((v) => typeof v === "number" && !Number.isNaN(v));
+  if (!hasAnyValue) return;
 
+  userData.bodyMeasurements = Array.isArray(userData.bodyMeasurements) ? userData.bodyMeasurements : [];
   userData.bodyMeasurements.push(entry);
+
   await saveUserData(true);
   closeModal("bodyMeasurementModal");
-  renderBodyTab();
-  renderProgressTab();
-  renderDashboardTab();
+
+  if (typeof renderAllViews === "function") {
+    renderAllViews();
+  } else {
+    renderBodyTab?.();
+    renderProgressTab?.();
+    renderDashboardTab?.();
+  }
 };
 
 window.deleteBodyMeasurement = async function (id) {
@@ -4809,10 +4878,33 @@ function renderBodyTab() {
 window.handleProgressPhotoUpload = async function (event) {
   const file = event.target.files?.[0];
   if (!file) return;
-  const compressedDataUrl = await compressImageToDataUrl(file, 720, 0.78);
-  userData.photos.push({ id: Date.now().toString(), date: selectedDate, dataUrl: compressedDataUrl });
-  await saveUserData(true);
-  renderBodyTab();
+
+  try {
+    const compressedDataUrl = await compressImageToDataUrl(file, 720, 0.78);
+
+    // Bescherming tegen te grote base64-strings in het Firestore user-document
+    if (typeof compressedDataUrl === "string" && compressedDataUrl.length > 550_000) {
+      showToast(
+        currentLang === "en"
+          ? "Photo is too large to store safely in your profile."
+          : "Foto is te groot om veilig in je profiel op te slaan.",
+        "bg-amber-600"
+      );
+      return;
+    }
+
+    userData.photos = Array.isArray(userData.photos) ? userData.photos : [];
+    userData.photos.push({
+      id: Date.now().toString(),
+      date: selectedDate,
+      dataUrl: compressedDataUrl
+    });
+
+    await saveUserData(true);
+    renderBodyTab();
+  } finally {
+    event.target.value = "";
+  }
 };
 
 window.renderBeforeAfter = function () {
@@ -4955,29 +5047,41 @@ window.saveGoal = async function () {
 };
 
 function renderSingleGoalCardHtml(g, compact = false) {
-  const t = I18N[currentLang];
-  const sortedMeas = [...userData.bodyMeasurements].sort((a, b) => b.date.localeCompare(a.date));
+  const t = (typeof I18N !== "undefined" && I18N[currentLang]) ? I18N[currentLang] : I18N.nl;
+  const measurements = Array.isArray(userData?.bodyMeasurements) ? userData.bodyMeasurements : [];
+  const sortedMeas = [...measurements].sort((a, b) =>
+    String(b?.date || "").localeCompare(String(a?.date || ""))
+  );
+
+  const safeId = escapeHtml(String(g?.id ?? ""));
+  const safeTitle = escapeHtml(String(g?.title || ""));
+  const safeUnit = escapeHtml(String(g?.unit || ""));
+  const safeFreq = escapeHtml(String(g?.freq || ""));
+  const safeTargetDate = escapeHtml(String(g?.targetDate || ""));
+
   const editDeleteBtns = !compact ? `
     <div class="flex items-center gap-1 shrink-0">
-      <button onclick="openGoalModal('${g.id}')" class="px-2 py-1 rounded-lg bg-white border border-slate-200 hover:border-teal-300 text-slate-700 font-bold text-[11px]">✏️ ${t.editBtn}</button>
-      <button onclick="deleteGoalById('${g.id}')" class="px-2 py-1 rounded-lg bg-rose-50 hover:bg-rose-100 text-rose-600 font-bold text-[11px]">✕</button>
+      <button onclick="openGoalModal('${safeId}')" class="px-2 py-1 rounded-lg bg-white border border-slate-200 hover:border-teal-300 text-slate-700 font-bold text-[11px]">✏️ ${escapeHtml(t.editBtn || "")}</button>
+      <button onclick="deleteGoalById('${safeId}')" class="px-2 py-1 rounded-lg bg-rose-50 hover:bg-rose-100 text-rose-600 font-bold text-[11px]">✕</button>
     </div>
   ` : "";
 
-  if (g.goalType === "exercise") {
-    const prList = computeStrengthPRList();
-    const matchingPr = prList.find(p => p.exercise.toLowerCase() === (g.exercise || "").toLowerCase());
-    const targetWeight = Number(g.targetWeight || 0);
-    const targetReps = Number(g.targetReps || 1);
-    const currentWeight = matchingPr ? matchingPr.weight : 0;
+  if (g?.goalType === "exercise") {
+    const prList = typeof computeStrengthPRList === "function" ? computeStrengthPRList() : [];
+    const safePrList = Array.isArray(prList) ? prList : [];
+    const exerciseKey = String(g?.exercise || "").toLowerCase();
+    const matchingPr = safePrList.find(p => String(p?.exercise || "").toLowerCase() === exerciseKey);
+    const targetWeight = Number(g?.targetWeight || 0);
+    const targetReps = Math.max(1, Number(g?.targetReps || 1));
+    const currentWeight = matchingPr ? Number(matchingPr.weight || 0) : 0;
     const pct = targetWeight > 0
       ? Math.max(0, Math.min(100, Math.round((currentWeight / targetWeight) * 100)))
-      : (matchingPr && matchingPr.reps >= targetReps ? 100 : 0);
+      : (matchingPr && Number(matchingPr.reps || 0) >= targetReps ? 100 : 0);
 
     return `
       <div class="p-3 rounded-2xl bg-indigo-50/60 border border-indigo-200/80 space-y-2 text-xs">
         <div class="flex items-center justify-between gap-2">
-          <div class="font-extrabold text-slate-900">🏋️ ${g.title}</div>
+          <div class="font-extrabold text-slate-900">🏋️ ${safeTitle}</div>
           <div class="flex items-center gap-2">
             <span class="font-black text-indigo-700">${pct}%</span>
             ${editDeleteBtns}
@@ -4987,22 +5091,25 @@ function renderSingleGoalCardHtml(g, compact = false) {
           <div class="h-full bg-indigo-600 rounded-full transition-all" style="width:${pct}%"></div>
         </div>
         <div class="flex flex-wrap justify-between gap-1 text-[11px] font-bold text-slate-600">
-          <span>${g.exercise || ""}</span>
-          <span class="text-indigo-800">${t.goalExerciseRepsLabel}: ${targetReps} • ${targetWeight} kg</span>
-          <span>📅 ${g.targetDate || ""}</span>
+          <span>${escapeHtml(String(g?.exercise || ""))}</span>
+          <span class="text-indigo-800">${escapeHtml(t.goalExerciseRepsLabel || "")}: ${targetReps} • ${targetWeight} kg</span>
+          <span>📅 ${safeTargetDate}</span>
         </div>
       </div>
     `;
   }
 
-  if (g.goalType === "weight" || g.goalType === "waist") {
+  if (g?.goalType === "weight" || g?.goalType === "waist") {
     const unit = g.goalType === "weight" ? "kg" : "cm";
     const latestRec = g.goalType === "weight"
-      ? sortedMeas.find(m => m.weight !== null && m.weight !== undefined)
-      : sortedMeas.find(m => m.waist !== null && m.waist !== undefined);
-    const currentVal = latestRec ? Number(g.goalType === "weight" ? latestRec.weight : latestRec.waist) : Number(g.startVal);
-    const startVal = Number(g.startVal || currentVal);
-    const targetVal = Number(g.targetVal || currentVal);
+      ? sortedMeas.find(m => m?.weight !== null && m?.weight !== undefined)
+      : sortedMeas.find(m => m?.waist !== null && m?.waist !== undefined);
+    const fallbackNum = Number(g?.startVal ?? 0) || 0;
+    const currentVal = latestRec
+      ? Number((g.goalType === "weight" ? latestRec.weight : latestRec.waist) ?? fallbackNum)
+      : fallbackNum;
+    const startVal = Number(g?.startVal ?? currentVal) || 0;
+    const targetVal = Number(g?.targetVal ?? currentVal) || 0;
 
     const totalDiff = Math.abs(targetVal - startVal);
     let pct = 0;
@@ -5016,7 +5123,7 @@ function renderSingleGoalCardHtml(g, compact = false) {
     return `
       <div class="p-3 rounded-2xl bg-teal-50/60 border border-teal-200/80 space-y-2 text-xs">
         <div class="flex items-center justify-between gap-2">
-          <div class="font-extrabold text-slate-900">${g.goalType === "weight" ? "⚖️" : "📏"} ${g.title}</div>
+          <div class="font-extrabold text-slate-900">${g.goalType === "weight" ? "⚖️" : "📏"} ${safeTitle}</div>
           <div class="flex items-center gap-2">
             <span class="font-black text-teal-700">${pct}%</span>
             ${editDeleteBtns}
@@ -5034,21 +5141,22 @@ function renderSingleGoalCardHtml(g, compact = false) {
     `;
   }
 
-  const isDaily = g.freq === "daily";
+  const isDaily = g?.freq === "daily";
   const day = getDayRecord(selectedDate);
-  const dayProg = day.dailyGoalsProgress?.[g.id];
+  const dayProg = day?.dailyGoalsProgress?.[g?.id];
 
-  if (g.goalType === "counter") {
-    const target = Math.max(1, Number(g.targetVal || 1));
-    const current = typeof dayProg === "object" ? Number(dayProg.value || 0) : (dayProg ? target : 0);
+  if (g?.goalType === "counter") {
+    const target = Math.max(1, Number(g?.targetVal || 1));
+    const rawCurrent = typeof dayProg === "object" ? Number(dayProg?.value || 0) : (dayProg ? target : 0);
+    const current = Number.isFinite(rawCurrent) ? Math.max(0, rawCurrent) : 0;
     const pct = Math.min(100, Math.round((current / target) * 100));
     const isDone = current >= target;
     return `
       <div class="p-3 rounded-2xl bg-slate-50 border ${isDone ? "border-emerald-300 bg-emerald-50/40" : "border-slate-200"} space-y-2 text-xs">
         <div class="flex items-center justify-between gap-2">
-          <div class="font-extrabold text-slate-900">🔢 ${g.title}</div>
+          <div class="font-extrabold text-slate-900">🔢 ${safeTitle}</div>
           <div class="flex items-center gap-2">
-            <span class="font-black ${isDone ? "text-emerald-600" : "text-teal-700"}">${current} / ${target} ${g.unit || ""} (${pct}%)</span>
+            <span class="font-black ${isDone ? "text-emerald-600" : "text-teal-700"}">${current} / ${target} ${safeUnit} (${pct}%)</span>
             ${editDeleteBtns}
           </div>
         </div>
@@ -5057,8 +5165,8 @@ function renderSingleGoalCardHtml(g, compact = false) {
         </div>
         ${!compact ? `
           <div class="flex items-center gap-2 pt-0.5">
-            <button onclick="adjustDailyGoalCounterOnDate('${g.id}', -1, ${target})" class="px-2.5 py-1 rounded-lg bg-white border font-extrabold">-1</button>
-            <button onclick="adjustDailyGoalCounterOnDate('${g.id}', 1, ${target})" class="px-3 py-1 rounded-lg bg-teal-600 text-white font-extrabold">+1 ${g.unit || ""}</button>
+            <button onclick="adjustDailyGoalCounterOnDate('${safeId}', -1, ${target})" class="px-2.5 py-1 rounded-lg bg-white border font-extrabold">-1</button>
+            <button onclick="adjustDailyGoalCounterOnDate('${safeId}', 1, ${target})" class="px-3 py-1 rounded-lg bg-teal-600 text-white font-extrabold">+1 ${safeUnit}</button>
           </div>
         ` : ""}
       </div>
@@ -5066,16 +5174,16 @@ function renderSingleGoalCardHtml(g, compact = false) {
   }
 
   const checkedState = isDaily
-    ? (typeof dayProg === "object" ? !!dayProg.done : !!dayProg)
-    : !!g.completed;
+    ? (typeof dayProg === "object" ? !!dayProg?.done : !!dayProg)
+    : !!g?.completed;
 
   return `
     <div class="flex items-center justify-between p-3 rounded-2xl bg-slate-50 border border-slate-100 text-xs gap-2">
       <label class="flex items-center gap-2.5 cursor-pointer min-w-0 flex-1">
-        <input type="checkbox" ${checkedState ? "checked" : ""} onchange="${isDaily ? `toggleDailyGoalDoneOnDate('${g.id}')` : `toggleGoalById('${g.id}')`}" class="rounded text-teal-600 w-4 h-4 shrink-0" />
+        <input type="checkbox" ${checkedState ? "checked" : ""} onchange="${isDaily ? `toggleDailyGoalDoneOnDate('${safeId}')` : `toggleGoalById('${safeId}')`}" class="rounded text-teal-600 w-4 h-4 shrink-0" />
         <div class="min-w-0">
-          <div class="font-bold ${checkedState ? "line-through text-slate-400" : "text-slate-900"} truncate">${g.title}</div>
-          <div class="text-[11px] text-slate-500 uppercase font-semibold">${g.freq} • ${g.targetDate || ""}</div>
+          <div class="font-bold ${checkedState ? "line-through text-slate-400" : "text-slate-900"} truncate">${safeTitle}</div>
+          <div class="text-[11px] text-slate-500 uppercase font-semibold">${safeFreq} • ${safeTargetDate}</div>
         </div>
       </label>
       ${editDeleteBtns}
@@ -5086,7 +5194,8 @@ function renderSingleGoalCardHtml(g, compact = false) {
 function renderProgressTab() {
   const listEl = document.getElementById("goalsList");
   if (!listEl) return;
-  listEl.innerHTML = userData.goals.map(g => renderSingleGoalCardHtml(g, false)).join("");
+  const goals = Array.isArray(userData?.goals) ? userData.goals : [];
+  listEl.innerHTML = goals.map(g => renderSingleGoalCardHtml(g, false)).join("");
 }
 
 window.toggleGoalById = async function (goalId) {
