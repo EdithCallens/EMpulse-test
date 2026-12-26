@@ -2881,9 +2881,8 @@ window.processLabelImageWithGemini = async function (event) {
   const file = event.target.files?.[0];
   if (!file) return;
 
-  const apiKey = localStorage.getItem("empulse_gemini_api_key");
-  if (!apiKey) {
-    showToast(I18N[currentLang].toastNoApiKey, "bg-amber-600");
+  if (!currentUser) {
+    showToast(currentLang === "en" ? "Please log in first." : "Log eerst in om te scannen.", "bg-amber-600");
     return;
   }
 
@@ -2891,29 +2890,28 @@ window.processLabelImageWithGemini = async function (event) {
   document.getElementById("scannerResultBox")?.classList.add("hidden");
 
   try {
+    const idToken = await currentUser.getIdToken();
     const base64Data = await fileToBase64(file);
-    const prompt = `Extract the nutrition values PER 100g (or per 100ml) from this food nutrition label.
-Return ONLY valid JSON with these exact keys:
-{"name": "Product Name", "kcal": 0, "protein": 0, "carbs": 0, "fat": 0, "fiber": 0, "salt": 0}`;
 
-    const response = await fetch(`https://generativelanguage.googleapis.com/v1beta/models/gemini-2.5-flash:generateContent?key=${encodeURIComponent(apiKey)}`, {
+    const response = await fetch("/.netlify/functions/scan-label", {
       method: "POST",
-      headers: { "Content-Type": "application/json" },
+      headers: {
+        "Content-Type": "application/json",
+        "Authorization": `Bearer ${idToken}`
+      },
       body: JSON.stringify({
-        contents: [{
-          parts: [
-            { text: prompt },
-            { inline_data: { mime_type: file.type || "image/jpeg", data: base64Data } }
-          ]
-        }]
+        imageBase64: base64Data,
+        mimeType: file.type || "image/jpeg",
+        lang: currentLang || "nl"
       })
     });
 
-    const json = await response.json();
-    const rawText = json?.candidates?.[0]?.content?.parts?.[0]?.text || "{}";
-    const cleaned = rawText.replace(/```json|```/gi, "").trim();
-    const parsed = JSON.parse(cleaned);
+    const json = await response.json().catch(() => ({}));
+    if (!response.ok) {
+      throw new Error(json.error || `Serverfout (${response.status})`);
+    }
 
+    const parsed = json.data || {};
     document.getElementById("scanProdName").value = parsed.name || "Scanned Product";
     document.getElementById("scanKcal").value = Number(parsed.kcal || 0);
     document.getElementById("scanProt").value = Number(parsed.protein || 0);
@@ -2925,9 +2923,12 @@ Return ONLY valid JSON with these exact keys:
     document.getElementById("scannerLoading")?.classList.add("hidden");
     document.getElementById("scannerResultBox")?.classList.remove("hidden");
   } catch (err) {
-    console.error("Gemini scan error:", err);
+    console.error("Label scan error:", err);
     document.getElementById("scannerLoading")?.classList.add("hidden");
     showToast("Scan error: " + err.message, "bg-rose-600");
+  } finally {
+    // Zodat je eventueel meteen dezelfde of een nieuwe foto opnieuw kunt kiezen
+    event.target.value = "";
   }
 };
 
