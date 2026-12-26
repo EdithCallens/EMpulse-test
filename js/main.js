@@ -31,7 +31,7 @@ const V2027_TAB_TO_LEGACY = {
   fuel: "diary",
   facts: "body",
   focus: "progress",
-  friends: "social"
+  friends: "friends"
 };
 
 function formatCompactDate(isoDate, lang = "nl") {
@@ -911,7 +911,7 @@ const placeholders = {
 // ==================== 8. NAVIGATION & DATE HELPERS ====================
 window.switchTab = function (tab) {
   activeTab = tab;
-  const allTabs = ["dashboard", "diary", "products", "fridge", "sport", "body", "progress"];
+  const allTabs = ["dashboard", "diary", "products", "fridge", "sport", "body", "progress", "friends"];
   allTabs.forEach(k => {
     const panel = document.getElementById("tab" + k.charAt(0).toUpperCase() + k.slice(1));
     if (panel) panel.classList.toggle("hidden", k !== tab);
@@ -1772,26 +1772,37 @@ function suggestMealSlotIndexByTime() {
 }
 
 window.openAddFoodModal = function (slotIdx) {
-  const resolvedIdx = (slotIdx === null || slotIdx === undefined) ? suggestMealSlotIndexByTime() : Number(slotIdx);
-  activeMealSlotIndex = Math.max(0, Math.min(userData.mealSlots.length - 1, resolvedIdx));
+  const mealSlots = Array.isArray(userData?.mealSlots) && userData.mealSlots.length > 0
+    ? userData.mealSlots
+    : ["Ontbijt", "Lunch", "Diner", "Snacks"];
+
+  const suggestedIdx = typeof suggestMealSlotIndexByTime === "function"
+    ? suggestMealSlotIndexByTime()
+    : 0;
+  const resolvedIdx = (slotIdx === null || slotIdx === undefined || Number.isNaN(Number(slotIdx)))
+    ? Number(suggestedIdx || 0)
+    : Number(slotIdx);
+
+  activeMealSlotIndex = Math.max(0, Math.min(mealSlots.length - 1, resolvedIdx));
   selectedFoodForMeal = null;
 
   const slotSelect = document.getElementById("addFoodMealSlotSelect");
   if (slotSelect) {
-    slotSelect.innerHTML = userData.mealSlots.map((name, i) =>
-      `<option value="${i}" ${i === activeMealSlotIndex ? "selected" : ""}>${name}</option>`
+    slotSelect.innerHTML = mealSlots.map((name, i) =>
+      `<option value="${i}" ${i === activeMealSlotIndex ? "selected" : ""}>${escapeHtml(String(name ?? ""))}</option>`
     ).join("");
   }
 
-  const t = (typeof I18N !== "undefined" && I18N[currentLang]) ? I18N[currentLang] : I18N.nl;
+  const t = (typeof I18N !== "undefined" && I18N?.[currentLang]) ? I18N[currentLang] : (I18N?.nl || {});
   const btnFav = document.getElementById("btnSourceFavorites");
-  if (btnFav && t.sourceFavoritesTab) btnFav.textContent = t.sourceFavoritesTab;
+  if (btnFav && t.sourceFavoritesTab) btnFav.textContent = String(t.sourceFavoritesTab);
 
   document.getElementById("selectedFoodBox")?.classList.add("hidden");
   const searchEl = document.getElementById("mealFoodSearch");
   if (searchEl) searchEl.value = "";
-  populateCategoryDropdowns();
-  setAddFoodSource("products");
+
+  if (typeof populateCategoryDropdowns === "function") populateCategoryDropdowns();
+  if (typeof setAddFoodSource === "function") setAddFoodSource("products");
   document.getElementById("addFoodModal")?.classList.remove("hidden");
 };
 
@@ -3809,78 +3820,128 @@ window.onWorkoutChallengeChanged = function (presetValue = null) {
 };
 
 window.openWorkoutModalForChallenge = function (challengeId) {
-  ensureChallengesInitialized();
-  const ch = (userData.challenges || []).find(c => String(c.id) === String(challengeId));
-  window.openWorkoutModal(null, challengeId, ch ? ch.exerciseName : "");
+  if (typeof ensureChallengesInitialized === "function") {
+    ensureChallengesInitialized();
+  }
+  const challenges = Array.isArray(userData?.challenges) ? userData.challenges : [];
+  const ch = challenges.find(c => String(c?.id) === String(challengeId));
+  window.openWorkoutModal(null, challengeId, ch?.exerciseName || "");
 };
 
 window.openWorkoutModal = function (workoutId = null, preselectedChallengeId = "", preselectedExercise = "") {
-  const t = I18N[currentLang];
-  populateExerciseFilterDropdowns();
-  document.getElementById("workoutExSearchInput").value = "";
-  document.getElementById("workoutExCategoryFilter").value = "";
-  populateExerciseSelect("exerciseSelect", "", "");
+  const t = (typeof I18N !== "undefined" && I18N?.[currentLang]) ? I18N[currentLang] : (I18N?.nl || {});
+
+  if (typeof populateExerciseFilterDropdowns === "function") {
+    populateExerciseFilterDropdowns();
+  }
+
+  const searchInput = document.getElementById("workoutExSearchInput");
+  if (searchInput) searchInput.value = "";
+  const catFilter = document.getElementById("workoutExCategoryFilter");
+  if (catFilter) catFilter.value = "";
+
+  if (typeof populateExerciseSelect === "function") {
+    populateExerciseSelect("exerciseSelect", "", "");
+  }
+
+  const ensureOptionExists = (exerciseName) => {
+    const selectEl = document.getElementById("exerciseSelect");
+    if (!selectEl || !exerciseName) return;
+    const exists = Array.from(selectEl.options).some(opt => opt.value === exerciseName);
+    if (!exists) {
+      const opt = document.createElement("option");
+      opt.value = exerciseName;
+      opt.textContent = exerciseName;
+      selectEl.appendChild(opt);
+    }
+    selectEl.value = exerciseName;
+  };
+
+  const setText = (id, val) => {
+    const el = document.getElementById(id);
+    if (el && val !== undefined) el.textContent = String(val);
+  };
+  const setVal = (id, val) => {
+    const el = document.getElementById(id);
+    if (el) el.value = val;
+  };
 
   let initRounds = 0, initWork = 30, initRest = 30;
   let initMins = 30;
   let initChallengeId = preselectedChallengeId || "";
   let initChallengeVal = "";
 
-  if (workoutId) {
-    const w = userData.workouts.find(item => String(item.id) === String(workoutId));
-    if (!w) return;
-    document.getElementById("workoutModalTitle").textContent = t.editWorkoutModalTitle;
-    document.getElementById("editWorkoutId").value = String(w.id);
+  const workouts = Array.isArray(userData?.workouts) ? userData.workouts : [];
+  const challenges = Array.isArray(userData?.challenges) ? userData.challenges : [];
 
-    if (w.exercise && !getAllSortedExercises().includes(w.exercise)) {
-      userData.customExercises.push(w.exercise);
-      populateExerciseSelect("exerciseSelect", "", "");
+  if (workoutId) {
+    const w = workouts.find(item => String(item?.id) === String(workoutId));
+    if (!w) return;
+
+    setText("workoutModalTitle", t.editWorkoutModalTitle || t.workoutModalTitle || "Workout bewerken");
+    setVal("editWorkoutId", String(w.id ?? ""));
+
+    if (w.exercise) {
+      ensureOptionExists(String(w.exercise));
     }
-    document.getElementById("exerciseSelect").value = w.exercise;
-    initMins = Number(w.durationMinutes || w.reps || 30);
+
+    initMins = Number(w.durationMinutes || w.reps || 30) || 30;
     initChallengeId = w.challengeId || "";
     initChallengeVal = w.challengeValue ?? w.steps ?? w.distanceKm ?? "";
 
     if (Array.isArray(w.setsDetail) && w.setsDetail.length > 0) {
-      tempWorkoutSets = w.setsDetail.map(s => ({ reps: Number(s.reps || 0), weight: Number(s.weight || 0) }));
+      tempWorkoutSets = w.setsDetail.map(s => ({
+        reps: Number(s?.reps || 0) || 0,
+        weight: Number(s?.weight || 0) || 0
+      }));
     } else {
-      const cnt = Math.max(1, Number(w.sets || 1));
-      tempWorkoutSets = Array.from({ length: cnt }, () => ({ reps: Number(w.reps || 10), weight: Number(w.weight || 0) }));
+      const cnt = Math.max(1, Number(w.sets || 1) || 1);
+      tempWorkoutSets = Array.from({ length: cnt }, () => ({
+        reps: Number(w.reps || 10) || 10,
+        weight: Number(w.weight || 0) || 0
+      }));
     }
-    initRounds = w.interval?.rounds || 0;
-    initWork = w.interval?.work || 30;
-    initRest = w.interval?.rest || 30;
+
+    initRounds = Number(w.interval?.rounds || 0) || 0;
+    initWork = Number(w.interval?.work || 30) || 30;
+    initRest = Number(w.interval?.rest || 30) || 30;
   } else {
-    document.getElementById("workoutModalTitle").textContent = t.workoutModalTitle;
-    document.getElementById("editWorkoutId").value = "";
+    setText("workoutModalTitle", t.workoutModalTitle || "Nieuwe workout");
+    setVal("editWorkoutId", "");
     initMins = 30;
     tempWorkoutSets = [{ reps: 10, weight: 20 }];
 
     if (preselectedExercise) {
-      if (!getAllSortedExercises().includes(preselectedExercise)) {
-        userData.customExercises.push(preselectedExercise);
-        populateExerciseSelect("exerciseSelect", "", "");
-      }
-      document.getElementById("exerciseSelect").value = preselectedExercise;
+      ensureOptionExists(String(preselectedExercise));
     }
+
     if (initChallengeId) {
-      const ch = (userData.challenges || []).find(c => String(c.id) === String(initChallengeId));
-      if (ch?.targetMinutes) initMins = Number(ch.targetMinutes);
+      const ch = challenges.find(c => String(c?.id) === String(initChallengeId));
+      if (ch?.targetMinutes) initMins = Number(ch.targetMinutes) || 30;
     }
   }
 
-  onWorkoutExerciseSelected();
+  if (typeof onWorkoutExerciseSelected === "function") onWorkoutExerciseSelected();
+
   const minsInput = document.getElementById("cardioMinutesInput");
   if (minsInput) minsInput.value = initMins;
 
-  renderWorkoutChallengeSelector(initChallengeId, initChallengeVal);
+  if (typeof renderWorkoutChallengeSelector === "function") {
+    renderWorkoutChallengeSelector(initChallengeId, initChallengeVal);
+  }
 
   const extraBody = document.getElementById("workoutExtraDetailsBody");
-  if (extraBody) {
+  if (extraBody && typeof renderWorkoutExtraDetailsHtml === "function") {
     extraBody.innerHTML = renderWorkoutExtraDetailsHtml(initRounds, initWork, initRest);
   }
-  toggleWorkoutExtraDetails(initRounds > 0);
-  updateAutoEstimatedKcal();
+
+  if (typeof toggleWorkoutExtraDetails === "function") {
+    toggleWorkoutExtraDetails(initRounds > 0);
+  }
+  if (typeof updateAutoEstimatedKcal === "function") {
+    updateAutoEstimatedKcal();
+  }
+
   document.getElementById("workoutModal")?.classList.remove("hidden");
 };
 
@@ -4931,39 +4992,56 @@ window.updateGoalDateLabel = function () {
 };
 
 window.openGoalModal = function (goalId = null) {
-  const t = I18N[currentLang];
-  populateExerciseSelect("goalExerciseSelect", "", "");
-  if (goalId) {
-    const g = userData.goals.find(item => String(item.id) === String(goalId));
-    if (!g) return;
-    document.getElementById("goalModalTitle").textContent = t.editGoalModalTitle;
-    document.getElementById("editGoalId").value = String(g.id);
-    document.getElementById("goalTypeSelect").value = g.goalType || "habit";
-    document.getElementById("goalTitleInput").value = g.title || "";
-    document.getElementById("goalFreqSelect").value = g.freq || "daily";
-    document.getElementById("goalDateInput").value = g.targetDate || selectedDate;
-    document.getElementById("goalCounterTargetInput").value = g.targetVal || 10;
-    document.getElementById("goalCounterUnitInput").value = g.unit || "";
-    document.getElementById("goalStartValInput").value = g.startVal ?? "";
-    document.getElementById("goalTargetValInput").value = g.targetVal ?? "";
-    if (g.exercise) document.getElementById("goalExerciseSelect").value = g.exercise;
-    document.getElementById("goalExerciseRepsInput").value = g.targetReps ?? 8;
-    document.getElementById("goalExerciseWeightInput").value = g.targetWeight ?? 40;
-  } else {
-    document.getElementById("goalModalTitle").textContent = t.goalModalTitle;
-    document.getElementById("editGoalId").value = "";
-    document.getElementById("goalTypeSelect").value = "habit";
-    document.getElementById("goalTitleInput").value = "";
-    document.getElementById("goalFreqSelect").value = "daily";
-    document.getElementById("goalDateInput").value = selectedDate;
-    document.getElementById("goalCounterTargetInput").value = 10;
-    document.getElementById("goalCounterUnitInput").value = "";
-    document.getElementById("goalStartValInput").value = "";
-    document.getElementById("goalTargetValInput").value = "";
-    document.getElementById("goalExerciseRepsInput").value = 8;
-    document.getElementById("goalExerciseWeightInput").value = 40;
+  const t = (typeof I18N !== "undefined" && I18N?.[currentLang]) ? I18N[currentLang] : (I18N?.nl || {});
+  if (typeof populateExerciseSelect === "function") {
+    populateExerciseSelect("goalExerciseSelect", "", "");
   }
-  toggleGoalTypeFields();
+
+  const goals = Array.isArray(userData?.goals) ? userData.goals : [];
+  const g = goalId ? goals.find(item => String(item?.id) === String(goalId)) : null;
+  if (goalId && !g) return;
+
+  const setVal = (id, val) => {
+    const el = document.getElementById(id);
+    if (el) el.value = val;
+  };
+  const setText = (id, val) => {
+    const el = document.getElementById(id);
+    if (el && val !== undefined) el.textContent = String(val);
+  };
+
+  const fallbackDate = typeof selectedDate === "string" ? selectedDate : "";
+
+  if (g) {
+    setText("goalModalTitle", t.editGoalModalTitle || t.goalModalTitle || "Doel bewerken");
+    setVal("editGoalId", String(g.id ?? ""));
+    setVal("goalTypeSelect", g.goalType || "habit");
+    setVal("goalTitleInput", g.title || "");
+    setVal("goalFreqSelect", g.freq || "daily");
+    setVal("goalDateInput", g.targetDate || fallbackDate);
+    setVal("goalCounterTargetInput", g.targetVal ?? 10);
+    setVal("goalCounterUnitInput", g.unit || "");
+    setVal("goalStartValInput", g.startVal ?? "");
+    setVal("goalTargetValInput", g.targetVal ?? "");
+    if (g.exercise) setVal("goalExerciseSelect", g.exercise);
+    setVal("goalExerciseRepsInput", g.targetReps ?? 8);
+    setVal("goalExerciseWeightInput", g.targetWeight ?? 40);
+  } else {
+    setText("goalModalTitle", t.goalModalTitle || "Nieuw doel");
+    setVal("editGoalId", "");
+    setVal("goalTypeSelect", "habit");
+    setVal("goalTitleInput", "");
+    setVal("goalFreqSelect", "daily");
+    setVal("goalDateInput", fallbackDate);
+    setVal("goalCounterTargetInput", 10);
+    setVal("goalCounterUnitInput", "");
+    setVal("goalStartValInput", "");
+    setVal("goalTargetValInput", "");
+    setVal("goalExerciseRepsInput", 8);
+    setVal("goalExerciseWeightInput", 40);
+  }
+
+  if (typeof toggleGoalTypeFields === "function") toggleGoalTypeFields();
   document.getElementById("goalModal")?.classList.remove("hidden");
 };
 
