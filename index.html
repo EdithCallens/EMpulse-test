@@ -725,6 +725,218 @@
   <div id="recipesList" class="space-y-2.5"></div>
 </div>
 
+<!-- Voorraad tab -->
+<div id="fuelInventoryTab" class="hidden space-y-3">
+  <div class="flex items-center justify-between gap-2">
+    <h2 class="text-base font-extrabold text-slate-900">Mijn voorraad</h2>
+    <div class="flex items-center gap-1.5">
+      <button type="button" onclick="openAddStockModal()" aria-label="Voorraad toevoegen"
+        class="w-9 h-9 rounded-xl bg-white border border-slate-200 text-slate-700 font-bold flex items-center justify-center hover:bg-slate-50">
+        +
+      </button>
+      <button type="button" onclick="toggleInventorySearch()" aria-label="Zoeken in voorraad"
+        class="w-9 h-9 rounded-xl bg-white border border-slate-200 text-slate-700 flex items-center justify-center hover:bg-slate-50">
+        🔍
+      </button>
+    </div>
+  </div>
+
+  <div id="inventorySearchWrap" class="hidden">
+    <input id="inventorySearchInput" type="search" oninput="renderInventoryTab()"
+      placeholder="Zoek op gerecht of locatie..."
+      class="w-full px-3.5 py-2 rounded-2xl bg-white border border-slate-200 text-sm focus:outline-none focus:ring-2 focus:ring-teal-500" />
+  </div>
+
+  <div class="flex items-center gap-1.5 overflow-x-auto pb-0.5">
+    <button type="button" data-stock-loc="fridge" onclick="setStockLocationFilter('fridge')"
+      class="stock-loc-pill px-3.5 py-1.5 rounded-full text-xs font-bold bg-slate-100 text-slate-600 shrink-0">
+      Koelkast
+    </button>
+    <button type="button" data-stock-loc="freezer" onclick="setStockLocationFilter('freezer')"
+      class="stock-loc-pill px-3.5 py-1.5 rounded-full text-xs font-extrabold bg-teal-600 text-white shrink-0">
+      Diepvries
+    </button>
+    <button type="button" data-stock-loc="pantry" onclick="setStockLocationFilter('pantry')"
+      class="stock-loc-pill px-3.5 py-1.5 rounded-full text-xs font-bold bg-slate-100 text-slate-600 shrink-0">
+      Pantry
+    </button>
+    <button type="button" data-stock-loc="all" onclick="setStockLocationFilter('all')"
+      class="stock-loc-pill px-3 py-1.5 rounded-full text-xs font-bold bg-slate-100 text-slate-600 shrink-0">
+      Alles
+    </button>
+  </div>
+
+  <div id="stockBatchesList" class="space-y-2.5"></div>
+</div>
+
+<!-- Voorraadbatch bewerken modal -->
+<div id="editStockBatchModal" class="hidden fixed inset-0 z-50 bg-slate-900/40 backdrop-blur-xs flex items-center justify-center p-4">
+  <form onsubmit="saveEditedStockBatch(event)"
+    class="bg-white rounded-3xl w-full max-w-md p-5 space-y-4 shadow-xl border border-slate-100">
+    <div class="flex items-start justify-between gap-3">
+      <div>
+        <h3 class="text-base font-extrabold text-slate-900">Voorraad bewerken</h3>
+        <p id="editStockBatchTitle" class="text-xs text-slate-500 mt-0.5"></p>
+      </div>
+      <button type="button" onclick="closeEditStockBatchModal()" aria-label="Sluiten"
+        class="w-8 h-8 rounded-full bg-slate-100 text-slate-600 flex items-center justify-center hover:bg-slate-200">
+        ✕
+      </button>
+    </div>
+
+    <input type="hidden" id="editStockBatchId" />
+
+    <div class="grid grid-cols-2 gap-3">
+      <div>
+        <label class="block text-[11px] font-bold text-slate-600 mb-1">Locatie</label>
+        <select id="editStockBatchLocation"
+          class="w-full px-3 py-2 rounded-xl bg-white border border-slate-200 text-xs font-bold text-slate-800">
+          <option value="fridge">Koelkast</option>
+          <option value="freezer">Diepvries</option>
+          <option value="pantry">Pantry</option>
+        </select>
+      </div>
+      <div>
+        <label class="block text-[11px] font-bold text-slate-600 mb-1">Porties</label>
+        <input id="editStockBatchPortions" type="number" step="0.5" min="0" required
+          class="w-full px-3 py-2 rounded-xl bg-white border border-slate-200 text-xs font-bold text-slate-800" />
+      </div>
+    </div>
+
+    <div class="grid grid-cols-2 gap-3">
+      <div>
+        <label class="block text-[11px] font-bold text-slate-600 mb-1">Productiedatum</label>
+        <input id="editStockBatchProdDate" type="date"
+          class="w-full px-3 py-2 rounded-xl bg-white border border-slate-200 text-xs font-bold text-slate-800" />
+      </div>
+      <div>
+        <label class="block text-[11px] font-bold text-slate-600 mb-1">THT-datum</label>
+        <input id="editStockBatchExpDate" type="date"
+          class="w-full px-3 py-2 rounded-xl bg-white border border-slate-200 text-xs font-bold text-slate-800" />
+      </div>
+    </div>
+
+    <div class="flex items-center justify-end gap-2 pt-1">
+      <button type="button" onclick="closeEditStockBatchModal()"
+        class="px-4 py-2 rounded-xl bg-slate-100 text-slate-700 text-xs font-bold hover:bg-slate-200">
+        Annuleren
+      </button>
+      <button type="submit"
+        class="px-4 py-2 rounded-xl bg-teal-600 text-white text-xs font-extrabold hover:bg-teal-700">
+        Opslaan
+      </button>
+    </div>
+  </form>
+</div>
+<!-- Voorraad toevoegen (recept of product) -->
+<div id="addStockModal" class="hidden fixed inset-0 z-[999] bg-slate-900/40 backdrop-blur-xs flex items-center justify-center p-4">
+  <form onsubmit="saveNewStockFromModal(event)"
+    class="bg-white rounded-3xl w-full max-w-md p-5 space-y-4 shadow-xl border border-slate-100">
+    <div class="flex items-start justify-between gap-3">
+      <div>
+        <h3 class="text-base font-extrabold text-slate-900">Toevoegen aan voorraad</h3>
+        <p class="text-xs text-slate-500 mt-0.5">Kies een gerecht of product en wijs een locatie toe.</p>
+      </div>
+      <button type="button" onclick="closeAddStockModal()" aria-label="Sluiten"
+        class="w-8 h-8 rounded-full bg-slate-100 text-slate-600 flex items-center justify-center hover:bg-slate-200">
+        ✕
+      </button>
+    </div>
+
+    <!-- Bronkeuze -->
+    <div class="grid grid-cols-2 gap-1.5 p-1 rounded-2xl bg-slate-100">
+      <button type="button" id="stockSourceRecipeBtn" onclick="setAddStockSource('recipe')"
+        class="py-1.5 rounded-xl text-xs font-extrabold bg-white text-slate-900 shadow-sm">
+        Receptenboek
+      </button>
+      <button type="button" id="stockSourceProductBtn" onclick="setAddStockSource('product')"
+        class="py-1.5 rounded-xl text-xs font-bold text-slate-600">
+        Product
+      </button>
+    </div>
+
+    <!-- Selectie recept / product -->
+    <div id="addStockRecipeWrap">
+      <label class="block text-[11px] font-bold text-slate-600 mb-1">Gerecht</label>
+      <select id="addStockRecipeSelect" onchange="syncAddStockDefaults()"
+        class="w-full px-3 py-2 rounded-xl bg-white border border-slate-200 text-xs font-bold text-slate-800"></select>
+    </div>
+
+    <div id="addStockProductWrap" class="hidden space-y-2.5">
+     <div>
+        <label class="block text-[11px] font-bold text-slate-600 mb-1">Product (persoonlijk &amp; globaal)</label>
+        <select id="addStockProductSelect" onchange="syncAddStockDefaults()"
+          class="w-full px-3 py-2 rounded-xl bg-white border border-slate-200 text-xs font-bold text-slate-800"></select>
+        <p id="addStockProductServingHint" class="text-[11px] text-slate-500 mt-1"></p>
+      </div>
+      <div class="grid grid-cols-4 gap-2">
+        <div>
+          <label class="block text-[10px] font-bold text-slate-500 mb-1">kcal</label>
+          <input id="addStockKcal" type="number" step="1" min="0" value="0"
+            class="w-full px-2 py-1.5 rounded-xl border border-slate-200 text-xs font-bold tabular-nums" />
+        </div>
+        <div>
+          <label class="block text-[10px] font-bold text-slate-500 mb-1">Eiwit</label>
+          <input id="addStockProtein" type="number" step="0.1" min="0" value="0"
+            class="w-full px-2 py-1.5 rounded-xl border border-slate-200 text-xs font-bold tabular-nums" />
+        </div>
+        <div>
+          <label class="block text-[10px] font-bold text-slate-500 mb-1">Koolh.</label>
+          <input id="addStockCarbs" type="number" step="0.1" min="0" value="0"
+            class="w-full px-2 py-1.5 rounded-xl border border-slate-200 text-xs font-bold tabular-nums" />
+        </div>
+        <div>
+          <label class="block text-[10px] font-bold text-slate-500 mb-1">Vet</label>
+          <input id="addStockFat" type="number" step="0.1" min="0" value="0"
+            class="w-full px-2 py-1.5 rounded-xl border border-slate-200 text-xs font-bold tabular-nums" />
+        </div>
+      </div>
+    </div>
+
+    <!-- Locatie & aantal -->
+    <div class="grid grid-cols-2 gap-3">
+      <div>
+        <label class="block text-[11px] font-bold text-slate-600 mb-1">Locatie</label>
+        <select id="addStockLocation"
+          class="w-full px-3 py-2 rounded-xl bg-white border border-slate-200 text-xs font-bold text-slate-800">
+          <option value="fridge">Koelkast</option>
+          <option value="freezer">Diepvries</option>
+          <option value="pantry">Pantry</option>
+        </select>
+      </div>
+      <div>
+        <label id="addStockPortionsLabel" class="block text-[11px] font-bold text-slate-600 mb-1">Porties</label>
+        <input id="addStockPortions" type="number" step="0.25" min="0.25" value="1" required
+          class="w-full px-3 py-2 rounded-xl bg-white border border-slate-200 text-xs font-bold text-slate-800 tabular-nums" />
+      </div>
+    </div>
+
+    <!-- Datums -->
+    <div class="grid grid-cols-2 gap-3">
+      <div>
+        <label class="block text-[11px] font-bold text-slate-600 mb-1">Productiedatum</label>
+        <input id="addStockProdDate" type="date"
+          class="w-full px-3 py-2 rounded-xl bg-white border border-slate-200 text-xs font-bold text-slate-800" />
+      </div>
+      <div>
+        <label class="block text-[11px] font-bold text-slate-600 mb-1">THT-datum</label>
+        <input id="addStockExpDate" type="date"
+          class="w-full px-3 py-2 rounded-xl bg-white border border-slate-200 text-xs font-bold text-slate-800" />
+      </div>
+    </div>
+
+    <div class="flex items-center justify-end gap-2 pt-1">
+      <button type="button" onclick="closeAddStockModal()"
+        class="px-4 py-2 rounded-xl bg-slate-100 text-slate-700 text-xs font-bold hover:bg-slate-200">
+        Annuleren
+      </button>
+      <button type="submit"
+        class="px-4 py-2 rounded-xl bg-teal-600 text-white text-xs font-extrabold hover:bg-teal-700">
+        Toevoegen
+      </button>
+    </div>
+  </form>
+</div>
 <!-- Recept editor modal -->
 <div id="recipeEditorModal" class="hidden fixed inset-0 z-50 bg-slate-900/60 backdrop-blur-xs flex items-end sm:items-center justify-center p-0 sm:p-4">
   <div class="bg-white w-full max-w-lg rounded-t-3xl sm:rounded-3xl p-5 max-h-[90vh] overflow-y-auto space-y-3.5 shadow-2xl">

@@ -287,6 +287,30 @@ async function initApp() {
       await loadCloudUserData(user);
       await loadSharedProductsFromCloud();
       await loadSharedExercisesFromCloud();
+
+      // Exposeer gedeelde & persoonlijke producten voor de Voorraad-modal
+      if (typeof sharedProducts !== "undefined" && Array.isArray(sharedProducts)) {
+        window.sharedProducts = sharedProducts;
+      }
+      const ud = typeof getSafeUserData === "function" ? getSafeUserData() : null;
+      if (ud && Array.isArray(ud.customProducts)) {
+        window.personalProducts = ud.customProducts;
+      }
+
+      // Recepten & voorraadbatches laden uit Firestore (met lokale fallback)
+      try {
+        if (typeof loadRecipesAndStockFromFirestore === "function") {
+          await loadRecipesAndStockFromFirestore(user.uid);
+        } else if (typeof hydrateRecipesAndStock === "function") {
+          hydrateRecipesAndStock();
+        }
+      } catch (err) {
+        console.warn("Firestore recipes/stock load failed, falling back to localStorage:", err);
+        if (typeof hydrateRecipesAndStock === "function") {
+          hydrateRecipesAndStock();
+        }
+      }
+
       enterMainApp();
 
       // 2027-shell starten zodra de app geladen is
@@ -306,6 +330,8 @@ async function initApp() {
       });
     } else {
       currentUser = null;
+      window.sharedProducts = [];
+      window.personalProducts = [];
       document.getElementById("empTopbar")?.classList.add("hidden");
       document.getElementById("empBottomNav")?.classList.add("hidden");
       document.body.classList.remove("emp-v2027-shell-active");
@@ -542,6 +568,16 @@ async function loadSharedProductsFromCloud() {
       );
       if (p?.id) productsMap.set(String(p.id), p);
     });
+  }
+
+  // Exposeer voor de Voorraad-modal (en andere tabs)
+  const allProducts = Array.from(productsMap.values());
+  window.productsMap = productsMap;
+  window.sharedProducts = allProducts.filter((p) => p?.scope === "general");
+  window.personalProducts = allProducts.filter((p) => p?.scope === "private");
+
+  if (typeof window.populateProductStockDropdown === "function") {
+    window.populateProductStockDropdown();
   }
 }
 
@@ -1694,18 +1730,24 @@ window.switchFuelSubtab = function (subtab) {
   const profWrap = document.getElementById("fuelHeaderProfileWrap");
   if (profWrap) profWrap.classList.toggle("hidden", activeFuelSubtab !== "diary");
 
-  // Tijdelijke koppeling naar bestaande legacy-containers tot Stap 4/5 Receptenboek & Voorraad splitsen
   const showDiary = activeFuelSubtab === "diary";
   const showProducts = activeFuelSubtab === "products";
-  const showFridgeLegacy = activeFuelSubtab === "recipes" || activeFuelSubtab === "inventory";
+  const showRecipes = activeFuelSubtab === "recipes";
+  const showInventory = activeFuelSubtab === "inventory";
 
   document.getElementById("tabDiary")?.classList.toggle("hidden", !showDiary);
   document.getElementById("tabProducts")?.classList.toggle("hidden", !showProducts);
-  document.getElementById("tabFridge")?.classList.toggle("hidden", !showFridgeLegacy);
+  document.getElementById("fuelRecipesTab")?.classList.toggle("hidden", !showRecipes);
+  document.getElementById("fuelInventoryTab")?.classList.toggle("hidden", !showInventory);
+
+  // Legacy #tabFridge verbergen als de aparte panels bestaan
+  const legacyFridge = document.getElementById("tabFridge");
+  if (legacyFridge) legacyFridge.classList.add("hidden");
 
   if (showDiary && typeof renderDiaryTab === "function") renderDiaryTab();
   if (showProducts && typeof renderProductsTab === "function") renderProductsTab();
-  if (showFridgeLegacy && typeof renderFridgeTab === "function") renderFridgeTab();
+  if (showRecipes && typeof renderRecipesTab === "function") renderRecipesTab();
+  if (showInventory && typeof renderInventoryTab === "function") renderInventoryTab();
 };
 
 function renderDiaryTab() {
@@ -2974,7 +3016,108 @@ const rawCategory = (selectedCat === "__NEW__" && customCat) ? customCat : selec
 };
 
 // ==================== 14. RECIPES BOOK (FR-FUEL-REC) ====================
+// helpers voor firestore recipes en stock batches
+async function saveRecipeToFirestore(recipe) {
+  const uid = (typeof currentUser !== "undefined" && currentUser?.uid) ? currentUser.uid : null;
+  if (!uid || typeof db === "undefined" || !recipe?.id) return;
 
+  await setDoc(doc(db, "users", uid, "recipes", recipe.id), {
+    ...recipe,
+    ownerId: uid,
+    updatedAt: new Date().toISOString(),
+  }, { merge: true });
+}
+
+async function saveStockBatchToFirestore(batch) {
+  const uid = (typeof currentUser !== "undefined" && currentUser?.uid) ? currentUser.uid : null;
+  if (!uid || typeof db === "undefined" || !batch?.id) return;
+
+  await setDoc(doc(db, "users", uid, "stockBatches", batch.id), {
+    ...batch,
+    ownerId: uid,
+  }, { merge: true });
+}
+
+async function loadRecipesAndStockFromFirestore(uid) {
+  if (!uid || typeof db === "undefined") return;
+
+  // Recepten laden
+  const recSnap = await getDocs(collection(db, "users", uid, "recipes"));
+  window.recipesMap.clear();
+  recSnap.forEach(d => {
+    const norm = normalizeRecipeRecord({ id: d.id, ...d.data() }, uid);
+    if (norm.id) window.recipesMap.set(norm.id, norm);
+  });
+
+  // Voorraadbatches laden
+  const stockSnap = await getDocs(collection(db, "users", uid, "stockBatches"));
+  window.stockBatches = [];
+  stockSnap.forEach(d => {
+    const data = d.data();
+    if (Number(data?.portions) > 0) {
+      window.stockBatches.push({ id: d.id, ...data });
+    }
+  });
+
+  if (typeof renderRecipesTab === "function") renderRecipesTab();
+  if (typeof renderInventoryTab === "function") renderInventoryTab();
+}
+
+// -- helperfuncties voor recipes en stock bewaren
+const EMPULSE_RECIPES_LS_KEY = "empulse_recipes_v2027";
+const EMPULSE_STOCK_LS_KEY = "empulse_stock_batches_v2027";
+
+window.recipesMap = (window.recipesMap instanceof Map) ? window.recipesMap : new Map();
+window.stockBatches = Array.isArray(window.stockBatches) ? window.stockBatches : [];
+
+window.hydrateRecipesAndStock = function () {
+  const ud = (typeof getSafeUserData === "function") ? getSafeUserData() : null;
+
+  // 1. Recepten laden (voorkeur: userData -> localStorage)
+  let rawRecipes = Array.isArray(ud?.recipes) ? ud.recipes : null;
+  if (!rawRecipes) {
+    try {
+      const saved = localStorage.getItem(EMPULSE_RECIPES_LS_KEY);
+      if (saved) rawRecipes = JSON.parse(saved);
+    } catch (_) {}
+  }
+  if (Array.isArray(rawRecipes)) {
+    window.recipesMap.clear();
+    rawRecipes.forEach(r => {
+      const norm = normalizeRecipeRecord(r);
+      if (norm.id) window.recipesMap.set(norm.id, norm);
+    });
+  }
+
+  // 2. Voorraad-batches laden (voorkeur: userData -> localStorage)
+  let rawBatches = Array.isArray(ud?.stockBatches) ? ud.stockBatches : null;
+  if (!rawBatches) {
+    try {
+      const saved = localStorage.getItem(EMPULSE_STOCK_LS_KEY);
+      if (saved) rawBatches = JSON.parse(saved);
+    } catch (_) {}
+  }
+  if (Array.isArray(rawBatches)) {
+    window.stockBatches = rawBatches.filter(b => b && b.id && Number(b.portions) > 0);
+  }
+};
+
+window.persistRecipesAndStockLocal = function () {
+  try {
+    localStorage.setItem(
+      EMPULSE_RECIPES_LS_KEY,
+      JSON.stringify(Array.from(window.recipesMap.values()))
+    );
+    localStorage.setItem(
+      EMPULSE_STOCK_LS_KEY,
+      JSON.stringify(window.stockBatches)
+    );
+  } catch (err) {
+    console.warn("Kon recepten/voorraad niet lokaal opslaan:", err);
+  }
+};
+
+// Globale recipesMap om recipes in te cachen tijdens sessie
 window.recipesMap = (typeof window.recipesMap !== "undefined" && window.recipesMap instanceof Map)
   ? window.recipesMap
   : new Map();
@@ -3160,49 +3303,63 @@ window.updateRecipeStockSummary = function () {
 
 window.saveRecipeStockAllocations = async function (event) {
   event?.preventDefault();
-  const recipeId = document.getElementById("stockRecipeId")?.value;
-  const recipe = getRecipesList().find(r => r.id === recipeId);
-  if (!recipe) return;
+  try {
+    const recipeId = document.getElementById("stockRecipeId")?.value;
+    const recipe = getRecipesList().find(r => r.id === recipeId);
+    if (!recipe) return;
 
-  const { perServing } = computeRecipeMacros(recipe);
-  const rows = Array.from(document.querySelectorAll("#recipeStockRows .stock-alloc-row"));
+    const { perServing } = computeRecipeMacros(recipe);
+    const rows = Array.from(document.querySelectorAll("#recipeStockRows .stock-alloc-row"));
+    const uid = (typeof currentUser !== "undefined" && currentUser?.uid) ? currentUser.uid : "";
 
-  const newBatches = rows
-    .map(row => ({
-      id: `batch_${Date.now()}_${Math.random().toString(36).slice(2, 6)}`,
-      kind: "recipe",
-      refId: recipe.id,
-      title: recipe.title,
-      imageUrl: recipe.imageUrl || "",
-      location: row.querySelector(".stock-loc")?.value || "fridge",
-      portions: Number(row.querySelector(".stock-portions")?.value) || 0,
-      productionDate: row.querySelector(".stock-prod-date")?.value || getTodayIsoDate(),
-      expiryDate: row.querySelector(".stock-exp-date")?.value || "",
-      macrosPerServing: perServing,
-      createdAt: new Date().toISOString(),
-    }))
-    .filter(b => b.portions > 0);
+    const newBatches = rows
+      .map(row => ({
+        id: `batch_${Date.now()}_${Math.random().toString(36).slice(2, 6)}`,
+        kind: "recipe",
+        refId: recipe.id,
+        title: recipe.title,
+        imageUrl: recipe.imageUrl || "",
+        location: row.querySelector(".stock-loc")?.value || "fridge",
+        portions: Number(row.querySelector(".stock-portions")?.value) || 0,
+        productionDate: row.querySelector(".stock-prod-date")?.value || getTodayIsoDate(),
+        expiryDate: row.querySelector(".stock-exp-date")?.value || "",
+        macrosPerServing: perServing,
+        ownerId: uid,
+        createdAt: new Date().toISOString(),
+      }))
+      .filter(b => b.portions > 0);
 
-  if (newBatches.length === 0) return;
+    if (newBatches.length === 0) return;
 
-  window.stockBatches.push(...newBatches);
+    // 1. Lokaal geheugen bijwerken
+    window.stockBatches.push(...newBatches);
 
-  const ud = (typeof getSafeUserData === "function") ? getSafeUserData() : null;
-  if (ud) {
-    ud.stockBatches = Array.isArray(ud.stockBatches) ? ud.stockBatches : [];
-    ud.stockBatches.push(...newBatches);
+    const ud = (typeof getSafeUserData === "function") ? getSafeUserData() : null;
+    if (ud) {
+      ud.stockBatches = Array.isArray(ud.stockBatches) ? ud.stockBatches : [];
+      ud.stockBatches.push(...newBatches);
+    }
+
+    // 2. Opslaan in Firestore (subcollectie per user)
+    if (typeof saveStockBatchToFirestore === "function") {
+      await Promise.all(newBatches.map(batch => saveStockBatchToFirestore(batch)));
+    } else if (typeof persistUserData === "function") {
+      await persistUserData();
+    }
+
+    // 3. Lokale fallback + UI verversen
+    if (typeof persistRecipesAndStockLocal === "function") {
+      persistRecipesAndStockLocal();
+    }
+    if (typeof renderInventoryTab === "function") {
+      renderInventoryTab();
+    }
+
+    closeRecipeStockModal();
+  } catch (err) {
+    console.error("saveRecipeStockAllocations failed:", err);
   }
-
-  if (typeof persistUserData === "function") {
-    await persistUserData();
-  }
-  if (typeof renderInventoryTab === "function") {
-    renderInventoryTab();
-  }
-
-  closeRecipeStockModal();
 };
-
 // ==================== RENDEREN, INGREDIËNTEN & OPSLAAN ====================
 
 function renderRecipeThumbnail(imageUrl, title) {
@@ -3360,40 +3517,615 @@ window.closeRecipeEditorModal = function () {
 
 window.saveRecipeFromEditor = async function (event) {
   event?.preventDefault();
-  const uid = (typeof currentUser !== "undefined" && currentUser?.uid) ? currentUser.uid : "";
-  const id = String(document.getElementById("editRecipeId")?.value || "").trim() || `rec_${Date.now()}`;
+  try {
+    const uid = (typeof currentUser !== "undefined" && currentUser?.uid) ? currentUser.uid : "";
+    const id = String(document.getElementById("editRecipeId")?.value || "").trim() || `rec_${Date.now()}`;
 
-  const recipe = normalizeRecipeRecord({
-    id,
-    title: document.getElementById("recipeTitleInput")?.value || "",
-    servings: document.getElementById("recipeServingsInput")?.value || 1,
-    imageUrl: document.getElementById("recipeImageInput")?.value || "",
-    notes: document.getElementById("recipeNotesInput")?.value || "",
-    ingredients: readRecipeIngredientsFromDom(),
-    updatedAt: new Date().toISOString(),
-  }, uid);
+    const recipe = normalizeRecipeRecord({
+      id,
+      title: document.getElementById("recipeTitleInput")?.value || "",
+      servings: document.getElementById("recipeServingsInput")?.value || 1,
+      imageUrl: document.getElementById("recipeImageInput")?.value || "",
+      notes: document.getElementById("recipeNotesInput")?.value || "",
+      ingredients: readRecipeIngredientsFromDom(),
+      updatedAt: new Date().toISOString(),
+    }, uid);
 
-  if (!recipe.title) return;
+    if (!recipe.title) return;
 
-  if (typeof recipesMap !== "undefined" && recipesMap instanceof Map) {
-    recipesMap.set(recipe.id, recipe);
+    // 1. Lokaal geheugen bijwerken (altijd via window.recipesMap)
+    if (!(window.recipesMap instanceof Map)) {
+      window.recipesMap = new Map();
+    }
+    window.recipesMap.set(recipe.id, recipe);
+
+    const ud = (typeof getSafeUserData === "function") ? getSafeUserData() : null;
+    if (ud) {
+      ud.recipes = Array.isArray(ud.recipes) ? ud.recipes : [];
+      const idx = ud.recipes.findIndex(r => r.id === recipe.id);
+      if (idx >= 0) ud.recipes[idx] = recipe;
+      else ud.recipes.push(recipe);
+    }
+
+    // 2. Opslaan in Firestore (subcollectie per user)
+    if (typeof saveRecipeToFirestore === "function") {
+      await saveRecipeToFirestore(recipe);
+    } else if (typeof persistUserData === "function") {
+      await persistUserData();
+    }
+
+    // 3. Lokale fallback + UI verversen
+    if (typeof persistRecipesAndStockLocal === "function") {
+      persistRecipesAndStockLocal();
+    }
+
+    const searchEl = document.getElementById("recipeSearchInput");
+    if (searchEl) searchEl.value = "";
+
+    closeRecipeEditorModal();
+    renderRecipesTab();
+  } catch (err) {
+    console.error("saveRecipeFromEditor failed:", err);
   }
-  if (Array.isArray(userData?.recipes)) {
-    const idx = userData.recipes.findIndex(r => r.id === recipe.id);
-    if (idx >= 0) userData.recipes[idx] = recipe;
-    else userData.recipes.push(recipe);
-  }
-
-  if (typeof saveRecipeToFirestore === "function") {
-    await saveRecipeToFirestore(recipe);
-  } else if (typeof persistUserData === "function") {
-    await persistUserData();
-  }
-
-  closeRecipeEditorModal();
-  renderRecipesTab();
+};
+// stocklocaties Helpers en FIFO render
+const STOCK_LOCATION_LABELS = {
+  fridge: "Koelkast",
+  freezer: "Diepvries",
+  pantry: "Voorraadkast",
 };
 
+function getStockExpiryMeta(expiryDateStr) {
+  if (!expiryDateStr) {
+    return { label: "Geen THT", badgeClass: "bg-slate-100 text-slate-500", rank: 999999 };
+  }
+  const today = new Date();
+  today.setHours(0, 0, 0, 0);
+  const exp = new Date(`${expiryDateStr}T00:00:00`);
+  if (Number.isNaN(exp.getTime())) {
+    return { label: expiryDateStr, badgeClass: "bg-slate-100 text-slate-500", rank: 999999 };
+  }
+  const diffDays = Math.round((exp - today) / 86400000);
+  if (diffDays < 0) {
+    return { label: `Verlopen (${expiryDateStr})`, badgeClass: "bg-rose-100 text-rose-700", rank: diffDays };
+  }
+  if (diffDays <= 2) {
+    return { label: `Bijna op (${expiryDateStr})`, badgeClass: "bg-amber-100 text-amber-800", rank: diffDays };
+  }
+  return { label: `THT ${expiryDateStr}`, badgeClass: "bg-emerald-50 text-emerald-700", rank: diffDays };
+}
+
+function getInventoryContainerEl() {
+  return (
+    document.getElementById("stockBatchesList") ||
+    document.getElementById("inventoryList") ||
+    document.getElementById("fuelStockList") ||
+    null
+  );
+}
+
+window.renderInventoryTab = function () {
+  const listEl = getInventoryContainerEl();
+  if (!listEl) return;
+
+  const locFilter = document.getElementById("stockLocationFilter")?.value || "all";
+  const batches = (Array.isArray(window.stockBatches) ? window.stockBatches : [])
+    .filter(b => b && Number(b.portions) > 0)
+    .filter(b => locFilter === "all" || b.location === locFilter)
+    .slice()
+    .sort((a, b) => {
+      const ra = getStockExpiryMeta(a.expiryDate).rank;
+      const rb = getStockExpiryMeta(b.expiryDate).rank;
+      if (ra !== rb) return ra - rb;
+      return String(a.productionDate || "").localeCompare(String(b.productionDate || ""));
+    });
+
+  if (batches.length === 0) {
+    listEl.innerHTML = `
+      <div class="bg-white rounded-3xl p-6 text-center text-xs text-slate-400 border border-slate-100">
+        Geen voorraadbatches in deze weergave.
+      </div>`;
+    return;
+  }
+
+  listEl.innerHTML = batches.map(b => {
+    const exp = getStockExpiryMeta(b.expiryDate);
+    const locLabel = STOCK_LOCATION_LABELS[b.location] || b.location || "Voorraad";
+    const macrosLine = typeof formatFuelMacrosLine === "function" && b.macrosPerServing
+      ? formatFuelMacrosLine(b.macrosPerServing, "label")
+      : `${Math.round(b.macrosPerServing?.kcal || 0)} kcal`;
+
+    return `
+      <article class="bg-white rounded-2xl p-3 border border-slate-100 card-shadow flex items-center justify-between gap-3">
+        <div class="min-w-0 flex-1">
+          <div class="flex items-center gap-2 flex-wrap">
+            <h3 class="text-sm font-extrabold text-slate-900 truncate">${escapeHtml(b.title || "Batch")}</h3>
+            <span class="text-[10px] font-bold px-2 py-0.5 rounded-full bg-slate-100 text-slate-700">${escapeHtml(locLabel)}</span>
+            <span class="text-[10px] font-bold px-2 py-0.5 rounded-full ${exp.badgeClass}">${escapeHtml(exp.label)}</span>
+          </div>
+          <p class="text-[11px] font-semibold text-slate-600 tabular-nums mt-0.5">
+            ${Number(b.portions)} porties over · prod. ${escapeHtml(b.productionDate || "-")} · ${macrosLine} / portie
+          </p>
+        </div>
+        <button type="button" onclick="consumeStockBatchToDiary('${escapeHtml(b.id)}', 1)"
+          class="px-2.5 py-1.5 rounded-xl bg-teal-50 text-teal-700 text-[11px] font-extrabold shrink-0 hover:bg-teal-100">
+          + Diary (1)
+        </button>
+      </article>
+    `;
+  }).join("");
+};
+// Verbruik vanuit voorraadbatch naar diary loggen
+window.consumeStockBatchToDiary = async function (batchId, amount = 1) {
+  try {
+    const qty = Number(amount) || 1;
+    const idx = (Array.isArray(window.stockBatches) ? window.stockBatches : [])
+      .findIndex(b => b && b.id === String(batchId));
+    if (idx < 0) return;
+
+    const batch = window.stockBatches[idx];
+    const remaining = Math.max(0, Number((Number(batch.portions) - qty).toFixed(2)));
+    batch.portions = remaining;
+
+    // 1. Loggen naar Diary via bestaande helper indien aanwezig
+    const m = batch.macrosPerServing || {};
+    if (typeof logRecipeServingToDiary === "function" && batch.kind === "recipe" && batch.refId && typeof appendDiaryEntryFromStock !== "function") {
+      // Fallback als je nog geen aparte stock-diary helper hebt:
+      if (typeof addFuelEntryToDiary === "function") {
+        await addFuelEntryToDiary({
+          title: `${batch.title} (${STOCK_LOCATION_LABELS[batch.location] || batch.location})`,
+          servings: qty,
+          kcal: (Number(m.kcal) || 0) * qty,
+          protein: (Number(m.protein) || 0) * qty,
+          carbs: (Number(m.carbs) || 0) * qty,
+          fat: (Number(m.fat) || 0) * qty,
+          fiber: (Number(m.fiber) || 0) * qty,
+          sourceBatchId: batch.id,
+        });
+      }
+    }
+
+    // 2. Batch opruimen bij 0, anders bijwerken in Firestore + userData
+    if (remaining <= 0) {
+      window.stockBatches.splice(idx, 1);
+      if (typeof deleteStockBatchFromFirestore === "function") {
+        await deleteStockBatchFromFirestore(batch.id);
+      }
+    } else if (typeof saveStockBatchToFirestore === "function") {
+      await saveStockBatchToFirestore(batch);
+    }
+
+    const ud = (typeof getSafeUserData === "function") ? getSafeUserData() : null;
+    if (ud && Array.isArray(ud.stockBatches)) {
+      ud.stockBatches = window.stockBatches.slice();
+    }
+
+    if (typeof persistRecipesAndStockLocal === "function") {
+      persistRecipesAndStockLocal();
+    }
+    renderInventoryTab();
+  } catch (err) {
+    console.error("consumeStockBatchToDiary failed:", err);
+  }
+};
+// optionele delete-helper voor firestore
+async function deleteStockBatchFromFirestore(batchId) {
+  const uid = (typeof currentUser !== "undefined" && currentUser?.uid) ? currentUser.uid : null;
+  if (!uid || typeof db === "undefined" || !batchId) return;
+  await deleteDoc(doc(db, "users", uid, "stockBatches", batchId));
+}
+
+
+window.activeStockLocation = window.activeStockLocation || "freezer";
+
+const STOCK_LOC_META = {
+  fridge: { label: "Koelkast", icon: "🧊" },
+  freezer: { label: "Diepvries", icon: "❄️" },
+  pantry: { label: "Pantry", icon: "🗄️" },
+};
+
+function formatShortDayMonth(isoDate) {
+  if (!isoDate) return "--/--";
+  const parts = String(isoDate).split("-");
+  if (parts.length !== 3) return isoDate;
+  return `${parts[2]}/${parts[1]}`;
+}
+
+window.toggleInventorySearch = function () {
+  const wrap = document.getElementById("inventorySearchWrap");
+  if (!wrap) return;
+  wrap.classList.toggle("hidden");
+  if (!wrap.classList.contains("hidden")) {
+    document.getElementById("inventorySearchInput")?.focus();
+  }
+};
+
+window.setStockLocationFilter = function (loc) {
+  window.activeStockLocation = loc || "all";
+  document.querySelectorAll(".stock-loc-pill").forEach((btn) => {
+    const active = btn.dataset.stockLoc === window.activeStockLocation;
+    btn.className = active
+      ? "stock-loc-pill px-3.5 py-1.5 rounded-full text-xs font-extrabold bg-teal-600 text-white shrink-0"
+      : "stock-loc-pill px-3.5 py-1.5 rounded-full text-xs font-bold bg-slate-100 text-slate-600 shrink-0";
+  });
+  renderInventoryTab();
+};
+
+window.adjustStockBatchPortions = async function (batchId, delta) {
+  const batch = (Array.isArray(window.stockBatches) ? window.stockBatches : [])
+    .find((b) => b && b.id === String(batchId));
+  if (!batch) return;
+
+  if (delta < 0) {
+    // - logt 1 portie naar Diary en trekt die af (FIFO-gedrag bij verbruik)
+    await consumeStockBatchToDiary(batchId, Math.abs(delta));
+    return;
+  }
+
+  // + verhoogt het aantal porties in dezelfde batch (bijv. correctie)
+  batch.portions = Number((Number(batch.portions || 0) + Number(delta)).toFixed(2));
+  if (typeof saveStockBatchToFirestore === "function") {
+    await saveStockBatchToFirestore(batch);
+  }
+  if (typeof persistRecipesAndStockLocal === "function") {
+    persistRecipesAndStockLocal();
+  }
+  renderInventoryTab();
+};
+
+window.deleteStockBatch = async function (batchId) {
+  const idx = (Array.isArray(window.stockBatches) ? window.stockBatches : [])
+    .findIndex((b) => b && b.id === String(batchId));
+  if (idx < 0) return;
+
+  const [removed] = window.stockBatches.splice(idx, 1);
+  if (typeof deleteStockBatchFromFirestore === "function" && removed?.id) {
+    await deleteStockBatchFromFirestore(removed.id);
+  }
+  const ud = typeof getSafeUserData === "function" ? getSafeUserData() : null;
+  if (ud && Array.isArray(ud.stockBatches)) {
+    ud.stockBatches = window.stockBatches.slice();
+  }
+  if (typeof persistRecipesAndStockLocal === "function") {
+    persistRecipesAndStockLocal();
+  }
+  renderInventoryTab();
+};
+// ==================== INVENTORY TAB RENDEREN ====================
+window.renderInventoryTab = function () {
+  const listEl = getInventoryContainerEl();
+  if (!listEl) return;
+
+  const locFilter = window.activeStockLocation || "all";
+  const query = String(document.getElementById("inventorySearchInput")?.value || "")
+    .trim()
+    .toLowerCase();
+
+  const batches = (Array.isArray(window.stockBatches) ? window.stockBatches : [])
+    .filter((b) => b && Number(b.portions) > 0)
+    .filter((b) => locFilter === "all" || b.location === locFilter)
+    .filter((b) => {
+      if (!query) return true;
+      const locLabel = STOCK_LOC_META[b.location]?.label || b.location || "";
+      return `${b.title || ""} ${locLabel}`.toLowerCase().includes(query);
+    })
+    .slice()
+    .sort((a, b) => {
+      const ra = getStockExpiryMeta(a.expiryDate).rank;
+      const rb = getStockExpiryMeta(b.expiryDate).rank;
+      if (ra !== rb) return ra - rb;
+      return String(a.productionDate || "").localeCompare(String(b.productionDate || ""));
+    });
+
+  if (batches.length === 0) {
+    listEl.innerHTML = `
+      <div class="bg-white rounded-2xl p-6 text-center text-xs text-slate-400 border border-slate-200">
+        Geen voorraadbatches in deze locatie.
+      </div>`;
+    return;
+  }
+
+  listEl.innerHTML = batches.map((b) => {
+    const meta = STOCK_LOC_META[b.location] || { label: b.location || "Voorraad", icon: "📦" };
+    const exp = getStockExpiryMeta(b.expiryDate);
+    const prodShort = formatShortDayMonth(b.productionDate);
+    const expShort = b.expiryDate ? formatShortDayMonth(b.expiryDate) : "--/--";
+
+    return `
+      <article class="bg-white rounded-2xl px-4 py-3 border border-slate-200 space-y-2.5">
+        <h3 class="text-sm font-bold text-slate-900 leading-snug">${escapeHtml(b.title || "Batch")}</h3>
+       <div class="flex items-center justify-between gap-3 flex-wrap sm:flex-nowrap">
+          <div class="flex items-center gap-2 text-xs text-slate-500 tabular-nums shrink-0 whitespace-nowrap">
+            <span title="${escapeHtml(meta.label)}">${meta.icon}</span>
+            <span>·</span>
+            <span>📅 ${escapeHtml(prodShort)}</span>
+            <span>·</span>
+            <span class="${exp.rank < 0 ? "text-rose-600 font-bold" : exp.rank <= 2 ? "text-amber-700 font-bold" : ""}">
+              ⏳ ${escapeHtml(expShort)}
+            </span>
+          </div>
+
+          <div class="flex items-center gap-1.5 shrink-0 ml-auto">
+            <div class="inline-flex items-center rounded-xl border border-slate-200 bg-white overflow-hidden tabular-nums">
+              <button type="button" onclick="adjustStockBatchPortions('${escapeHtml(b.id)}', -1)"
+                title="1 portie naar Diary loggen"
+                class="w-8 h-8 text-slate-700 hover:bg-slate-50 font-bold">−</button>
+              <span class="min-w-[2.5rem] text-center text-xs font-extrabold text-slate-900 px-1.5">
+                ${Number(b.portions)}
+              </span>
+              <button type="button" onclick="adjustStockBatchPortions('${escapeHtml(b.id)}', 1)"
+                title="1 portie toevoegen"
+                class="w-8 h-8 text-slate-700 hover:bg-slate-50 font-bold">+</button>
+            </div>
+            <button type="button" onclick="openEditStockBatchModal('${escapeHtml(b.id)}')"
+              title="Batch bewerken"
+              class="w-9 h-9 rounded-xl border border-slate-200 text-slate-500 hover:text-teal-700 hover:border-teal-200 flex items-center justify-center">
+              ✏️
+            </button>
+            <button type="button" onclick="deleteStockBatch('${escapeHtml(b.id)}')"
+              title="Batch verwijderen"
+              class="w-9 h-9 rounded-xl border border-slate-200 text-slate-500 hover:text-rose-600 hover:border-rose-200 flex items-center justify-center">
+              🗑️
+            </button>
+          </div>
+        </div>
+      </article>
+    `;
+  }).join("");
+};
+window._addStockSource = "recipe";
+
+function getAvailableRecipesForStock() {
+  if (typeof getRecipesList === "function") return getRecipesList() || [];
+  if (Array.isArray(window.recipes)) return window.recipes;
+  const ud = typeof getSafeUserData === "function" ? getSafeUserData() : null;
+  return Array.isArray(ud?.recipes) ? ud.recipes : [];
+}
+
+function getAvailableProductsForStock() {
+  if (Array.isArray(window.sharedProducts) && window.sharedProducts.length) return window.sharedProducts;
+  if (Array.isArray(window.products)) return window.products;
+  const ud = typeof getSafeUserData === "function" ? getSafeUserData() : null;
+  return Array.isArray(ud?.products) ? ud.products : [];
+}
+
+function todayIsoDate() {
+  return new Date().toISOString().slice(0, 10);
+}
+
+window.setAddStockSource = function (source) {
+  window._addStockSource = source === "product" ? "product" : "recipe";
+  const isRecipe = window._addStockSource === "recipe";
+
+  document.getElementById("addStockRecipeWrap")?.classList.toggle("hidden", !isRecipe);
+  document.getElementById("addStockProductWrap")?.classList.toggle("hidden", isRecipe);
+
+  const recBtn = document.getElementById("stockSourceRecipeBtn");
+  const prodBtn = document.getElementById("stockSourceProductBtn");
+  if (recBtn) {
+    recBtn.className = isRecipe
+      ? "py-1.5 rounded-xl text-xs font-extrabold bg-white text-slate-900 shadow-sm"
+      : "py-1.5 rounded-xl text-xs font-bold text-slate-600";
+  }
+  if (prodBtn) {
+    prodBtn.className = !isRecipe
+      ? "py-1.5 rounded-xl text-xs font-extrabold bg-white text-slate-900 shadow-sm"
+      : "py-1.5 rounded-xl text-xs font-bold text-slate-600";
+  }
+
+  const qtyLabel = document.getElementById("addStockPortionsLabel");
+  if (qtyLabel) qtyLabel.textContent = isRecipe ? "Porties" : "Aantal / porties";
+
+  syncAddStockDefaults();
+};
+
+window.syncAddStockDefaults = function () {
+  if (window._addStockSource !== "product") return;
+  const prodSel = document.getElementById("addStockProductSelect");
+  const products = getAvailableProductsForStock();
+  const chosen = products.find((p, i) => String(p.id ?? i) === String(prodSel?.value));
+  if (!chosen) return;
+
+  const setNum = (id, v) => {
+    const el = document.getElementById(id);
+    if (el) el.value = Number(v) || 0;
+  };
+  setNum("addStockKcal", chosen.kcal ?? chosen.calories ?? 0);
+  setNum("addStockProtein", chosen.protein ?? chosen.proteins ?? 0);
+  setNum("addStockCarbs", chosen.carbs ?? chosen.carbohydrates ?? 0);
+  setNum("addStockFat", chosen.fat ?? chosen.fats ?? 0);
+};
+
+window.openAddStockModal = function () {
+  const recipes = typeof getAvailableRecipesForStock === "function"
+    ? getAvailableRecipesForStock()
+    : [];
+
+  const catalog = typeof window.getCatalogProductsForStock === "function"
+    ? window.getCatalogProductsForStock()
+    : { personal: [], global: [], all: [] };
+
+  const recSel = document.getElementById("addStockRecipeSelect");
+  if (recSel) {
+    recSel.innerHTML = recipes.length
+      ? recipes
+          .map((r) => `<option value="${escapeHtml(String(r.id))}">${escapeHtml(r.title || r.name || "Recept")}</option>`)
+          .join("")
+      : `<option value="">Geen recepten beschikbaar</option>`;
+  }
+
+  const prodSel = document.getElementById("addStockProductSelect");
+  if (prodSel) {
+    const groups = [];
+    if (catalog.personal.length) {
+      groups.push(
+        `<optgroup label="Mijn producten (${catalog.personal.length})">` +
+          catalog.personal
+            .map(
+              (p) =>
+                `<option value="${escapeHtml(p.key)}">${escapeHtml(p.name)} (${escapeHtml(p.servingLabel)})</option>`
+            )
+            .join("") +
+        `</optgroup>`
+      );
+    }
+    if (catalog.global.length) {
+      groups.push(
+        `<optgroup label="Globaal / catalogus (${catalog.global.length})">` +
+          catalog.global
+            .map(
+              (p) =>
+                `<option value="${escapeHtml(p.key)}">${escapeHtml(p.name)} (${escapeHtml(p.servingLabel)})</option>`
+            )
+            .join("") +
+        `</optgroup>`
+      );
+    }
+    prodSel.innerHTML = groups.length
+      ? groups.join("")
+      : `<option value="">Geen producten beschikbaar</option>`;
+  }
+
+  const defaultLoc =
+    window.activeStockLocation && window.activeStockLocation !== "all"
+      ? window.activeStockLocation
+      : "fridge";
+  const locEl = document.getElementById("addStockLocation");
+  if (locEl) locEl.value = defaultLoc;
+
+  const qtyEl = document.getElementById("addStockPortions");
+  if (qtyEl) {
+    qtyEl.dataset.userEdited = "";
+    qtyEl.value = "1";
+  }
+
+  const prodDateEl = document.getElementById("addStockProdDate");
+  if (prodDateEl) prodDateEl.value = typeof todayIsoDate === "function" ? todayIsoDate() : "";
+
+  const expDateEl = document.getElementById("addStockExpDate");
+  if (expDateEl) expDateEl.value = "";
+
+  window.setAddStockSource(recipes.length ? "recipe" : "product");
+  if (typeof window.syncAddStockDefaults === "function") {
+    window.syncAddStockDefaults();
+  }
+
+  document.getElementById("addStockModal")?.classList.remove("hidden");
+};
+
+window.closeAddStockModal = function () {
+  document.getElementById("addStockModal")?.classList.add("hidden");
+};
+
+window.saveNewStockFromModal = async function (event) {
+  event?.preventDefault();
+  try {
+    const isRecipe = window._addStockSource === "recipe";
+    const location = document.getElementById("addStockLocation")?.value || "fridge";
+    const portions = Math.max(0.25, Number(document.getElementById("addStockPortions")?.value) || 1);
+    const productionDate = document.getElementById("addStockProdDate")?.value || todayIsoDate();
+    const expiryDate = document.getElementById("addStockExpDate")?.value || "";
+
+    let batch;
+    if (isRecipe) {
+      const recId = document.getElementById("addStockRecipeSelect")?.value;
+      const recipe = getAvailableRecipesForStock().find((r) => String(r.id) === String(recId));
+      if (!recipe) return;
+
+      const servings = Number(recipe.servings) || 1;
+      const totals = recipe.totals || recipe.macros || {};
+      const macrosPerServing = recipe.macrosPerServing || {
+        kcal: (Number(totals.kcal) || 0) / servings,
+        protein: (Number(totals.protein) || 0) / servings,
+        carbs: (Number(totals.carbs) || 0) / servings,
+        fat: (Number(totals.fat) || 0) / servings,
+        fiber: (Number(totals.fiber) || 0) / servings,
+      };
+
+      batch = {
+        id: `batch_${Date.now()}_${Math.random().toString(36).slice(2, 6)}`,
+        kind: "recipe",
+        refId: recipe.id,
+        title: recipe.title || recipe.name || "Recept",
+        location,
+        portions,
+        productionDate,
+        expiryDate,
+        macrosPerServing,
+      };
+    } else {
+      const prodSel = document.getElementById("addStockProductSelect");
+      const products = getAvailableProductsForStock();
+      const chosen = products.find((p, i) => String(p.id ?? i) === String(prodSel?.value));
+      const title = chosen?.name || chosen?.title || "Product";
+
+      batch = {
+        id: `batch_${Date.now()}_${Math.random().toString(36).slice(2, 6)}`,
+        kind: "product",
+        refId: chosen?.id ?? null,
+        title,
+        location,
+        portions,
+        productionDate,
+        expiryDate,
+        macrosPerServing: {
+          kcal: Number(document.getElementById("addStockKcal")?.value) || 0,
+          protein: Number(document.getElementById("addStockProtein")?.value) || 0,
+          carbs: Number(document.getElementById("addStockCarbs")?.value) || 0,
+          fat: Number(document.getElementById("addStockFat")?.value) || 0,
+          fiber: Number(chosen?.fiber) || 0,
+        },
+      };
+    }
+
+    if (!Array.isArray(window.stockBatches)) window.stockBatches = [];
+    window.stockBatches.push(batch);
+
+    if (typeof saveStockBatchToFirestore === "function") {
+      await saveStockBatchToFirestore(batch);
+    }
+    const ud = typeof getSafeUserData === "function" ? getSafeUserData() : null;
+    if (ud) {
+      ud.stockBatches = window.stockBatches.slice();
+    }
+    if (typeof persistRecipesAndStockLocal === "function") {
+      persistRecipesAndStockLocal();
+    }
+
+    window.closeAddStockModal();
+    if (typeof setStockLocationFilter === "function") {
+      setStockLocationFilter(location);
+    } else if (typeof renderInventoryTab === "function") {
+      renderInventoryTab();
+    }
+  } catch (err) {
+    console.error("saveNewStockFromModal failed:", err);
+  }
+};
+function readUserV4ProductsFromStorage() {
+  const uid = window.currentUser?.uid || window.auth?.currentUser?.uid || "";
+  const key =
+    (uid && localStorage.getItem(`empulse_v4_${uid}`) ? `empulse_v4_${uid}` : null) ||
+    Object.keys(localStorage).find((k) => k.startsWith("empulse_v4_"));
+
+  if (!key) return { personal: [], global: [] };
+
+  try {
+    const parsed = JSON.parse(localStorage.getItem(key) || "{}");
+    const personal = [
+      ...(Array.isArray(parsed.customProducts) ? parsed.customProducts : []),
+      ...(Array.isArray(parsed.products) ? parsed.products : []),
+      ...(Array.isArray(parsed.personalProducts) ? parsed.personalProducts : []),
+    ];
+    const global = [
+      ...(Array.isArray(parsed.sharedProducts) ? parsed.sharedProducts : []),
+      ...(Array.isArray(parsed.globalProducts) ? parsed.globalProducts : []),
+    ];
+    return { personal, global };
+  } catch (_) {
+    return { personal: [], global: [] };
+  }
+}
 // ==================== 14. SETTINGS MODAL ====================
 window.openSettingsModal = function (focusSection = null) {
   const t = I18N[currentLang];
@@ -6675,6 +7407,197 @@ function renderProgressCharts() {
 }
 
 window.renderProgressCharts = renderProgressCharts;
+
+window.openEditStockBatchModal = function (batchId) {
+  const targetId = String(batchId || "");
+  const batches = Array.isArray(window.stockBatches) ? window.stockBatches : [];
+  const batch = batches.find((b) => b && String(b.id) === targetId);
+  if (!batch) return;
+
+  const modal = document.getElementById("editStockBatchModal");
+  if (!modal) return;
+
+  const setVal = (id, val) => {
+    const el = document.getElementById(id);
+    if (el) el.value = val;
+  };
+  const setText = (id, val) => {
+    const el = document.getElementById(id);
+    if (el) el.textContent = val;
+  };
+
+  setVal("editStockBatchId", batch.id);
+  setText("editStockBatchTitle", batch.title || "Voorraadbatch");
+  setVal("editStockBatchLocation", batch.location || "fridge");
+  setVal("editStockBatchPortions", Number(batch.portions) || 0);
+  setVal("editStockBatchProdDate", batch.productionDate || "");
+  setVal("editStockBatchExpDate", batch.expiryDate || "");
+
+  modal.classList.remove("hidden");
+};
+
+window.closeEditStockBatchModal = function () {
+  document.getElementById("editStockBatchModal")?.classList.add("hidden");
+};
+
+window.saveEditedStockBatch = async function (event) {
+  event?.preventDefault();
+  try {
+    const id = document.getElementById("editStockBatchId")?.value;
+    const batches = Array.isArray(window.stockBatches) ? window.stockBatches : [];
+    const idx = batches.findIndex((b) => b && String(b.id) === String(id));
+    if (idx < 0) return;
+
+    const batch = batches[idx];
+    const newPortions = Math.max(0, Number(document.getElementById("editStockBatchPortions")?.value) || 0);
+
+    batch.location = document.getElementById("editStockBatchLocation")?.value || batch.location;
+    batch.portions = newPortions;
+    batch.productionDate = document.getElementById("editStockBatchProdDate")?.value || "";
+    batch.expiryDate = document.getElementById("editStockBatchExpDate")?.value || "";
+
+    if (newPortions <= 0) {
+      batches.splice(idx, 1);
+      if (typeof deleteStockBatchFromFirestore === "function") {
+        await deleteStockBatchFromFirestore(batch.id);
+      }
+    } else if (typeof saveStockBatchToFirestore === "function") {
+      await saveStockBatchToFirestore(batch);
+    }
+
+    const ud = typeof getSafeUserData === "function" ? getSafeUserData() : null;
+    if (ud && Array.isArray(ud.stockBatches)) {
+      ud.stockBatches = batches.slice();
+    }
+
+    if (typeof persistRecipesAndStockLocal === "function") {
+      persistRecipesAndStockLocal();
+    }
+
+    window.closeEditStockBatchModal();
+    if (typeof renderInventoryTab === "function") renderInventoryTab();
+  } catch (err) {
+    console.error("saveEditedStockBatch failed:", err);
+  }
+};
+
+window.getCatalogProductsForStock = function () {
+  const ud = typeof getSafeUserData === "function" ? getSafeUserData() : null;
+
+  let v4Custom = [];
+  try {
+    const uid = window.currentUser?.uid || window.auth?.currentUser?.uid || "";
+    const key =
+      (uid && localStorage.getItem(`empulse_v4_${uid}`) ? `empulse_v4_${uid}` : null) ||
+      Object.keys(localStorage).find((k) => k.startsWith("empulse_v4_"));
+    if (key) {
+      const parsed = JSON.parse(localStorage.getItem(key) || "{}");
+      if (Array.isArray(parsed.customProducts)) {
+        v4Custom = parsed.customProducts;
+      } else if (parsed.customProducts && typeof parsed.customProducts === "object") {
+        v4Custom = Object.values(parsed.customProducts);
+      }
+    }
+  } catch (_) {}
+
+  const mapItems = window.productsMap ? Array.from(window.productsMap.values()) : [];
+
+  const personalRaw = [
+    ...mapItems.filter((p) => p?.scope === "private" || p?.scope === "personal"),
+    ...(Array.isArray(window.personalProducts) ? window.personalProducts : []),
+    ...(Array.isArray(ud?.customProducts) ? ud.customProducts : []),
+    ...v4Custom,
+  ];
+
+  const globalRaw = [
+    ...mapItems.filter((p) => p?.scope !== "private" && p?.scope !== "personal"),
+    ...(Array.isArray(window.sharedProducts) ? window.sharedProducts : []),
+    ...(Array.isArray(window.globalProducts) ? window.globalProducts : []),
+  ];
+
+  const seen = new Set();
+  const normalize = (item, scope, idx) => {
+    if (!item || typeof item !== "object") return null;
+    const name = String(item.name || item.title || item.label || item.productName || "").trim();
+    if (!name) return null;
+
+    const rawId = item.id ?? item.productId ?? item.code ?? `${name}_${idx}`;
+    const key = `${scope}:${String(rawId)}`;
+    if (seen.has(key)) return null;
+    seen.add(key);
+
+    const servingAmount =
+      Number(item.servingSize ?? item.servingAmount ?? item.portionSize ?? item.servingGrams ?? 1) || 1;
+    const servingUnit = String(
+      item.servingUnit ?? item.portionUnit ?? item.unit ?? (item.servingGrams ? "g" : "portie")
+    ).trim();
+    const servingLabel = String(
+      item.servingLabel ?? item.portionLabel ?? `${servingAmount} ${servingUnit}`
+    ).trim();
+
+    return {
+      key,
+      id: item.id ?? rawId,
+      scope,
+      name,
+      kcal: Number(item.kcal ?? item.calories ?? item.servingKcal ?? 0) || 0,
+      protein: Number(item.protein ?? item.proteins ?? item.servingProtein ?? 0) || 0,
+      carbs: Number(item.carbs ?? item.carbohydrates ?? item.servingCarbs ?? 0) || 0,
+      fat: Number(item.fat ?? item.fats ?? item.servingFat ?? 0) || 0,
+      fiber: Number(item.fiber ?? item.fibers ?? item.servingFiber ?? 0) || 0,
+      servingAmount,
+      servingUnit,
+      servingLabel,
+    };
+  };
+
+  const byName = (a, b) => a.name.localeCompare(b.name, "nl");
+  const personal = personalRaw.map((p, i) => normalize(p, "personal", i)).filter(Boolean).sort(byName);
+  const global = globalRaw.map((p, i) => normalize(p, "global", i)).filter(Boolean).sort(byName);
+
+  return { personal, global, all: [...personal, ...global] };
+};
+
+window.populateProductStockDropdown = function () {
+  const prodSel = document.getElementById("addStockProductSelect");
+  if (!prodSel) return;
+
+  const { personal, global } = window.getCatalogProductsForStock();
+  const groups = [];
+
+  if (personal.length) {
+    groups.push(
+      `<optgroup label="Mijn producten">` +
+        personal
+          .map(
+            (p) =>
+              `<option value="${escapeHtml(p.key)}">${escapeHtml(p.name)} (${escapeHtml(p.servingLabel)})</option>`
+          )
+          .join("") +
+        `</optgroup>`
+    );
+  }
+  if (global.length) {
+    groups.push(
+      `<optgroup label="Globaal / gedeeld">` +
+        global
+          .map(
+            (p) =>
+              `<option value="${escapeHtml(p.key)}">${escapeHtml(p.name)} (${escapeHtml(p.servingLabel)})</option>`
+          )
+          .join("") +
+        `</optgroup>`
+    );
+  }
+
+  prodSel.innerHTML = groups.length
+    ? groups.join("")
+    : `<option value="">Geen producten beschikbaar</option>`;
+
+  if (typeof window.syncAddStockDefaults === "function") {
+    window.syncAddStockDefaults();
+  }
+};
 
 // Start app
 initApp();
