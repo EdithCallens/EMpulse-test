@@ -520,6 +520,54 @@
   </button>
 </nav>
   <!-- ==================== MODALS ==================== -->
+<!-- ==================== 2027 FITNESS VIEW ==================== -->
+<section id="empFitnessView" class="emp-fit-shell hidden" aria-label="Fitness">
+  <!-- Module header -->
+  <div class="emp-fit-header">
+    <div class="emp-fit-title-wrap">
+      <span class="emp-fit-badge" aria-hidden="true">
+        <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round">
+          <path d="M6.5 6.5v11M17.5 6.5v11M4 9v6M20 9v6M6.5 12h11"/>
+        </svg>
+      </span>
+      <h1 class="emp-fit-title" data-i18n="fitTitle">Fitness</h1>
+    </div>
+  </div>
+
+  <!-- Gesegmenteerde subtabs: Loggen · Schema's · Oefeningen · PR's · Historiek -->
+  <div class="emp-fit-subtabs" role="tablist" aria-label="Fitness secties">
+    <button type="button" class="emp-fit-subtab is-active" data-fit-tab="log" role="tab" aria-selected="true" data-i18n="fitTabLog">Loggen</button>
+    <button type="button" class="emp-fit-subtab" data-fit-tab="templates" role="tab" aria-selected="false" data-i18n="fitTabTemplates">Schema's</button>
+    <button type="button" class="emp-fit-subtab" data-fit-tab="exercises" role="tab" aria-selected="false" data-i18n="fitTabExercises">Oefeningen</button>
+    <button type="button" class="emp-fit-subtab" data-fit-tab="prs" role="tab" aria-selected="false" data-i18n="fitTabPrs">PR's</button>
+    <button type="button" class="emp-fit-subtab" data-fit-tab="history" role="tab" aria-selected="false" data-i18n="fitTabHistory">Historiek</button>
+  </div>
+
+  <!-- Subtab 1: Loggen -->
+  <div id="empFitPanelLog" class="emp-fit-panel" data-fit-panel="log">
+    <!-- Wordt ingevuld door js/fitness.js -->
+  </div>
+
+  <!-- Subtab 2: Schema's -->
+  <div id="empFitPanelTemplates" class="emp-fit-panel hidden" data-fit-panel="templates">
+    <!-- Wordt ingevuld door js/fitness.js -->
+  </div>
+
+  <!-- Subtab 3: Oefeningen -->
+  <div id="empFitPanelExercises" class="emp-fit-panel hidden" data-fit-panel="exercises">
+    <!-- Wordt ingevuld door js/fitness.js -->
+  </div>
+
+  <!-- Subtab 4: PR's -->
+  <div id="empFitPanelPrs" class="emp-fit-panel hidden" data-fit-panel="prs">
+    <!-- Wordt ingevuld door js/fitness.js -->
+  </div>
+
+  <!-- Subtab 5: Historiek -->
+  <div id="empFitPanelHistory" class="emp-fit-panel hidden" data-fit-panel="history">
+    <!-- Wordt ingevuld door js/fitness.js -->
+  </div>
+</section>
 
   <!-- 1. ADD FOOD / MEAL PREP TO DIARY SLOT MODAL -->
  <!-- 1. ADD FOOD / MEAL PREP TO DIARY SLOT MODAL -->
@@ -1701,6 +1749,7 @@
     });
   }
 </script>
+<script type="module" src="./js/fitness.js"></script>
 
 <div id="myProfileModal" class="emp-profile-modal hidden" role="dialog" aria-modal="true" aria-labelledby="profileModalTitle">
   <div class="emp-profile-card">
