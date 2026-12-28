@@ -1,7 +1,6 @@
 rules_version = '2';
 service cloud.firestore {
   match /databases/{database}/documents {
-
     function isSignedIn() {
       return request.auth != null;
     }
@@ -10,9 +9,30 @@ service cloud.firestore {
       return isSignedIn() && request.auth.uid == userId;
     }
 
+    function isAdmin() {
+      return isSignedIn() && request.auth.token.role == "admin";
+    }
+
+    function roleUnchangedOnUpdate() {
+      let oldRole = resource.data.get("profile", {}).get("role", "basic");
+      let newRole = request.resource.data.get("profile", {}).get("role", "basic");
+      return !("role" in request.resource.data)
+        && oldRole == newRole;
+    }
+
     // Eigen gebruikersdocument + eventuele subcollecties (zoals factsLogs, progressPhotos, cycleFlow)
     match /users/{userId} {
-      allow read, write: if isOwner(userId);
+      allow read: if isOwner(userId) || isAdmin();
+      allow create: if isOwner(userId)
+        && !("role" in request.resource.data)
+        && (
+          !("profile" in request.resource.data)
+          || !("role" in request.resource.data.profile)
+          || request.resource.data.profile.role == "basic"
+        );
+      allow update: if isAdmin()
+        || (isOwner(userId) && roleUnchangedOnUpdate());
+      allow delete: if isAdmin();
 
       match /{document=**} {
         allow read, write: if isOwner(userId);
@@ -20,21 +40,26 @@ service cloud.firestore {
     }
 
     // Gedeelde catalogi: ingelogde gebruikers mogen lezen; schrijven strakker houden
-    // (zet tijdelijk op allow write: if false en vul via Console/Admin of latere role-check)
     match /shared_products/{docId} {
       allow read: if isSignedIn();
       allow create, update: if isSignedIn();
-      allow delete: if false;
+      allow delete: if isAdmin();
     }
 
-match /shared_exercises/{docId} {
+    match /shared_exercises/{docId} {
       allow read: if isSignedIn();
       allow create, update: if isSignedIn();
-      allow delete: if false;
+      allow delete: if isAdmin();
     }
 
     match /exercises/{docId} {
       allow read: if isSignedIn();
+      allow write: if isAdmin();
+    }
+
+    // Auditlog (alleen schrijven via server-side Admin SDK)
+    match /auditLogs/{logId} {
+      allow read: if isAdmin();
       allow write: if false;
     }
 

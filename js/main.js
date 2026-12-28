@@ -1,5 +1,3 @@
-import { loadVersionConfig } from "./config/featureFlags.js";
-
 import {
   auth, db, googleProvider,
   signInWithPopup, signInWithRedirect, getRedirectResult,
@@ -22,6 +20,76 @@ import {
   normalizeExerciseCategory, normalizeExerciseType
 } from "./data/exercises.js";
 
+import {
+  USER_ROLES,
+  normalizeUserRole,
+  getCurrentUserRole,
+  hasRole,
+  canUseFeature,
+  getRoleLimit,
+  loadVersionConfig
+} from "./config/featureFlags.js";
+
+import { functions, httpsCallable } from "./config/firebase.js";
+
+const FORBIDDEN_IMPORT_KEYS = new Set([
+  "role",
+  "roles",
+  "customClaims",
+  "claims",
+  "isAdmin",
+  "admin"
+]);
+
+function stripRoleFields(value, depth = 0) {
+  if (!value || typeof value !== "object" || depth > 8) return value;
+
+  if (Array.isArray(value)) {
+    return value.map((item) => stripRoleFields(item, depth + 1));
+  }
+
+  const cleaned = {};
+  for (const [key, val] of Object.entries(value)) {
+    if (FORBIDDEN_IMPORT_KEYS.has(key)) continue;
+    cleaned[key] = stripRoleFields(val, depth + 1);
+  }
+  return cleaned;
+}
+
+function sanitizeImportedBackup(rawPayload) {
+  if (!rawPayload || typeof rawPayload !== "object") {
+    return { data: rawPayload, strippedRole: false };
+  }
+
+  const hadRoleField = Boolean(
+    rawPayload.role ||
+      rawPayload.roles ||
+      rawPayload.customClaims ||
+      rawPayload.claims ||
+      (rawPayload.profile &&
+        typeof rawPayload.profile === "object" &&
+        "role" in rawPayload.profile)
+  );
+
+  const cloned =
+    typeof structuredClone === "function"
+      ? structuredClone(rawPayload)
+      : JSON.parse(JSON.stringify(rawPayload));
+
+  const sanitized = stripRoleFields(cloned);
+
+  // Bescherm ook eventuele state/user-subobjecten in oudere exports
+  if (sanitized.profile && typeof sanitized.profile === "object") {
+    delete sanitized.profile.role;
+  }
+  if (sanitized.user && typeof sanitized.user === "object") {
+    delete sanitized.user.role;
+  }
+
+  return { data: sanitized, strippedRole: hadRoleField };
+}
+
+
 // ==================== 4. APP STATE ====================
 const MONTHS_NL = ["JAN", "FEB", "MRT", "APR", "MEI", "JUN", "JUL", "AUG", "SEP", "OKT", "NOV", "DEC"];
 const MONTHS_EN = ["JAN", "FEB", "MAR", "APR", "MAY", "JUN", "JUL", "AUG", "SEP", "OCT", "NOV", "DEC"];
@@ -35,6 +103,18 @@ const V2027_TAB_TO_LEGACY = {
   focus: "progress",
   friends: "friends"
 };
+
+const setUserRoleFn = httpsCallable(functions, "setUserRole");
+
+async function assignUserRole({ targetEmail, targetUid, newRole, reason = "" }) {
+  const res = await setUserRoleFn({ targetEmail, targetUid, newRole, reason });
+  // Als de admin zijn eigen rol aanpaste, meteen het token verversen:
+  if (typeof refreshUserClaims === "function" && res.data?.targetUid === auth.currentUser?.uid) {
+    await refreshUserClaims();
+    if (typeof renderProfileRoleBadge === "function") renderProfileRoleBadge();
+  }
+  return res.data;
+}
 
 function formatCompactDate(isoDate, lang = "nl") {
   const [y, m, d] = String(isoDate || "").split("-").map(Number);
@@ -491,6 +571,18 @@ function safeSetStorage(key, value) {
 async function loadCloudUserData(user) {
   if (!user || !user.uid) return;
 
+  // Custom claims ophalen uit Firebase Auth token (bron van waarheid voor rollen)
+  try {
+    const tokenResult = await user.getIdTokenResult();
+    const claimRole = typeof normalizeUserRole === "function"
+      ? normalizeUserRole(tokenResult?.claims?.role)
+      : "basic";
+    window.currentUserClaims = { ...(tokenResult?.claims || {}), role: claimRole };
+  } catch (e) {
+    console.warn("Could not read Auth token claims, defaulting to basic:", e);
+    window.currentUserClaims = { role: "basic" };
+  }
+
   const cacheKey = `empulse_v5_${user.uid}`;
   const legacyCacheKeys = [
     `empulse_v4_${user.uid}`,
@@ -506,6 +598,9 @@ async function loadCloudUserData(user) {
 
     if (snap.exists()) {
       applyMigratedUserData(snap.data());
+      // Zorg dat profile.role altijd gesynchroniseerd is met de geldige claim
+      if (!userData.profile || typeof userData.profile !== "object") userData.profile = {};
+      userData.profile.role = window.currentUserClaims.role;
       loadedFromCloud = true;
       safeSetStorage(cacheKey, JSON.stringify(userData));
     } else {
@@ -519,6 +614,10 @@ async function loadCloudUserData(user) {
       } else {
         applyMigratedUserData(userData);
       }
+
+      // Nieuwe gebruikers starten altijd op "basic" (nooit uit legacy cache overnemen)
+      if (!userData.profile || typeof userData.profile !== "object") userData.profile = {};
+      userData.profile.role = "basic";
 
       if (currentLang === "nl" || currentLang === "en") {
         userData.lang = currentLang;
@@ -538,6 +637,10 @@ async function loadCloudUserData(user) {
     } else {
       applyMigratedUserData(userData);
     }
+
+    // Offline fallback mag rol nooit verhogen boven de token-claim
+    if (!userData.profile || typeof userData.profile !== "object") userData.profile = {};
+    userData.profile.role = window.currentUserClaims.role;
   }
 
   // Taal synchroniseren na cloud- of cache-load
@@ -564,6 +667,112 @@ async function loadCloudUserData(user) {
     // Laat dit uit als je onnodige writes wilt vermijden
   }
 }
+
+function renderProfileRoleBadge() {
+  const badge = document.getElementById("profileRoleBadge");
+  const hint = document.getElementById("profileRoleHint");
+  const profileBtn = document.getElementById("empProfileBtn");
+  if (!badge) return;
+
+  const role = typeof getCurrentUserRole === "function"
+    ? getCurrentUserRole()
+    : "basic";
+
+  const meta = {
+    basic: {
+      label: "Basic",
+      bg: "#f1f5f9",
+      color: "#475569",
+      border: "#e2e8f0",
+      hint: "Standaard toegang tot de kernmodules."
+    },
+    licensed: {
+      label: "Licensed",
+      bg: "#f0fdfa",
+      color: "#0f766e",
+      border: "#99f6e4",
+      hint: "Actieve licentie inclusief add-ons."
+    },
+    testers: {
+      label: "Tester",
+      bg: "#fef3c7",
+      color: "#92400e",
+      border: "#fde68a",
+      hint: "Vroege toegang tot bètafuncties en testlimieten zonder automatische facturatie."
+    },
+    admin: {
+      label: "Admin",
+      bg: "#fee2e2",
+      color: "#991b1b",
+      border: "#fecaca",
+      hint: "Volledig beheer van producten, flags en gebruikersrollen."
+    }
+  };
+
+  const info = meta[role] || meta.basic;
+  badge.textContent = info.label;
+  badge.style.background = info.bg;
+  badge.style.color = info.color;
+  badge.style.borderColor = info.border;
+  if (hint) hint.textContent = info.hint;
+
+  if (profileBtn) {
+    profileBtn.dataset.role = role;
+    profileBtn.title = `MyProfile (${info.label})`;
+  }
+}
+
+function openMyProfileModal() {
+  const modal = document.getElementById("myProfileModal");
+  if (!modal) return;
+
+  const user = (typeof auth !== "undefined" && auth.currentUser) ? auth.currentUser : null;
+  const ud = typeof getSafeUserData === "function" ? getSafeUserData() : {};
+
+  const displayName = user?.displayName || ud?.profile?.name || "Gebruiker";
+  const email = user?.email || ud?.profile?.email || "-";
+  const initials = document.getElementById("empProfileInitials")?.textContent?.trim()
+    || displayName.slice(0, 2).toUpperCase();
+
+  const nameEl = document.getElementById("profileModalName");
+  const emailEl = document.getElementById("profileModalEmail");
+  const initialsEl = document.getElementById("profileModalInitials");
+
+  if (nameEl) nameEl.textContent = displayName;
+  if (emailEl) emailEl.textContent = email;
+  if (initialsEl) initialsEl.textContent = initials;
+
+  renderProfileRoleBadge();
+
+  modal.classList.remove("hidden");
+  modal.style.display = "flex";
+}
+
+function closeMyProfileModal() {
+  const modal = document.getElementById("myProfileModal");
+  if (!modal) return;
+  modal.classList.add("hidden");
+  modal.style.display = "none";
+}
+
+function initMyProfileModal() {
+  const openBtn = document.getElementById("empProfileBtn");
+  const closeBtn = document.getElementById("closeMyProfileModalBtn");
+  const modal = document.getElementById("myProfileModal");
+
+  openBtn?.addEventListener("click", openMyProfileModal);
+  closeBtn?.addEventListener("click", closeMyProfileModal);
+  modal?.addEventListener("click", (e) => {
+    if (e.target === modal) closeMyProfileModal();
+  });
+}
+
+if (document.readyState === "loading") {
+  document.addEventListener("DOMContentLoaded", initMyProfileModal, { once: true });
+} else {
+  initMyProfileModal();
+}
+
 
 // Beveiliging: de gedeelde lijsten kunnen door elke gebruiker aangevuld worden.
 // Daarom worden id's gecontroleerd en tekens die HTML of JavaScript kunnen breken weggehaald.
@@ -730,6 +939,8 @@ function cloneData(value, fallback) {
     return fallback;
   }
 }
+window.USER_ROLES = USER_ROLES;
+window.normalizeUserRole = normalizeUserRole;
 
 function migrateUserData(raw) {
   const base = getSafeUserData() || {};
@@ -737,6 +948,20 @@ function migrateUserData(raw) {
   const prevVersion = Number(source.schemaVersion) || 0;
 
   const merged = { ...base, ...source, schemaVersion: 5 };
+
+  const baseProfile = (base.profile && typeof base.profile === "object" && !Array.isArray(base.profile))
+    ? base.profile
+    : {};
+  const sourceProfile = (source.profile && typeof source.profile === "object" && !Array.isArray(source.profile))
+    ? source.profile
+    : {};
+  merged.profile = { ...baseProfile, ...sourceProfile };
+
+  // Standaard op "basic"; een onbekende waarde wordt nooit "admin"
+  merged.profile.role = normalizeUserRole(merged.profile.role || merged.role);
+  if ("role" in merged) {
+    delete merged.role;
+  }
 
   // Maaltijdslots
   if (!Array.isArray(merged.mealSlots) || merged.mealSlots.length === 0) {

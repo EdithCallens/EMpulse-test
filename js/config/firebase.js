@@ -1,3 +1,4 @@
+import { getFunctions, httpsCallable } from "https://www.gstatic.com/firebasejs/10.12.2/firebase-functions.js";
 import { initializeApp } from "https://www.gstatic.com/firebasejs/10.12.2/firebase-app.js";
 import {
   getAuth,
@@ -53,3 +54,5 @@ export {
   collection,
   getDocs
 };
+export const functions = getFunctions(app); // eventueel met regio, bijv. getFunctions(app, "europe-west1")
+export { httpsCallable };
