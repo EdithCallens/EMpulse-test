@@ -865,8 +865,9 @@ async function loadSharedProductsFromCloud() {
   // Exposeer voor de Voorraad-modal (en andere tabs)
   const allProducts = Array.from(productsMap.values());
   window.productsMap = productsMap;
-  window.sharedProducts = allProducts.filter((p) => p?.scope === "general");
-  window.personalProducts = allProducts.filter((p) => p?.scope === "private");
+window.sharedProducts = allProducts.filter(
+  (p) => p?.scope !== "personal" && p?.isPersonal !== true
+);  window.personalProducts = allProducts.filter((p) => p?.scope === "private");
 
   if (typeof window.populateProductStockDropdown === "function") {
     window.populateProductStockDropdown();
@@ -3336,9 +3337,12 @@ function getCategoryList2027() {
     { id: "groenten", label: "Groenten" },
     { id: "fruit", label: "Fruit" },
     { id: "brood-granen", label: "Brood & granen" },
+    {id: "aardappelen", label: "Aardappelen"},
+    { id: "pasta-rijst", label: "Pasta & rijst" },
     { id: "vetten-noten-sauzen", label: "Vetten, noten & sauzen" },
     { id: "dranken", label: "Dranken" },
     { id: "snacks-zoet", label: "Snacks & zoet" },
+    { id: "gerecht", label: "Gerecht" },
     { id: "overig", label: "Overig" },
   ];
 }

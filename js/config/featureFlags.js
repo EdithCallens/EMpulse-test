@@ -63,7 +63,13 @@ export function normalizeUserRole(rawRole) {
 export function getCurrentUserRole() {
   const claimRole = window.currentUserClaims?.role;
   const profileRole = window.userData?.profile?.role;
-  return normalizeUserRole(claimRole || profileRole || "basic");
+  const rawRole = claimRole || profileRole;
+
+  if (!rawRole) {
+    return window.__empAuthReady ? "basic" : "loading";
+  }
+
+  return normalizeUserRole(rawRole);
 }
 
 export function hasRole(...allowedRoles) {
