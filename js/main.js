@@ -104,6 +104,24 @@ const V2027_TAB_TO_LEGACY = {
   friends: "friends"
 };
 
+function showMainTab(tabName) {
+  const fitnessView = document.getElementById("empFitnessView");
+  const legacySportView = document.getElementById("sportView"); // pas aan naar jouw id indien anders
+  const fuelView = document.getElementById("empFuelView");     // pas aan naar jouw id indien anders
+  const recipesView = document.getElementById("recipesSection"); // idem
+
+  [fitnessView, legacySportView, fuelView, recipesView].forEach((el) => {
+    if (el) el.classList.add("hidden");
+  });
+
+  if (tabName === "fitness") {
+    fitnessView?.classList.remove("hidden");
+    window.initFitnessView?.();
+    return;
+  }
+
+  // bestaande logica voor pulse, fuel, facts, focus, friends...
+}
 const setUserRoleFn = httpsCallable(functions, "setUserRole");
 
 async function assignUserRole({ targetEmail, targetUid, newRole, reason = "" }) {
@@ -195,13 +213,81 @@ async function initV2027Shell({ switchTabFn, renderAllFn, openSettingsFn, openPr
     });
   }
 
+const hiddenForFitnessEmbed = new Set();
+
+  const syncFitnessEmbed = (v2027Tab) => {
+    const fitnessView = document.getElementById("empFitnessView");
+    if (!fitnessView) return;
+
+    const isFitness = v2027Tab === "fitness";
+    fitnessView.classList.toggle("hidden", !isFitness);
+
+    if (isFitness) {
+      // 1. Verberg eventuele legacy-inhoud binnen de sport-sectie
+      const sportContainer = fitnessView.closest('[data-tab="sport"], #tab-sport, #sportSection, #sportView');
+      if (sportContainer) {
+        sportContainer.querySelectorAll("[data-legacy-sport-content], .legacy-sport-content").forEach((el) => {
+          if (!el.classList.contains("hidden")) {
+            el.classList.add("hidden");
+            hiddenForFitnessEmbed.add(el);
+          }
+        });
+      }
+
+      // 2. Verberg de recepten-/Fuel-wrapper als die nog zichtbaar is onder Fitness
+      const recipeInput = document.querySelector('input[placeholder*="recept" i]');
+      let recipesRoot = recipeInput?.parentElement || null;
+      while (recipesRoot && recipesRoot !== document.body) {
+        const idOrCls = `${recipesRoot.id || ""} ${recipesRoot.className || ""}`.toLowerCase();
+        const isTooHigh =
+          recipesRoot.tagName === "MAIN" ||
+          recipesRoot.contains(fitnessView) ||
+          idOrCls.includes("v2027") ||
+          idOrCls.includes("shell");
+
+        if (
+          !isTooHigh &&
+          (idOrCls.includes("recipe") ||
+            idOrCls.includes("recipes") ||
+            idOrCls.includes("cookbook") ||
+            idOrCls.includes("fuel"))
+        ) {
+          break;
+        }
+        recipesRoot = recipesRoot.parentElement;
+      }
+
+      if (recipesRoot && recipesRoot !== document.body && !recipesRoot.contains(fitnessView)) {
+        if (!recipesRoot.classList.contains("hidden")) {
+          recipesRoot.classList.add("hidden");
+          hiddenForFitnessEmbed.add(recipesRoot);
+        }
+      }
+
+      window.initFitnessView?.();
+    } else {
+      // Herstel alleen wat we zelf voor Fitness hadden verborgen
+      hiddenForFitnessEmbed.forEach((el) => {
+        if (el.isConnected) el.classList.remove("hidden");
+      });
+      hiddenForFitnessEmbed.clear();
+    }
+  };
+
   const activateTab = (v2027Tab) => {
     activeTab = v2027Tab;
     bottomNav.querySelectorAll("[data-emp-tab]").forEach((btn) => {
-      btn.setAttribute("aria-selected", String(btn.getAttribute("data-emp-tab") === v2027Tab));
+      const isMatch = btn.getAttribute("data-emp-tab") === v2027Tab;
+      btn.setAttribute("aria-selected", String(isMatch));
+      btn.classList.toggle("is-active", isMatch);
     });
+
     const legacyTab = V2027_TAB_TO_LEGACY[v2027Tab] || v2027Tab;
     switchTabFn?.(legacyTab);
+
+    // Draai na switchTabFn (en eventueel één tick later als switchTabFn async/DOM-reset doet)
+    syncFitnessEmbed(v2027Tab);
+    requestAnimationFrame(() => syncFitnessEmbed(v2027Tab));
   };
 
   bottomNav.querySelectorAll("[data-emp-tab]").forEach((btn) => {
@@ -211,6 +297,49 @@ async function initV2027Shell({ switchTabFn, renderAllFn, openSettingsFn, openPr
   syncV2027ShellUI();
   return cfg;
 }
+const hideAllLegacyMainViews = () => {
+    const fitnessView = document.getElementById("empFitnessView");
+    // Verberg alle directe/bekende hoofdcontainers buiten de topbar, bottomNav en fitnessView
+    document.querySelectorAll("main > section, main > div, [data-page], [data-tab-content]").forEach((el) => {
+      if (
+        el.id === "empFitnessView" ||
+        el.id === "empTopbar" ||
+        el.id === "empBottomNav" ||
+        el.id === "myProfileModal" ||
+        el.contains(fitnessView)
+      ) {
+        return;
+      }
+      if (!el.closest("#empTopbar") && !el.closest("#empBottomNav")) {
+        el.classList.add("hidden");
+      }
+    });
+  };
+
+  const activateTab = (v2027Tab) => {
+    activeTab = v2027Tab;
+    bottomNav.querySelectorAll("[data-emp-tab]").forEach((btn) => {
+      const isMatch = btn.getAttribute("data-emp-tab") === v2027Tab;
+      btn.setAttribute("aria-selected", String(isMatch));
+      btn.classList.toggle("is-active", isMatch);
+    });
+
+    const fitnessView = document.getElementById("empFitnessView");
+
+    if (v2027Tab === "fitness" && fitnessView) {
+      hideAllLegacyMainViews();
+      fitnessView.classList.remove("hidden");
+      window.initFitnessView?.();
+      window.scrollTo({ top: 0, behavior: "instant" });
+      return;
+    }
+
+    fitnessView?.classList.add("hidden");
+
+    const legacyTab = V2027_TAB_TO_LEGACY[v2027Tab] || v2027Tab;
+    switchTabFn?.(legacyTab);
+    window.scrollTo({ top: 0, behavior: "instant" });
+  };
 
 let currentLang = localStorage.getItem("empulse_lang") || "nl";
 let currentUser = null;
