@@ -219,6 +219,8 @@ let userData = {
   dashboardWidgets: { ...DEFAULT_DASHBOARD_WIDGETS },
   dashboardWidgetOrder: [...DEFAULT_WIDGET_ORDER]
 };
+window.userData = userData;
+window.getSafeUserData = () => userData;
 
 // 1. In je standaard userData-object:
 const DEFAULT_CHALLENGES = [
@@ -281,7 +283,7 @@ async function initApp() {
     showAuthError(err);
   }
 
- onAuthStateChanged(auth, async (user) => {
+  onAuthStateChanged(auth, async (user) => {
     if (user) {
       currentUser = user;
       await loadCloudUserData(user);
@@ -313,6 +315,19 @@ async function initApp() {
 
       enterMainApp();
 
+      // Zorg dat de 'Alles'-pill in Voorraad meteen actief is
+      if (typeof window.setStockLocationFilter === "function") {
+        window.setStockLocationFilter(window.activeStockLocation || "all");
+      }
+
+      // Maaltijdsloten (instellingen + voorraad-dropdown) direct vullen na cloud-load
+      if (typeof renderCustomMealSlotsSettings === "function") {
+        renderCustomMealSlotsSettings();
+      }
+      if (typeof populateConsumeStockMealSelect === "function") {
+        populateConsumeStockMealSelect();
+      }
+
       // 2027-shell starten zodra de app geladen is
       await initV2027Shell({
         switchTabFn: (legacyTab) => {
@@ -322,6 +337,9 @@ async function initApp() {
           if (typeof renderAllViews === "function") renderAllViews();
         },
         openSettingsFn: () => {
+          if (typeof renderCustomMealSlotsSettings === "function") {
+            renderCustomMealSlotsSettings();
+          }
           document.getElementById("settingsModal")?.classList.remove("hidden");
         },
         openProfileFn: () => {
@@ -373,7 +391,6 @@ window.loginWithGoogle = async function (mode = "popup") {
     showAuthError(err);
   }
 };
-
 function showAuthError(err) {
   const errBox = document.getElementById("authErrorBox");
   if (!errBox) return;
@@ -447,38 +464,104 @@ function enterMainApp() {
 }
 
 // ==================== 6. NON-DESTRUCTIVE FIRESTORE CLOUD SYNC ====================
+function applyMigratedUserData(raw) {
+  userData = migrateUserData(raw);
+  window.userData = userData;
+  return userData;
+}
+
+function safeJsonParse(raw) {
+  if (!raw || typeof raw !== "string") return null;
+  try {
+    return JSON.parse(raw);
+  } catch (err) {
+    console.warn("Corrupte lokale cache genegeerd:", err);
+    return null;
+  }
+}
+
+function safeSetStorage(key, value) {
+  try {
+    localStorage.setItem(key, value);
+  } catch (err) {
+    console.warn(`Kon localStorage niet schrijven voor ${key}:`, err);
+  }
+}
+
 async function loadCloudUserData(user) {
-  const cacheKey = `empulse_v4_${user.uid}`;
-  const legacyCacheKey = `empulse_v3_${user.uid}`;
+  if (!user || !user.uid) return;
+
+  const cacheKey = `empulse_v5_${user.uid}`;
+  const legacyCacheKeys = [
+    `empulse_v4_${user.uid}`,
+    `empulse_v3_${user.uid}`,
+    "empulse_data"
+  ];
+
+  let loadedFromCloud = false;
+
   try {
     const userRef = doc(db, "users", user.uid);
     const snap = await getDoc(userRef);
+
     if (snap.exists()) {
-      userData = migrateUserData(snap.data());
-      if (userData.lang && (userData.lang === "nl" || userData.lang === "en")) {
-        currentLang = userData.lang;
-        localStorage.setItem("empulse_lang", currentLang);
-        applyStaticTranslations();
-      }
-      localStorage.setItem(cacheKey, JSON.stringify(userData));
+      applyMigratedUserData(snap.data());
+      loadedFromCloud = true;
+      safeSetStorage(cacheKey, JSON.stringify(userData));
     } else {
-      const legacyRaw = localStorage.getItem(legacyCacheKey) || localStorage.getItem("empulse_data");
-      if (legacyRaw) {
-        userData = migrateUserData(JSON.parse(legacyRaw));
+      const legacyRaw = legacyCacheKeys
+        .map(k => localStorage.getItem(k))
+        .find(Boolean);
+      const parsedLegacy = safeJsonParse(legacyRaw);
+
+      if (parsedLegacy) {
+        applyMigratedUserData(parsedLegacy);
+      } else {
+        applyMigratedUserData(userData);
       }
-      userData.lang = currentLang;
-      await saveUserData();
+
+      if (currentLang === "nl" || currentLang === "en") {
+        userData.lang = currentLang;
+      }
+      await saveUserData(true);
+      safeSetStorage(cacheKey, JSON.stringify(userData));
     }
   } catch (e) {
     console.error("Firestore read error, falling back to offline cache:", e);
-    const cached = localStorage.getItem(cacheKey) || localStorage.getItem(legacyCacheKey);
-    if (cached) userData = migrateUserData(JSON.parse(cached));
+    const cachedRaw = [cacheKey, ...legacyCacheKeys]
+      .map(k => localStorage.getItem(k))
+      .find(Boolean);
+    const parsedCache = safeJsonParse(cachedRaw);
+
+    if (parsedCache) {
+      applyMigratedUserData(parsedCache);
+    } else {
+      applyMigratedUserData(userData);
+    }
   }
 
-  if (userData.customProducts && typeof userData.customProducts === "object") {
+  // Taal synchroniseren na cloud- of cache-load
+  if (userData.lang === "nl" || userData.lang === "en") {
+    currentLang = userData.lang;
+    safeSetStorage("empulse_lang", currentLang);
+    if (typeof applyStaticTranslations === "function") {
+      applyStaticTranslations();
+    }
+  }
+
+  // Custom producten in productsMap laden (eerst opruimen/verversen indien nodig)
+  if (userData.customProducts && typeof userData.customProducts === "object" && typeof productsMap !== "undefined") {
     Object.values(userData.customProducts).forEach(p => {
-      if (p && p.id) productsMap.set(p.id, { ...p, category: normalizeCategory(p.category) });
+      if (p && p.id) {
+        const category = typeof normalizeCategory === "function" ? normalizeCategory(p.category) : p.category;
+        productsMap.set(p.id, { ...p, category });
+      }
     });
+  }
+
+  // Optioneel: na een verse cloud-load direct migratie terugschrijven als oude versie was
+  if (loadedFromCloud && !userData._migratedV5Saved) {
+    // Laat dit uit als je onnodige writes wilt vermijden
   }
 }
 
@@ -640,42 +723,134 @@ async function saveExerciseToSharedCloud(exObj, origName = "") {
   }
 }
 
+function cloneData(value, fallback) {
+  try {
+    return JSON.parse(JSON.stringify(value));
+  } catch {
+    return fallback;
+  }
+}
+
 function migrateUserData(raw) {
-  const merged = { ...userData, ...raw, schemaVersion: 5 };
+  const base = getSafeUserData() || {};
+  const source = raw && typeof raw === "object" && !Array.isArray(raw) ? raw : {};
+  const prevVersion = Number(source.schemaVersion) || 0;
+
+  const merged = { ...base, ...source, schemaVersion: 5 };
+
+  // Maaltijdslots
   if (!Array.isArray(merged.mealSlots) || merged.mealSlots.length === 0) {
-    merged.mealSlots = ["Breakfast 1", "Morning snack", "Lunch", "Afternoon snack", "Dinner", "Evening snack", "Breakfast 2"];
+    merged.mealSlots = [
+      "Breakfast 1",
+      "Morning snack",
+      "Lunch",
+      "Afternoon snack",
+      "Dinner",
+      "Evening snack",
+      "Breakfast 2"
+    ];
   }
+
+  // Macroprofielen
   if (!Array.isArray(merged.macroProfiles) || merged.macroProfiles.length === 0) {
-    merged.macroProfiles = userData.macroProfiles;
+    const fallbackProfiles = Array.isArray(base.macroProfiles) && base.macroProfiles.length > 0
+      ? base.macroProfiles
+      : (typeof DEFAULT_MACRO_PROFILES !== "undefined" && Array.isArray(DEFAULT_MACRO_PROFILES)
+          ? DEFAULT_MACRO_PROFILES
+          : []);
+    merged.macroProfiles = cloneData(fallbackProfiles, []);
+  } else {
+    merged.macroProfiles = cloneData(merged.macroProfiles, []);
   }
-  if (!merged.days) merged.days = {};
+
+  // Dagboek, favorieten & recepten
+  if (!merged.days || typeof merged.days !== "object" || Array.isArray(merged.days)) {
+    merged.days = {};
+  }
   if (!Array.isArray(merged.mealPreps)) merged.mealPreps = [];
+  if (!Array.isArray(merged.favoriteMeals)) merged.favoriteMeals = [];
+  if (!Array.isArray(merged.recipes)) merged.recipes = [];
+
+  // Voorraad / fridge + batches
   if (!Array.isArray(merged.fridge)) merged.fridge = [];
-  merged.fridge = merged.fridge.map(item => ({
-    kind: item.kind || "product",
-    ...item
-  }));
+  merged.fridge = merged.fridge
+    .filter(item => item && typeof item === "object")
+    .map(item => ({
+      kind: item.kind || "product",
+      ...item
+    }));
+
+  if (!Array.isArray(merged.stockBatches)) merged.stockBatches = [];
+
+  // Schema < 5 upgrade-haak (vul hier enkel aan als je oude structuur echt moet omzetten)
+  if (prevVersion < 5) {
+    // Voorbeeld: zorg dat elk dag-object een meals/slots structuur behoudt indien nodig
+    // merged.migratedFromV = prevVersion;
+  }
+
+  // Workouts & doelen
   if (!Array.isArray(merged.workouts)) merged.workouts = [];
   if (!Array.isArray(merged.workoutRoutines)) merged.workoutRoutines = [];
   if (!Array.isArray(merged.goals)) merged.goals = [];
-  if (!Array.isArray(merged.challenges)) merged.challenges = [];
-  if (merged.challenges.length === 0 && Array.isArray(DEFAULT_CHALLENGES)) {
-    merged.challenges = JSON.parse(JSON.stringify(DEFAULT_CHALLENGES));
+
+  // Challenges: alleen seeden als ze nog nooit als array bestonden
+  if (!Array.isArray(merged.challenges)) {
+    merged.challenges = (typeof DEFAULT_CHALLENGES !== "undefined" && Array.isArray(DEFAULT_CHALLENGES))
+      ? cloneData(DEFAULT_CHALLENGES, [])
+      : [];
   }
+
+  // Gewoontes
+  if (merged.habits !== undefined && !Array.isArray(merged.habits)) {
+    merged.habits = [];
+  }
+  if (merged.habitLogs !== undefined && (!merged.habitLogs || typeof merged.habitLogs !== "object" || Array.isArray(merged.habitLogs))) {
+    merged.habitLogs = {};
+  }
+
+  // Lichaam, cyclus & foto's
   if (!Array.isArray(merged.photos)) merged.photos = [];
   if (!Array.isArray(merged.bodyMeasurements)) merged.bodyMeasurements = [];
-  if (!merged.bodySchedule) merged.bodySchedule = { weighFreq: "weekly", weighDay: 1, measureFreq: "monthly", measureDay: 1 };
-  if (!merged.cycleSettings) merged.cycleSettings = { avgCycleLength: 28, avgPeriodLength: 5 };
+  if (!merged.bodySchedule || typeof merged.bodySchedule !== "object" || Array.isArray(merged.bodySchedule)) {
+    merged.bodySchedule = { weighFreq: "weekly", weighDay: 1, measureFreq: "monthly", measureDay: 1 };
+  }
+  if (!merged.cycleSettings || typeof merged.cycleSettings !== "object" || Array.isArray(merged.cycleSettings)) {
+    merged.cycleSettings = { avgCycleLength: 28, avgPeriodLength: 5 };
+  }
   if (!Array.isArray(merged.cycleLogs)) merged.cycleLogs = [];
-  merged.dashboardWidgets = { ...DEFAULT_DASHBOARD_WIDGETS, ...(merged.dashboardWidgets || {}) };
+
+  // Dashboard widgets & volgorde
+  const defaultWidgets = (typeof DEFAULT_DASHBOARD_WIDGETS !== "undefined" && DEFAULT_DASHBOARD_WIDGETS)
+    ? DEFAULT_DASHBOARD_WIDGETS
+    : {};
+  const defaultOrder = (typeof DEFAULT_WIDGET_ORDER !== "undefined" && Array.isArray(DEFAULT_WIDGET_ORDER))
+    ? DEFAULT_WIDGET_ORDER
+    : [];
+
+  merged.dashboardWidgets = {
+    ...defaultWidgets,
+    ...(merged.dashboardWidgets && typeof merged.dashboardWidgets === "object" && !Array.isArray(merged.dashboardWidgets)
+      ? merged.dashboardWidgets
+      : {})
+  };
+
   const savedOrder = Array.isArray(merged.dashboardWidgetOrder) ? merged.dashboardWidgetOrder : [];
-  const completeOrder = [...savedOrder.filter(k => DEFAULT_WIDGET_ORDER.includes(k))];
-  DEFAULT_WIDGET_ORDER.forEach(k => { if (!completeOrder.includes(k)) completeOrder.push(k); });
+  const completeOrder = [...savedOrder.filter(k => defaultOrder.includes(k))];
+  defaultOrder.forEach(k => {
+    if (!completeOrder.includes(k)) completeOrder.push(k);
+  });
   merged.dashboardWidgetOrder = completeOrder;
+
+  // Stappen & overrides
   if (!merged.stepGoal || Number(merged.stepGoal) <= 0) merged.stepGoal = 10000;
   if (!Array.isArray(merged.customExercises)) merged.customExercises = [];
-  if (!merged.exerciseCatalogOverrides || typeof merged.exerciseCatalogOverrides !== "object") merged.exerciseCatalogOverrides = {};
-  if (!merged.customProducts || typeof merged.customProducts !== "object") merged.customProducts = {};
+  if (!merged.exerciseCatalogOverrides || typeof merged.exerciseCatalogOverrides !== "object" || Array.isArray(merged.exerciseCatalogOverrides)) {
+    merged.exerciseCatalogOverrides = {};
+  }
+  if (!merged.customProducts || typeof merged.customProducts !== "object" || Array.isArray(merged.customProducts)) {
+    merged.customProducts = {};
+  }
+
   return merged;
 }
 
@@ -1757,19 +1932,19 @@ function renderDiaryTab() {
   const macroProfiles = Array.isArray(userData?.macroProfiles) ? userData.macroProfiles : [];
   const mealSlots = Array.isArray(userData?.mealSlots) ? userData.mealSlots : [];
 
- // Macroprofiel-dropdown in #fuelSubnav vullen
-const profSel = document.getElementById("activeProfileSelect");
-if (profSel && Array.isArray(macroProfiles)) {
-  const activeProfileId = day?.profileId || "";
-  profSel.innerHTML = macroProfiles
-    .map(p => {
-      const id = String(p?.id ?? "");
-      const name = String(p?.name ?? "");
-      const selected = id === String(activeProfileId) ? " selected" : "";
-      return `<option value="${escapeHtml(id)}"${selected}>${escapeHtml(name)}</option>`;
-    })
-    .join("");
-}
+  // Macroprofiel-dropdown in #fuelSubnav vullen
+  const profSel = document.getElementById("activeProfileSelect");
+  if (profSel && Array.isArray(macroProfiles)) {
+    const activeProfileId = day?.profileId || "";
+    profSel.innerHTML = macroProfiles
+      .map(p => {
+        const id = String(p?.id ?? "");
+        const name = String(p?.name ?? "");
+        const selected = id === String(activeProfileId) ? " selected" : "";
+        return `<option value="${escapeHtml(id)}"${selected}>${escapeHtml(name)}</option>`;
+      })
+      .join("");
+  }
 
   // Splitst verbruikt vs. gepland zodat de voortgangsbalk 100% + ~70% kan tonen
   const consumed = { kcal: 0, protein: 0, carbs: 0, fat: 0, fiber: 0 };
@@ -1836,9 +2011,24 @@ if (profSel && Array.isArray(macroProfiles)) {
 
           const statusBtn = isPlanned
             ? `<button type="button" onclick="markMealItemConsumed(${idx}, ${itemIdx})"
-                 class="w-6 h-6 rounded-full border-2 border-slate-300 hover:border-teal-600 shrink-0 transition"
-                 title="${escapeHtml(t.markConsumedBtn || "Markeer als verbruikt")}"></button>`
-            : `<span class="w-6 h-6 rounded-full bg-teal-600 text-white flex items-center justify-center text-xs font-black shrink-0">✓</span>`;
+                 style="width: 24px; height: 24px; min-width: 24px; min-height: 24px; display: inline-flex; align-items: center; justify-content: center; border-radius: 9999px; border: 2px solid #cbd5e1; background: #f8fafc; color: #64748b; cursor: pointer; flex-shrink: 0; transition: all 0.15s ease;"
+                 onmouseover="this.style.borderColor='#0d9488'; this.style.color='#0d9488'; this.style.background='#f0fdfa';"
+                 onmouseout="this.style.borderColor='#cbd5e1'; this.style.color='#64748b'; this.style.background='#f8fafc';"
+                 title="${escapeHtml(t.markConsumedBtn || "Markeer als verbruikt")}"
+                 aria-label="${escapeHtml(t.markConsumedBtn || "Markeer als verbruikt")}">
+                 <svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.4" stroke-linecap="round" stroke-linejoin="round">
+                   <circle cx="12" cy="12" r="8.5" opacity="0.2"></circle>
+                   <polyline points="12 7.5 12 12 15 13.8"></polyline>
+                 </svg>
+               </button>`
+            : `<span
+                 style="width: 24px; height: 24px; min-width: 24px; min-height: 24px; display: inline-flex; align-items: center; justify-content: center; border-radius: 9999px; background: #0d9488; color: #ffffff; flex-shrink: 0;"
+                 title="${escapeHtml(t.consumedLabel || "Verbruikt")}"
+                 aria-label="${escapeHtml(t.consumedLabel || "Verbruikt")}">
+                 <svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="3" stroke-linecap="round" stroke-linejoin="round">
+                   <polyline points="20 6 9 17 4 12"></polyline>
+                 </svg>
+               </span>`;
 
           return `
             <div class="flex items-start justify-between gap-2.5 py-2.5 border-t border-slate-100">
@@ -1883,6 +2073,73 @@ if (profSel && Array.isArray(macroProfiles)) {
   }).join("");
 }
 
+window.markMealItemConsumed = async function (slotIdx, itemIdx) {
+  try {
+    const rawDate =
+      (typeof selectedDate !== "undefined" && selectedDate) ||
+      window.currentDate ||
+      new Date().toISOString().slice(0, 10);
+    const dateKey =
+      typeof resolveDiaryDateKey === "function" ? resolveDiaryDateKey(rawDate) : rawDate;
+
+    const dayRec = typeof getDayRecord === "function" ? getDayRecord(dateKey) : null;
+    const slotKey = String(slotIdx);
+    const items = dayRec?.meals?.[slotKey];
+    if (!Array.isArray(items) || !items[itemIdx]) return;
+
+    const item = items[itemIdx];
+    const wasPlanned = item.status === "planned" || item.planned === true;
+    if (!wasPlanned) return;
+
+    // Status bijwerken naar verbruikt
+    item.status = "consumed";
+    item.planned = false;
+    item.consumedAt = new Date().toISOString();
+
+    // Voorraad verlagen indien afkomstig uit stock batch (en nog niet eerder afgetrokken)
+    if (item.source === "stock" && item.sourceBatchId && !item._stockDeducted) {
+      const batches = Array.isArray(window.stockBatches) ? window.stockBatches : [];
+      const bIdx = batches.findIndex((b) => b && String(b.id) === String(item.sourceBatchId));
+      const qty = Math.max(0.01, Number(item.portions ?? item.servings) || 1);
+
+      if (bIdx >= 0) {
+        const batch = batches[bIdx];
+        const remaining = Math.max(0, Number(((Number(batch.portions) || 0) - qty).toFixed(2)));
+        batch.portions = remaining;
+        item._stockDeducted = true;
+
+        if (remaining <= 0) {
+          batches.splice(bIdx, 1);
+          if (typeof deleteStockBatchFromFirestore === "function") {
+            try { await deleteStockBatchFromFirestore(batch.id); } catch (e) { console.warn(e); }
+          }
+        } else if (typeof saveStockBatchToFirestore === "function") {
+          try { await saveStockBatchToFirestore(batch); } catch (e) { console.warn(e); }
+        }
+      }
+
+      const ud = typeof getSafeUserData === "function" ? getSafeUserData() : null;
+      if (ud && Array.isArray(ud.stockBatches)) {
+        ud.stockBatches = batches.slice();
+      }
+      if (typeof persistRecipesAndStockLocal === "function") {
+        persistRecipesAndStockLocal();
+      }
+    }
+
+    if (typeof saveUserData === "function") {
+      try { await saveUserData(false); } catch (e) { console.warn(e); }
+    } else if (typeof saveUserDataLocal === "function") {
+      saveUserDataLocal();
+    }
+
+    if (typeof renderAllViews === "function") renderAllViews();
+    if (typeof renderDiaryTab === "function") renderDiaryTab();
+    if (typeof renderInventoryTab === "function") renderInventoryTab();
+  } catch (err) {
+    console.error("markMealItemConsumed failed:", err);
+  }
+};
 window.changeDayMacroProfile = async function (profId) {
   const day = getDayRecord(selectedDate);
   day.profileId = profId;
@@ -1900,15 +2157,98 @@ window.adjustWater = async function (delta) {
 };
 
 window.markMealItemConsumed = async function (slotIdx, itemIdx) {
-  const day = getDayRecord(selectedDate);
-  day.meals = (day.meals && typeof day.meals === "object") ? day.meals : {};
-  const arr = Array.isArray(day.meals[String(slotIdx)]) ? day.meals[String(slotIdx)] : [];
-  const item = arr[itemIdx];
-  if (!item) return;
-  item.status = "consumed";
-  await saveUserData(false);
-  if (typeof renderAllViews === "function") renderAllViews();
-  else renderDiaryTab();
+  try {
+    const rawDate =
+      (typeof selectedDate !== "undefined" && selectedDate) ||
+      window.currentDate ||
+      new Date().toISOString().slice(0, 10);
+    const dateKey =
+      typeof resolveDiaryDateKey === "function" ? resolveDiaryDateKey(rawDate) : rawDate;
+
+    const ud =
+      (typeof getSafeUserData === "function" && getSafeUserData()) ||
+      (typeof userData !== "undefined" && userData) ||
+      window.userData ||
+      null;
+
+    const dayRec =
+      (typeof getDayRecord === "function" && getDayRecord(dateKey)) ||
+      ud?.days?.[dateKey] ||
+      null;
+
+    const slotKey = String(slotIdx);
+    const items = dayRec?.meals?.[slotKey];
+    if (!Array.isArray(items) || !items[itemIdx]) {
+      console.warn("markMealItemConsumed: geen item gevonden voor", { dateKey, slotKey, itemIdx, hasDayRec: Boolean(dayRec) });
+      return;
+    }
+
+    const item = items[itemIdx];
+    const wasPlanned = item.status === "planned" || item.planned === true;
+    if (!wasPlanned) return;
+
+    item.status = "consumed";
+    item.planned = false;
+    item.consumedAt = new Date().toISOString();
+
+    if (item.source === "stock" && item.sourceBatchId && !item._stockDeducted) {
+      const batches = Array.isArray(window.stockBatches) ? window.stockBatches : [];
+      let bIdx = batches.findIndex((b) => b && String(b.id) === String(item.sourceBatchId));
+
+      // Fallback als batch-id niet meer exact matcht (bijv. na herladen/samenvoegen)
+      if (bIdx < 0 && (item.refId || item.productKey)) {
+        bIdx = batches.findIndex(
+          (b) =>
+            b &&
+            ((item.refId && b.refId === item.refId) ||
+              (item.productKey && b.productKey === item.productKey)) &&
+            (!item.location || b.location === item.location)
+        );
+      }
+
+      const qty = Math.max(0.01, Number(item.portions ?? item.servings) || 1);
+
+      if (bIdx >= 0) {
+        const batch = batches[bIdx];
+        const remaining = Math.max(0, Number(((Number(batch.portions) || 0) - qty).toFixed(2)));
+        batch.portions = remaining;
+        item._stockDeducted = true;
+
+        if (remaining <= 0) {
+          batches.splice(bIdx, 1);
+          if (typeof deleteStockBatchFromFirestore === "function") {
+            try { await deleteStockBatchFromFirestore(batch.id); } catch (e) { console.warn(e); }
+          }
+        } else if (typeof saveStockBatchToFirestore === "function") {
+          try { await saveStockBatchToFirestore(batch); } catch (e) { console.warn(e); }
+        }
+      } else {
+        console.warn("markMealItemConsumed: batch niet gevonden in window.stockBatches", {
+          sourceBatchId: item.sourceBatchId,
+          batches: batches.map((b) => b.id),
+        });
+      }
+
+      if (ud && Array.isArray(ud.stockBatches)) {
+        ud.stockBatches = batches.slice();
+      }
+      if (typeof persistRecipesAndStockLocal === "function") {
+        persistRecipesAndStockLocal();
+      }
+    }
+
+    if (typeof saveUserData === "function") {
+      try { await saveUserData(false); } catch (e) { console.warn(e); }
+    } else if (typeof saveUserDataLocal === "function") {
+      saveUserDataLocal();
+    }
+
+    if (typeof renderAllViews === "function") renderAllViews();
+    if (typeof renderDiaryTab === "function") renderDiaryTab();
+    if (typeof renderInventoryTab === "function") renderInventoryTab();
+  } catch (err) {
+    console.error("markMealItemConsumed failed:", err);
+  }
 };
 
 window.removeMealItem = async function (slotIdx, itemIdx) {
@@ -3016,6 +3356,50 @@ const rawCategory = (selectedCat === "__NEW__" && customCat) ? customCat : selec
 };
 
 // ==================== 14. RECIPES BOOK (FR-FUEL-REC) ====================
+const RECIPE_CATEGORIES = [
+  { id: "all", label: "Alle" },
+  { id: "salades", label: "Salades" },
+  { id: "pastas", label: "Pasta's" },
+  { id: "vlees", label: "Vlees" },
+  { id: "vis", label: "Vis" },
+  { id: "ovenschotels", label: "Ovenschotels" },
+  { id: "soep", label: "Soep" },
+  { id: "ontbijt", label: "Ontbijt" },
+  { id: "sauzen", label: "Sauzen" },
+  { id: "desserts", label: "Desserts" },
+];
+
+window.activeRecipeCategory = window.activeRecipeCategory || "all";
+
+function normalizeRecipeCategory(cat) {
+  const raw = String(cat || "").trim().toLowerCase();
+  const map = {
+    all: "all",
+    alle: "all",
+    salade: "salades",
+    salades: "salades",
+    pasta: "pastas",
+    pastas: "pastas",
+    "pasta's": "pastas",
+    vlees: "vlees",
+    vis: "vis",
+    ovenschotel: "ovenschotels",
+    ovenschotels: "ovenschotels",
+    soep: "soep",
+    ontbijt: "ontbijt",
+    saus: "sauzen",
+    sauzen: "sauzen",
+    dessert: "desserts",
+    desserts: "desserts",
+  };
+  return map[raw] || "salades";
+}
+
+function getRecipeCategoryLabel(cat) {
+  const norm = normalizeRecipeCategory(cat);
+  return RECIPE_CATEGORIES.find((c) => c.id === norm)?.label || "Salades";
+}
+
 // helpers voor firestore recipes en stock batches
 async function saveRecipeToFirestore(recipe) {
   const uid = (typeof currentUser !== "undefined" && currentUser?.uid) ? currentUser.uid : null;
@@ -3117,11 +3501,6 @@ window.persistRecipesAndStockLocal = function () {
   }
 };
 
-// Globale recipesMap om recipes in te cachen tijdens sessie
-window.recipesMap = (typeof window.recipesMap !== "undefined" && window.recipesMap instanceof Map)
-  ? window.recipesMap
-  : new Map();
-
 function normalizeRecipeRecord(raw = {}, fallbackOwnerId = "") {
   const src = (raw && typeof raw === "object") ? raw : {};
   const servings = Math.max(1, Number(src.servings) || 1);
@@ -3138,6 +3517,7 @@ function normalizeRecipeRecord(raw = {}, fallbackOwnerId = "") {
   return {
     id: String(src.id || "").trim(),
     title: String(src.title || "").trim(),
+    category: normalizeRecipeCategory(src.category),
     servings,
     imageUrl: String(src.imageUrl || src.photoUrl || "").trim(),
     notes: String(src.notes || "").trim(),
@@ -3148,10 +3528,12 @@ function normalizeRecipeRecord(raw = {}, fallbackOwnerId = "") {
 }
 
 function getSafeUserData() {
-  if (typeof userData !== "undefined" && userData && typeof userData === "object") return userData;
-  if (typeof window.userData === "object" && window.userData) return window.userData;
-  return null;
+  if (typeof userData !== "undefined" && userData && typeof userData === "object") {
+    return userData;
+  }
+  return window.userData && typeof window.userData === "object" ? window.userData : null;
 }
+window.getSafeUserData = getSafeUserData;
 
 function getRecipesList() {
   if (window.recipesMap instanceof Map && window.recipesMap.size > 0) {
@@ -3202,15 +3584,24 @@ function readRecipeIngredientsFromDom() {
     .filter(ing => ing.productId && ing.amount > 0);
 }
 
-function formatRecipeMacrosPreview(m) {
-  const r = (v) => Math.round(Number(v) || 0);
-  const d = (v) => (Number(v) || 0).toFixed(1).replace(".", ",");
-  return `${r(m.kcal)} kcal · E ${d(m.protein)}g · K ${d(m.carbs)}g · V ${d(m.fat)}g · Vz ${d(m.fiber)}g`;
+// Macro's zonder decimalen en met icoontjes in de mockup-volgorde: kcal, vet, koolhydraten, eiwit, vezels
+function formatRecipeIconMacros(m = {}) {
+  const r = (v) => (typeof fmtInt === "function" ? fmtInt(v) : String(Math.round(Number(v) || 0)));
+  return `
+    <span class="inline-flex flex-wrap items-center gap-x-2.5 gap-y-0.5 text-[11px] font-bold text-slate-700 tabular-nums">
+      <span title="kcal">🔥 ${r(m.kcal)}</span>
+      <span title="Vet (g)">🥑 ${r(m.fat)}</span>
+      <span title="Koolhydraten (g)">🌾 ${r(m.carbs)}</span>
+      <span title="Eiwit (g)">🥦 ${r(m.protein)}</span>
+      <span title="Vezels (g)">🐟 ${r(m.fiber)}</span>
+    </span>
+  `;
 }
 
-window.stockBatches = (typeof window.stockBatches !== "undefined" && Array.isArray(window.stockBatches))
-  ? window.stockBatches
-  : [];
+function formatRecipeMacrosPreview(m) {
+  const r = (v) => Math.round(Number(v) || 0);
+  return `🔥 ${r(m.kcal)} · 🥑 ${r(m.fat)} · 🌾 ${r(m.carbs)} · 🥦 ${r(m.protein)} · 🐟 ${r(m.fiber)}`;
+}
 
 function getTodayIsoDate() {
   return new Date().toISOString().slice(0, 10);
@@ -3271,11 +3662,11 @@ window.addRecipeStockRow = function (batch = {}) {
     </div>
     <div class="grid grid-cols-1 sm:grid-cols-2 gap-2">
       <div class="min-w-0">
-        <label class="block text-[10px] font-bold text-slate-500 mb-0.5">Productiedatum</label>
+        <label class="block text-[10px] font-bold text-slate-500 mb-0.5">Bereidingsdatum</label>
         <input type="date" value="${prodDate}" class="stock-prod-date w-full min-w-0 px-2.5 py-1.5 rounded-xl bg-white border border-slate-200 text-xs font-semibold text-slate-800" />
       </div>
       <div class="min-w-0">
-        <label class="block text-[10px] font-bold text-slate-500 mb-0.5">THT-datum</label>
+        <label class="block text-[10px] font-bold text-slate-500 mb-0.5">THT-datum (optioneel)</label>
         <input type="date" value="${expDate}" class="stock-exp-date w-full min-w-0 px-2.5 py-1.5 rounded-xl bg-white border border-slate-200 text-xs font-semibold text-slate-800" />
       </div>
     </div>
@@ -3313,25 +3704,31 @@ window.saveRecipeStockAllocations = async function (event) {
     const uid = (typeof currentUser !== "undefined" && currentUser?.uid) ? currentUser.uid : "";
 
     const newBatches = rows
-      .map(row => ({
-        id: `batch_${Date.now()}_${Math.random().toString(36).slice(2, 6)}`,
-        kind: "recipe",
-        refId: recipe.id,
-        title: recipe.title,
-        imageUrl: recipe.imageUrl || "",
-        location: row.querySelector(".stock-loc")?.value || "fridge",
-        portions: Number(row.querySelector(".stock-portions")?.value) || 0,
-        productionDate: row.querySelector(".stock-prod-date")?.value || getTodayIsoDate(),
-        expiryDate: row.querySelector(".stock-exp-date")?.value || "",
-        macrosPerServing: perServing,
-        ownerId: uid,
-        createdAt: new Date().toISOString(),
-      }))
+      .map(row => {
+        const prodDate = row.querySelector(".stock-prod-date")?.value || getTodayIsoDate();
+        const expDate = row.querySelector(".stock-exp-date")?.value || "";
+        return {
+          id: `batch_${Date.now()}_${Math.random().toString(36).slice(2, 6)}`,
+          kind: "recipe",
+          refId: recipe.id,
+          title: recipe.title,
+          category: recipe.category || "salades",
+          imageUrl: recipe.imageUrl || "",
+          location: row.querySelector(".stock-loc")?.value || "fridge",
+          portions: Number(row.querySelector(".stock-portions")?.value) || 0,
+          productionDate: prodDate,
+          preparedDate: prodDate,
+          expiryDate: expDate,
+          bestBeforeDate: expDate || null,
+          macrosPerServing: perServing,
+          ownerId: uid,
+          createdAt: new Date().toISOString(),
+        };
+      })
       .filter(b => b.portions > 0);
 
     if (newBatches.length === 0) return;
 
-    // 1. Lokaal geheugen bijwerken
     window.stockBatches.push(...newBatches);
 
     const ud = (typeof getSafeUserData === "function") ? getSafeUserData() : null;
@@ -3340,14 +3737,12 @@ window.saveRecipeStockAllocations = async function (event) {
       ud.stockBatches.push(...newBatches);
     }
 
-    // 2. Opslaan in Firestore (subcollectie per user)
     if (typeof saveStockBatchToFirestore === "function") {
       await Promise.all(newBatches.map(batch => saveStockBatchToFirestore(batch)));
     } else if (typeof persistUserData === "function") {
       await persistUserData();
     }
 
-    // 3. Lokale fallback + UI verversen
     if (typeof persistRecipesAndStockLocal === "function") {
       persistRecipesAndStockLocal();
     }
@@ -3360,75 +3755,171 @@ window.saveRecipeStockAllocations = async function (event) {
     console.error("saveRecipeStockAllocations failed:", err);
   }
 };
-// ==================== RENDEREN, INGREDIËNTEN & OPSLAAN ====================
+
+// ==================== RENDEREN, CATEGORIEËN, KOPIËREN & OPSLAAN ====================
+
+window.setRecipeCategoryFilter = function (catId) {
+  window.activeRecipeCategory = catId === "all" ? "all" : normalizeRecipeCategory(catId);
+  renderRecipesTab();
+};
+
+function renderRecipeCategoryFilterBar() {
+  const active = normalizeRecipeCategory(window.activeRecipeCategory || "all");
+  return `
+    <div class="relative mb-3">
+      <div id="recipeCategoryBar"
+        onwheel="if (Math.abs(event.deltaY) > Math.abs(event.deltaX)) { this.scrollLeft += event.deltaY; event.preventDefault(); }"
+        onpointerdown="this.dataset.dragStartX = event.clientX; this.dataset.dragStartScroll = this.scrollLeft; this.dataset.dragging = '0';"
+        onpointermove="if (this.dataset.dragStartX !== undefined && (event.buttons & 1)) { const dx = event.clientX - Number(this.dataset.dragStartX); if (Math.abs(dx) > 4) this.dataset.dragging = '1'; this.scrollLeft = Number(this.dataset.dragStartScroll) - dx; }"
+        onpointerup="setTimeout(() => { delete this.dataset.dragStartX; this.dataset.dragging = '0'; }, 0);"
+        onpointercancel="delete this.dataset.dragStartX; this.dataset.dragging = '0';"
+        class="flex items-center gap-1.5 overflow-x-auto pb-1.5 pr-6 select-none cursor-grab active:cursor-grabbing"
+        style="scrollbar-width: thin; -webkit-overflow-scrolling: touch; touch-action: pan-x;">
+        ${RECIPE_CATEGORIES.map(cat => {
+          const isActive = active === cat.id;
+          const styleAttr = isActive
+            ? "background-color:#0f766e;color:#ffffff;border-color:#0f766e;"
+            : "background-color:#ffffff;color:#475569;border-color:#e2e8f0;";
+          return `
+            <button type="button"
+              onclick="if (this.closest('#recipeCategoryBar')?.dataset.dragging === '1') return; window.setRecipeCategoryFilter('${cat.id}')"
+              style="${styleAttr}"
+              class="px-3 py-1.5 rounded-full text-xs font-bold border whitespace-nowrap shrink-0 transition">
+              ${escapeHtml(cat.label)}
+            </button>
+          `;
+        }).join("")}
+      </div>
+    </div>
+  `;
+}
 
 function renderRecipeThumbnail(imageUrl, title) {
   const safeUrl = String(imageUrl || "").trim();
   const fallback = `
-    <div class="w-16 h-16 rounded-2xl bg-teal-50 text-teal-700 flex items-center justify-center text-lg font-extrabold shrink-0">
+    <div style="width:56px;height:56px;min-width:56px;"
+      class="rounded-2xl bg-teal-50 text-teal-700 flex items-center justify-center text-lg font-extrabold shrink-0 border border-slate-100">
       🍽️
     </div>`;
   if (!safeUrl) return fallback;
 
   return `
-    <div class="relative w-16 h-16 rounded-2xl overflow-hidden shrink-0 border border-slate-100 bg-teal-50">
+    <div style="width:56px;height:56px;min-width:56px;position:relative;overflow:hidden;"
+      class="rounded-2xl shrink-0 border border-slate-100 bg-teal-50">
       <img src="${escapeHtml(safeUrl)}" alt="${escapeHtml(title || "Recept")}"
         loading="lazy"
-        onerror="this.classList.add('hidden')"
-        class="w-full h-full object-cover" />
-      <span aria-hidden="true" class="pointer-events-none absolute inset-0 flex items-center justify-center text-lg font-extrabold text-teal-700 -z-10">
+        onerror="this.style.display='none'; this.nextElementSibling.style.display='flex';"
+        style="width:56px;height:56px;object-fit:cover;display:block;" />
+      <span aria-hidden="true"
+        style="display:none;position:absolute;inset:0;align-items:center;justify-content:center;"
+        class="text-lg font-extrabold text-teal-700">
         🍽️
       </span>
     </div>
   `;
 }
 
+window.duplicateRecipe = async function (recipeId) {
+  try {
+    const source = getRecipesList().find(r => r.id === String(recipeId));
+    if (!source) return;
+
+    const uid = (typeof currentUser !== "undefined" && currentUser?.uid) ? currentUser.uid : "";
+    const copy = normalizeRecipeRecord({
+      ...source,
+      id: `rec_${Date.now()}_${Math.random().toString(36).slice(2, 5)}`,
+      title: `${source.title} (kopie)`,
+      updatedAt: new Date().toISOString(),
+    }, uid);
+
+    window.recipesMap.set(copy.id, copy);
+
+    const ud = getSafeUserData();
+    if (ud) {
+      ud.recipes = Array.isArray(ud.recipes) ? ud.recipes : [];
+      ud.recipes.push(copy);
+    }
+
+    if (typeof saveRecipeToFirestore === "function") {
+      await saveRecipeToFirestore(copy);
+    }
+    if (typeof persistRecipesAndStockLocal === "function") {
+      persistRecipesAndStockLocal();
+    }
+    renderRecipesTab();
+  } catch (err) {
+    console.error("duplicateRecipe failed:", err);
+  }
+};
+
 window.renderRecipesTab = function () {
   const listEl = document.getElementById("recipesList");
   if (!listEl) return;
 
   const q = (document.getElementById("recipeSearchInput")?.value || "").toLowerCase().trim();
-  const recipes = getRecipesList().filter(r => !q || r.title.toLowerCase().includes(q));
+  const activeCat = window.activeRecipeCategory || "all";
+
+  const recipes = getRecipesList().filter(r => {
+    const catOk = activeCat === "all" || normalizeRecipeCategory(r.category) === activeCat;
+    const searchOk = !q || r.title.toLowerCase().includes(q) || getRecipeCategoryLabel(r.category).toLowerCase().includes(q);
+    return catOk && searchOk;
+  });
+
+  const filterBarHtml = renderRecipeCategoryFilterBar();
 
   if (recipes.length === 0) {
     listEl.innerHTML = `
+      ${filterBarHtml}
       <div class="bg-white rounded-3xl p-6 text-center text-xs text-slate-400 border border-slate-100">
-        Nog geen recepten gevonden.
+        Geen recepten gevonden voor deze filter.
       </div>`;
     return;
   }
 
-  listEl.innerHTML = recipes.map(r => {
+  const cardsHtml = recipes.map(r => {
     const { perServing } = computeRecipeMacros(r);
-    const macrosLine = typeof formatFuelMacrosLine === "function"
-      ? formatFuelMacrosLine(perServing, "label")
-      : formatRecipeMacrosPreview(perServing);
+    const idEsc = escapeHtml(r.id);
 
     return `
-      <article class="bg-white rounded-2xl p-3 border border-slate-100 card-shadow flex items-center gap-3">
-        ${renderRecipeThumbnail(r.imageUrl, r.title)}
-        <div class="min-w-0 flex-1 cursor-pointer" onclick="openRecipeEditorModal('${escapeHtml(r.id)}')">
-          <div class="flex items-center justify-between gap-2">
+      <article class="bg-white rounded-2xl p-3 border border-slate-100 card-shadow flex items-start justify-between gap-2.5">
+        <div class="flex items-start gap-3 min-w-0 flex-1 cursor-pointer" onclick="openRecipeEditorModal('${idEsc}')">
+          ${renderRecipeThumbnail(r.imageUrl, r.title)}
+          <div class="min-w-0 flex-1">
             <h3 class="text-sm font-extrabold text-slate-900 truncate">${escapeHtml(r.title)}</h3>
-            <span class="text-[10px] font-bold px-2 py-0.5 rounded-full bg-slate-100 text-slate-600 shrink-0">
-              ${r.servings} ${r.servings === 1 ? "portie" : "porties"}
-            </span>
+            <div class="flex items-center gap-1.5 flex-wrap mt-0.5">
+              <span class="text-[10px] font-bold px-2 py-0.5 rounded-full bg-slate-100 text-slate-600">
+                ${r.servings} ${r.servings === 1 ? "portie" : "porties"}
+              </span>
+              <span class="text-[10px] font-bold px-2 py-0.5 rounded-full bg-teal-50 text-teal-700">
+                ${escapeHtml(getRecipeCategoryLabel(r.category))}
+              </span>
+            </div>
+            <div class="mt-1">${formatRecipeIconMacros(perServing)}</div>
           </div>
-          <p class="text-[11px] font-semibold text-slate-600 tabular-nums mt-0.5">${macrosLine} / portie</p>
         </div>
-        <div class="flex items-center gap-1.5 shrink-0">
-          <button type="button" onclick="openRecipeStockModal('${escapeHtml(r.id)}')"
-            class="px-2.5 py-1.5 rounded-xl bg-slate-100 text-slate-700 text-[11px] font-extrabold hover:bg-slate-200">
-            + Voorraad
+
+        <div class="flex items-center gap-1 shrink-0">
+          <button type="button" onclick="openRecipeStockModal('${idEsc}')"
+            title="Naar voorraad (koelkast / diepvries / voorraadkast)" aria-label="Naar voorraad"
+            class="w-8 h-8 rounded-lg border border-slate-200 bg-white hover:bg-teal-50 hover:border-teal-300 text-slate-700 flex items-center justify-center text-xs transition">
+            📦
           </button>
-          <button type="button" onclick="logRecipeServingToDiary('${escapeHtml(r.id)}')"
-            class="px-2.5 py-1.5 rounded-xl bg-teal-50 text-teal-700 text-[11px] font-extrabold hover:bg-teal-100">
-            + Diary
+          <button type="button" onclick="openRecipeEditorModal('${idEsc}')"
+            title="Bewerken" aria-label="Bewerken"
+            class="w-8 h-8 rounded-lg border border-slate-200 bg-white hover:bg-slate-50 text-slate-700 flex items-center justify-center text-xs transition">
+            ✏️
+          </button>
+          <button type="button" onclick="window.duplicateRecipe('${idEsc}')"
+            title="Kopiëren" aria-label="Kopiëren"
+            class="w-8 h-8 rounded-lg border border-slate-200 bg-white hover:bg-slate-50 text-slate-700 flex items-center justify-center text-xs transition">
+            ⧉
           </button>
         </div>
       </article>
     `;
   }).join("");
+
+  listEl.innerHTML = `${filterBarHtml}<div class="space-y-2.5">${cardsHtml}</div>`;
 };
 
 function buildProductOptionsHtml(selectedId = "") {
@@ -3489,7 +3980,7 @@ window.addRecipeIngredientRow = function (ing = { productId: "", amount: 100, un
     </div>
   `;
   wrap.appendChild(row);
-  updateRecipeMacrosPreview();
+  formatRecipeMacrosPreview();
 };
 
 window.openRecipeEditorModal = function (recipeId = null) {
@@ -3500,15 +3991,100 @@ window.openRecipeEditorModal = function (recipeId = null) {
   document.getElementById("recipeEditorTitle").textContent = existing ? "Recept bewerken" : "Nieuw recept";
   document.getElementById("editRecipeId").value = existing?.id || "";
   document.getElementById("recipeTitleInput").value = existing?.title || "";
+  const catSel = document.getElementById("recipeCategorySelect");
+  if (catSel) catSel.value = normalizeRecipeCategory(existing?.category);
   document.getElementById("recipeServingsInput").value = existing?.servings || 1;
-  document.getElementById("recipeImageInput").value = existing?.imageUrl || "";
+
+  const fileInput = document.getElementById("recipeImageFileInput");
+  if (fileInput) fileInput.value = "";
+  if (typeof syncRecipeImagePreview === "function") {
+    syncRecipeImagePreview(existing?.imageUrl || "");
+  } else {
+    const imgInput = document.getElementById("recipeImageInput");
+    if (imgInput) imgInput.value = existing?.imageUrl || "";
+  }
+
   document.getElementById("recipeNotesInput").value = existing?.notes || "";
 
   const rows = existing?.ingredients?.length ? existing.ingredients : [{ productId: "", amount: 100, unit: "mg" }];
   rows.forEach(addRecipeIngredientRow);
 
-  updateRecipeMacrosPreview();
+  formatRecipeMacrosPreview();
   document.getElementById("recipeEditorModal")?.classList.remove("hidden");
+};
+
+const RECIPE_IMAGE_MAX_SIDE = 320;
+const RECIPE_IMAGE_MAX_BYTES = 45000;
+
+async function compressRecipeImageFile(file) {
+  if (!file || !file.type?.startsWith("image/")) {
+    throw new Error("Kies een geldige afbeelding.");
+  }
+
+  const bitmap = await createImageBitmap(file);
+  const scale = Math.min(1, RECIPE_IMAGE_MAX_SIDE / Math.max(bitmap.width, bitmap.height));
+  const width = Math.max(1, Math.round(bitmap.width * scale));
+  const height = Math.max(1, Math.round(bitmap.height * scale));
+
+  const canvas = document.createElement("canvas");
+  canvas.width = width;
+  canvas.height = height;
+  const ctx = canvas.getContext("2d");
+  ctx.drawImage(bitmap, 0, 0, width, height);
+  bitmap.close?.();
+
+  for (const mime of ["image/webp", "image/jpeg"]) {
+    let quality = 0.72;
+    while (quality >= 0.4) {
+      const dataUrl = canvas.toDataURL(mime, quality);
+      const approxBytes = Math.round((dataUrl.length * 3) / 4);
+      if (approxBytes <= RECIPE_IMAGE_MAX_BYTES || quality <= 0.45) {
+        if (dataUrl.startsWith(`data:${mime}`) || mime === "image/jpeg") {
+          return dataUrl;
+        }
+      }
+      quality -= 0.1;
+    }
+  }
+
+  return canvas.toDataURL("image/jpeg", 0.5);
+}
+
+function syncRecipeImagePreview(imageUrl = "") {
+  const hiddenInput = document.getElementById("recipeImageInput");
+  const preview = document.getElementById("recipeImagePreview");
+  const clean = String(imageUrl || "").trim();
+
+  if (hiddenInput) hiddenInput.value = clean;
+  if (!preview) return;
+
+  if (clean) {
+    preview.src = clean;
+    preview.classList.remove("hidden");
+  } else {
+    preview.removeAttribute("src");
+    preview.classList.add("hidden");
+  }
+}
+
+window.handleRecipeImageUpload = async function (input) {
+  const file = input?.files?.[0];
+  if (!file) return;
+
+  try {
+    const compressed = await compressRecipeImageFile(file);
+    syncRecipeImagePreview(compressed);
+  } catch (err) {
+    console.warn("Kon receptfoto niet verkleinen:", err);
+  } finally {
+    input.value = "";
+  }
+};
+
+window.clearRecipeImage = function () {
+  const fileInput = document.getElementById("recipeImageFileInput");
+  if (fileInput) fileInput.value = "";
+  syncRecipeImagePreview("");
 };
 
 window.closeRecipeEditorModal = function () {
@@ -3524,6 +4100,7 @@ window.saveRecipeFromEditor = async function (event) {
     const recipe = normalizeRecipeRecord({
       id,
       title: document.getElementById("recipeTitleInput")?.value || "",
+      category: document.getElementById("recipeCategorySelect")?.value || "salades",
       servings: document.getElementById("recipeServingsInput")?.value || 1,
       imageUrl: document.getElementById("recipeImageInput")?.value || "",
       notes: document.getElementById("recipeNotesInput")?.value || "",
@@ -3533,7 +4110,6 @@ window.saveRecipeFromEditor = async function (event) {
 
     if (!recipe.title) return;
 
-    // 1. Lokaal geheugen bijwerken (altijd via window.recipesMap)
     if (!(window.recipesMap instanceof Map)) {
       window.recipesMap = new Map();
     }
@@ -3547,14 +4123,12 @@ window.saveRecipeFromEditor = async function (event) {
       else ud.recipes.push(recipe);
     }
 
-    // 2. Opslaan in Firestore (subcollectie per user)
     if (typeof saveRecipeToFirestore === "function") {
       await saveRecipeToFirestore(recipe);
     } else if (typeof persistUserData === "function") {
       await persistUserData();
     }
 
-    // 3. Lokale fallback + UI verversen
     if (typeof persistRecipesAndStockLocal === "function") {
       persistRecipesAndStockLocal();
     }
@@ -3605,17 +4179,44 @@ function getInventoryContainerEl() {
 }
 
 window.renderInventoryTab = function () {
-  const listEl = getInventoryContainerEl();
+  const listEl = typeof getInventoryContainerEl === "function"
+    ? getInventoryContainerEl()
+    : document.getElementById("stockBatchesList");
   if (!listEl) return;
 
-  const locFilter = document.getElementById("stockLocationFilter")?.value || "all";
+  const locFilter =
+    window.activeStockLocation ||
+    document.getElementById("stockLocationFilter")?.value ||
+    "all";
+
+  const query = String(document.getElementById("inventorySearchInput")?.value || "")
+    .trim()
+    .toLowerCase();
+
+  const getLocLabel = (loc) => {
+    if (typeof STOCK_LOCATION_LABELS === "object" && STOCK_LOCATION_LABELS?.[loc]) {
+      return STOCK_LOCATION_LABELS[loc];
+    }
+    if (typeof STOCK_LOC_META === "object" && STOCK_LOC_META?.[loc]?.label) {
+      return STOCK_LOC_META[loc].label;
+    }
+    return loc || "Voorraad";
+  };
+
   const batches = (Array.isArray(window.stockBatches) ? window.stockBatches : [])
-    .filter(b => b && Number(b.portions) > 0)
-    .filter(b => locFilter === "all" || b.location === locFilter)
+    .filter((b) => b && Number(b.portions) > 0)
+    .filter((b) => locFilter === "all" || b.location === locFilter)
+    .filter((b) => {
+      if (!query) return true;
+      const locLabel = getLocLabel(b.location);
+      const expLabel = typeof getStockExpiryMeta === "function" ? getStockExpiryMeta(b.expiryDate).label : "";
+      return [b.title, locLabel, expLabel, b.servingLabel]
+        .some((v) => String(v || "").toLowerCase().includes(query));
+    })
     .slice()
     .sort((a, b) => {
-      const ra = getStockExpiryMeta(a.expiryDate).rank;
-      const rb = getStockExpiryMeta(b.expiryDate).rank;
+      const ra = typeof getStockExpiryMeta === "function" ? getStockExpiryMeta(a.expiryDate).rank : 99;
+      const rb = typeof getStockExpiryMeta === "function" ? getStockExpiryMeta(b.expiryDate).rank : 99;
       if (ra !== rb) return ra - rb;
       return String(a.productionDate || "").localeCompare(String(b.productionDate || ""));
     });
@@ -3628,74 +4229,330 @@ window.renderInventoryTab = function () {
     return;
   }
 
-  listEl.innerHTML = batches.map(b => {
-    const exp = getStockExpiryMeta(b.expiryDate);
-    const locLabel = STOCK_LOCATION_LABELS[b.location] || b.location || "Voorraad";
-    const macrosLine = typeof formatFuelMacrosLine === "function" && b.macrosPerServing
-      ? formatFuelMacrosLine(b.macrosPerServing, "label")
-      : `${Math.round(b.macrosPerServing?.kcal || 0)} kcal`;
+  listEl.innerHTML = batches.map((b) => {
+    const exp = typeof getStockExpiryMeta === "function"
+      ? getStockExpiryMeta(b.expiryDate)
+      : { label: b.expiryDate || "-", badgeClass: "bg-slate-100 text-slate-700" };
+    const locLabel = getLocLabel(b.location);
+
+    const macrosLine =
+      typeof formatFuelMacrosLine === "function" && b.macrosPerServing
+        ? formatFuelMacrosLine(b.macrosPerServing, "label")
+        : `${Math.round(b.macrosPerServing?.kcal || 0)} kcal`;
+
+    const servingText = b.servingLabel ? ` (${escapeHtml(b.servingLabel)})` : "";
+    const batchIdEsc = escapeHtml(String(b.id));
 
     return `
-      <article class="bg-white rounded-2xl p-3 border border-slate-100 card-shadow flex items-center justify-between gap-3">
+      <article class="bg-white rounded-2xl p-3 border border-slate-100 card-shadow flex items-start justify-between gap-3">
         <div class="min-w-0 flex-1">
           <div class="flex items-center gap-2 flex-wrap">
             <h3 class="text-sm font-extrabold text-slate-900 truncate">${escapeHtml(b.title || "Batch")}</h3>
             <span class="text-[10px] font-bold px-2 py-0.5 rounded-full bg-slate-100 text-slate-700">${escapeHtml(locLabel)}</span>
             <span class="text-[10px] font-bold px-2 py-0.5 rounded-full ${exp.badgeClass}">${escapeHtml(exp.label)}</span>
           </div>
-          <p class="text-[11px] font-semibold text-slate-600 tabular-nums mt-0.5">
-            ${Number(b.portions)} porties over · prod. ${escapeHtml(b.productionDate || "-")} · ${macrosLine} / portie
+          <p class="text-[11px] font-semibold text-slate-600 tabular-nums mt-1">
+            ${Number(b.portions)} porties over${servingText} · prod. ${escapeHtml(b.productionDate || "-")} · ${macrosLine} / portie
           </p>
         </div>
-        <button type="button" onclick="consumeStockBatchToDiary('${escapeHtml(b.id)}', 1)"
-          class="px-2.5 py-1.5 rounded-xl bg-teal-50 text-teal-700 text-[11px] font-extrabold shrink-0 hover:bg-teal-100">
-          + Diary (1)
-        </button>
+
+        <div class="flex flex-col items-end gap-1.5 shrink-0">
+          <button type="button" onclick="window.openConsumeStockModal?.('${batchIdEsc}')"
+            class="px-2.5 py-1.5 rounded-xl bg-teal-600 text-white text-[11px] font-extrabold hover:bg-teal-700 transition">
+            + Diary
+          </button>
+          <div class="flex items-center gap-1">
+            <button type="button" onclick="window.openEditStockBatchModal?.('${batchIdEsc}')"
+              aria-label="Batch bewerken" title="Bewerken"
+              class="w-7 h-7 rounded-lg border border-slate-200 text-slate-600 text-xs flex items-center justify-center hover:bg-slate-50">
+              ✏️
+            </button>
+            <button type="button" onclick="window.deleteStockBatch?.('${batchIdEsc}')"
+              aria-label="Batch verwijderen" title="Verwijderen"
+              class="w-7 h-7 rounded-lg border border-slate-200 text-rose-600 text-xs flex items-center justify-center hover:bg-rose-50">
+              🗑️
+            </button>
+          </div>
+        </div>
       </article>
     `;
   }).join("");
 };
+
+window._consumeStockBatchId = null;
+window._consumeStockStatus = "consumed";
+
+window.setConsumeStockStatus = function (status) {
+  window._consumeStockStatus = status === "planned" ? "planned" : "consumed";
+  const btnC = document.getElementById("consumeStatusConsumed");
+  const btnP = document.getElementById("consumeStatusPlanned");
+  const isPlanned = window._consumeStockStatus === "planned";
+
+  if (btnC) {
+    btnC.className = !isPlanned
+      ? "px-3 py-2 rounded-xl text-xs font-extrabold border border-teal-600 bg-teal-50 text-teal-700"
+      : "px-3 py-2 rounded-xl text-xs font-bold border border-slate-200 bg-white text-slate-600";
+  }
+  if (btnP) {
+    btnP.className = isPlanned
+      ? "px-3 py-2 rounded-xl text-xs font-extrabold border border-teal-600 bg-teal-50 text-teal-700"
+      : "px-3 py-2 rounded-xl text-xs font-bold border border-slate-200 bg-white text-slate-600";
+  }
+};
+
+window.openConsumeStockModal = function (batchId, preferredSlotIdx) {
+  const batch = (Array.isArray(window.stockBatches) ? window.stockBatches : [])
+    .find((b) => b && String(b.id) === String(batchId));
+  if (!batch) return;
+
+  window._consumeStockBatchId = String(batch.id);
+  const titleEl = document.getElementById("consumeStockTitle");
+  const subEl = document.getElementById("consumeStockSubtitle");
+  const dateEl = document.getElementById("consumeStockDate");
+  const qtyEl = document.getElementById("consumeStockQty");
+
+  if (titleEl) titleEl.textContent = batch.title || "Naar Diary";
+  if (subEl) subEl.textContent = `${Number(batch.portions)} porties op voorraad`;
+
+  // Standaard de bovenaan geselecteerde dag in de app
+  const activeDate =
+    (typeof selectedDate === "string" && selectedDate) ||
+    window.currentDate ||
+    window.activeDate ||
+    window.selectedDate ||
+    window.activeDiaryDate ||
+    new Date().toISOString().slice(0, 10);
+  if (dateEl) dateEl.value = activeDate;
+
+  if (qtyEl) {
+    qtyEl.value = 1;
+    qtyEl.max = Number(batch.portions) || 1;
+  }
+
+  // Dynamische maaltijdsloten uit #sortableMealSlotsList / userData.mealSlots laden
+  if (typeof populateConsumeStockMealSelect === "function") {
+    populateConsumeStockMealSelect(preferredSlotIdx);
+  }
+
+  if (typeof window.setConsumeStockStatus === "function") {
+    window.setConsumeStockStatus("consumed");
+  }
+  document.getElementById("consumeStockModal")?.classList.remove("hidden");
+};
+
+window.closeConsumeStockModal = function () {
+  document.getElementById("consumeStockModal")?.classList.add("hidden");
+  window._consumeStockBatchId = null;
+};
+
+window.confirmConsumeStockToDiary = async function () {
+  const batchId = window._consumeStockBatchId;
+  if (!batchId) return;
+
+  const dateRaw = document.getElementById("consumeStockDate")?.value;
+  const dateKey =
+    typeof resolveDiaryDateKey === "function"
+      ? resolveDiaryDateKey(dateRaw)
+      : dateRaw || new Date().toISOString().slice(0, 10);
+
+  const mealRaw = document.getElementById("consumeStockMeal")?.value;
+  const slotIdx =
+    typeof resolveDiarySlotIndex === "function"
+      ? resolveDiarySlotIndex(mealRaw)
+      : /^\d+$/.test(String(mealRaw ?? "").trim())
+        ? Number(mealRaw)
+        : typeof activeMealSlotIndex === "number"
+          ? activeMealSlotIndex
+          : 0;
+
+  const qty = Math.max(0.25, Number(document.getElementById("consumeStockQty")?.value) || 1);
+  const status =
+    document.getElementById("consumeStockStatus")?.value ||
+    window._consumeStockStatus ||
+    "consumed";
+
+  if (typeof window.consumeStockBatchToDiary === "function") {
+    await window.consumeStockBatchToDiary(batchId, qty, {
+      dateKey,
+      slotIdx,
+      planned: status === "planned",
+    });
+  }
+
+  if (typeof window.closeConsumeStockModal === "function") {
+    window.closeConsumeStockModal();
+  } else if (typeof closeModal === "function") {
+    closeModal("consumeStockModal");
+  }
+};
+
 // Verbruik vanuit voorraadbatch naar diary loggen
-window.consumeStockBatchToDiary = async function (batchId, amount = 1) {
+window.consumeStockBatchToDiary = async function (batchId, amount = 1, options = {}) {
   try {
-    const qty = Number(amount) || 1;
-    const idx = (Array.isArray(window.stockBatches) ? window.stockBatches : [])
-      .findIndex(b => b && b.id === String(batchId));
+    const qty = Math.max(0.01, Number(amount) || 1);
+    const batches = Array.isArray(window.stockBatches) ? window.stockBatches : [];
+    const idx = batches.findIndex((b) => b && String(b.id) === String(batchId));
     if (idx < 0) return;
 
-    const batch = window.stockBatches[idx];
-    const remaining = Math.max(0, Number((Number(batch.portions) - qty).toFixed(2)));
-    batch.portions = remaining;
+    const batch = batches[idx];
+    const isPlanned = Boolean(options.planned);
 
-    // 1. Loggen naar Diary via bestaande helper indien aanwezig
+    const rawDate =
+      options.dateKey ||
+      window.currentDate ||
+      window.activeDate ||
+      window.selectedDate ||
+      window.activeDiaryDate ||
+      new Date().toISOString().slice(0, 10);
+    const dateKey =
+      typeof resolveDiaryDateKey === "function" ? resolveDiaryDateKey(rawDate) : rawDate;
+
+    const rawSlot =
+      options.slotIdx !== undefined && options.slotIdx !== null && options.slotIdx !== ""
+        ? options.slotIdx
+        : options.meal;
+    const slotIdx =
+      typeof resolveDiarySlotIndex === "function"
+        ? resolveDiarySlotIndex(rawSlot)
+        : /^\d+$/.test(String(rawSlot ?? "").trim())
+          ? Number(rawSlot)
+          : 0;
+    const slotKey = String(slotIdx);
+
+    const currentPortions = Number(batch.portions) || 0;
+    if (!isPlanned && currentPortions <= 0) return;
+
+    const consumedQty = isPlanned ? 0 : Math.min(qty, currentPortions);
+    const logQty = isPlanned ? qty : consumedQty;
+    const remaining = isPlanned
+      ? currentPortions
+      : Math.max(0, Number((currentPortions - consumedQty).toFixed(2)));
+
     const m = batch.macrosPerServing || {};
-    if (typeof logRecipeServingToDiary === "function" && batch.kind === "recipe" && batch.refId && typeof appendDiaryEntryFromStock !== "function") {
-      // Fallback als je nog geen aparte stock-diary helper hebt:
-      if (typeof addFuelEntryToDiary === "function") {
-        await addFuelEntryToDiary({
-          title: `${batch.title} (${STOCK_LOCATION_LABELS[batch.location] || batch.location})`,
-          servings: qty,
-          kcal: (Number(m.kcal) || 0) * qty,
-          protein: (Number(m.protein) || 0) * qty,
-          carbs: (Number(m.carbs) || 0) * qty,
-          fat: (Number(m.fat) || 0) * qty,
-          fiber: (Number(m.fiber) || 0) * qty,
-          sourceBatchId: batch.id,
-        });
+    const locLabel =
+      (typeof STOCK_LOCATION_LABELS === "object" && STOCK_LOCATION_LABELS?.[batch.location]) ||
+      (typeof STOCK_LOC_META === "object" && STOCK_LOC_META?.[batch.location]?.label) ||
+      batch.location ||
+      "Voorraad";
+
+    const titleText = batch.title || batch.name || "Voorraaditem";
+
+    const linkedRecipe =
+      (Array.isArray(window.recipes) && window.recipes.find((r) => r && r.id === batch.refId)) ||
+      (Array.isArray(window.mealPreps) && window.mealPreps.find((r) => r && r.id === batch.refId)) ||
+      null;
+
+    const servingGrams =
+      Number(batch.servingSize) ||
+      Number(batch.gramsPerServing) ||
+      Number(linkedRecipe?.servingGrams) ||
+      Number(linkedRecipe?.gramsPerServing) ||
+      (Number(batch.totalGrams) && Number(batch.portions)
+        ? Number(batch.totalGrams) / Number(batch.portions)
+        : 0) ||
+      0;
+
+    const totalGrams = Math.round(servingGrams * logQty);
+    const isRecipeBatch = batch.kind === "recipe" || Boolean(batch.refId);
+
+    const diaryPayload = {
+      id: `diary_${Date.now()}_${Math.random().toString(36).slice(2, 6)}`,
+      dateKey,
+      slotIdx,
+      meal: slotKey,
+      planned: isPlanned,
+      status: isPlanned ? "planned" : "consumed",
+      source: "stock",
+      sourceBatchId: batch.id,
+      kind: batch.kind || "product",
+      refId: batch.refId ?? null,
+      productKey: batch.productKey ?? null,
+      title: titleText,
+      name: titleText,
+      location: batch.location || null,
+      locationLabel: locLabel,
+      servings: logQty,
+      portions: logQty,
+      isMealPrep: isRecipeBatch && totalGrams === 0,
+      grams: totalGrams,
+      amount: totalGrams || logQty,
+      servingSize: servingGrams || batch.servingSize || null,
+      servingUnit: batch.servingUnit ?? null,
+      servingLabel: batch.servingLabel ?? null,
+      kcal: (Number(m.kcal) || 0) * logQty,
+      protein: (Number(m.protein) || 0) * logQty,
+      carbs: (Number(m.carbs) || 0) * logQty,
+      fat: (Number(m.fat) || 0) * logQty,
+      fiber: (Number(m.fiber) || 0) * logQty,
+      loggedAt: new Date().toISOString(),
+    };
+
+    // 1. Loggen naar Diary (recept-helper alleen bij verbruikt, anders direct in numeriek slot)
+    let loggedViaHelper = false;
+    if (
+      !isPlanned &&
+      batch.kind === "recipe" &&
+      batch.refId &&
+      typeof window.logRecipeServingToDiary === "function"
+    ) {
+      await window.logRecipeServingToDiary(batch.refId, logQty, {
+        dateKey,
+        slotIdx,
+        meal: slotKey,
+        planned: false,
+        sourceBatchId: batch.id,
+      });
+      loggedViaHelper = true;
+    }
+
+    if (!loggedViaHelper) {
+      if (typeof getDayRecord === "function") {
+        const dayRec = getDayRecord(dateKey);
+        if (dayRec) {
+          dayRec.meals = dayRec.meals || {};
+          dayRec.meals[slotKey] = Array.isArray(dayRec.meals[slotKey])
+            ? dayRec.meals[slotKey]
+            : [];
+          dayRec.meals[slotKey].push(diaryPayload);
+        }
+      } else {
+        const udDiary = typeof getSafeUserData === "function" ? getSafeUserData() : window.userData;
+        if (udDiary && typeof udDiary === "object") {
+          udDiary.days = udDiary.days || {};
+          udDiary.days[dateKey] = udDiary.days[dateKey] || {};
+          udDiary.days[dateKey].meals = udDiary.days[dateKey].meals || {};
+          udDiary.days[dateKey].meals[slotKey] = Array.isArray(udDiary.days[dateKey].meals[slotKey])
+            ? udDiary.days[dateKey].meals[slotKey]
+            : [];
+          udDiary.days[dateKey].meals[slotKey].push(diaryPayload);
+        }
       }
     }
 
-    // 2. Batch opruimen bij 0, anders bijwerken in Firestore + userData
-    if (remaining <= 0) {
-      window.stockBatches.splice(idx, 1);
-      if (typeof deleteStockBatchFromFirestore === "function") {
-        await deleteStockBatchFromFirestore(batch.id);
+    // 2. Voorraad alleen aanpassen bij 'Onmiddellijk verbruikt'
+    if (!isPlanned) {
+      batch.portions = remaining;
+
+      if (remaining <= 0) {
+        window.stockBatches.splice(idx, 1);
+        if (typeof deleteStockBatchFromFirestore === "function") {
+          try {
+            await deleteStockBatchFromFirestore(batch.id);
+          } catch (syncErr) {
+            console.warn("deleteStockBatchFromFirestore mislukt (lokaal wel verwijderd):", syncErr);
+          }
+        }
+      } else if (typeof saveStockBatchToFirestore === "function") {
+        try {
+          await saveStockBatchToFirestore(batch);
+        } catch (syncErr) {
+          console.warn("saveStockBatchFromFirestore mislukt (lokaal wel bijgewerkt):", syncErr);
+        }
       }
-    } else if (typeof saveStockBatchToFirestore === "function") {
-      await saveStockBatchToFirestore(batch);
     }
 
-    const ud = (typeof getSafeUserData === "function") ? getSafeUserData() : null;
+    // 3. Lokale state synchroniseren, opslaan en alle views hertekenen
+    const ud = typeof getSafeUserData === "function" ? getSafeUserData() : null;
     if (ud && Array.isArray(ud.stockBatches)) {
       ud.stockBatches = window.stockBatches.slice();
     }
@@ -3703,20 +4560,283 @@ window.consumeStockBatchToDiary = async function (batchId, amount = 1) {
     if (typeof persistRecipesAndStockLocal === "function") {
       persistRecipesAndStockLocal();
     }
-    renderInventoryTab();
+    if (typeof saveUserData === "function") {
+      await saveUserData(false);
+    } else if (typeof saveUserDataLocal === "function") {
+      saveUserDataLocal();
+    }
+
+    if (typeof renderAllViews === "function") renderAllViews();
+    if (typeof renderInventoryTab === "function") renderInventoryTab();
+    if (typeof renderDiaryTab === "function") renderDiaryTab();
+    if (typeof renderDiary === "function") renderDiary();
   } catch (err) {
     console.error("consumeStockBatchToDiary failed:", err);
   }
 };
-// optionele delete-helper voor firestore
-async function deleteStockBatchFromFirestore(batchId) {
-  const uid = (typeof currentUser !== "undefined" && currentUser?.uid) ? currentUser.uid : null;
-  if (!uid || typeof db === "undefined" || !batchId) return;
-  await deleteDoc(doc(db, "users", uid, "stockBatches", batchId));
+
+const DEFAULT_MEAL_SLOTS = [
+  "Breakfast 1",
+  "Morning snack",
+  "Lunch",
+  "Afternoon snack",
+  "Dinner",
+  "Evening snack",
+];
+
+function getMealSlots() {
+  const ud = typeof getSafeUserData === "function" ? getSafeUserData() : window.userData;
+  const slots = Array.isArray(ud?.mealSlots) && ud.mealSlots.length
+    ? ud.mealSlots
+    : DEFAULT_MEAL_SLOTS;
+  return slots.map((s, i) =>
+    typeof s === "string" ? { id: `slot_${i}`, name: s } : { id: s.id || `slot_${i}`, name: s.name || `Slot ${i + 1}` }
+  );
+}
+
+function renderCustomMealSlotsSettings() {
+  const listEl =
+  document.getElementById("sortableMealSlotsList") ||
+  document.getElementById("customMealSlotsList");
+if (!listEl) return;
+  const slots = getMealSlots();
+
+  listEl.innerHTML = slots.map((slot, idx) => `
+    <div
+      draggable="true"
+      data-slot-idx="${idx}"
+      ondragstart="window._dragMealSlotIdx = ${idx}"
+      ondragover="event.preventDefault()"
+      ondrop="moveMealSlot(window._dragMealSlotIdx, ${idx})"
+      class="flex items-center gap-2 rounded-xl border border-slate-200 bg-white px-3 py-2"
+    >
+      <span class="cursor-grab text-slate-400 select-none" title="Versleep">⠿</span>
+      <input
+        type="text"
+        value="${escapeHtml(slot.name)}"
+        onchange="renameMealSlot(${idx}, this.value)"
+        class="flex-1 min-w-0 text-sm font-semibold text-slate-800 bg-transparent focus:outline-none focus:ring-1 focus:ring-teal-500 rounded px-1"
+      />
+      <button type="button" onclick="moveMealSlot(${idx}, ${idx - 1})" ${idx === 0 ? "disabled" : ""}
+        class="w-7 h-7 rounded-lg border border-slate-200 text-xs disabled:opacity-30">↑</button>
+      <button type="button" onclick="moveMealSlot(${idx}, ${idx + 1})" ${idx === slots.length - 1 ? "disabled" : ""}
+        class="w-7 h-7 rounded-lg border border-slate-200 text-xs disabled:opacity-30">↓</button>
+      <button type="button" onclick="removeMealSlot(${idx})" ${slots.length <= 1 ? "disabled" : ""}
+        class="w-7 h-7 rounded-lg border border-rose-200 text-rose-500 text-xs hover:bg-rose-50 disabled:opacity-30">✕</button>
+    </div>
+  `).join("");
+}
+
+function escapeMealSlotHtml(value) {
+  if (typeof escapeHtml === "function") return escapeHtml(String(value ?? ""));
+  return String(value ?? "")
+    .replace(/&/g, "&amp;")
+    .replace(/</g, "&lt;")
+    .replace(/>/g, "&gt;")
+    .replace(/"/g, "&quot;");
+}
+
+function getActiveMealSlotsForSelect() {
+  const ud =
+    (typeof userData !== "undefined" && userData && typeof userData === "object"
+      ? userData
+      : null) ||
+    (typeof getSafeUserData === "function" ? getSafeUserData() : null) ||
+    window.userData;
+
+  if (Array.isArray(ud?.mealSlots) && ud.mealSlots.length) {
+    return ud.mealSlots.map((slot, idx) =>
+      typeof slot === "string"
+        ? { id: `slot_${idx}`, name: slot }
+        : { id: slot?.id || `slot_${idx}`, name: slot?.name || `Slot ${idx + 1}` }
+    );
+  }
+
+  if (typeof getMealSlots === "function") {
+    return getMealSlots();
+  }
+
+  const domItems = Array.from(
+    document.querySelectorAll("#sortableMealSlotsList input, #sortableMealSlotsList [data-slot-name]")
+  );
+  if (domItems.length) {
+    return domItems.map((el, idx) => ({
+      id: `slot_${idx}`,
+      name: (el.value || el.dataset.slotName || `Slot ${idx + 1}`).trim(),
+    }));
+  }
+
+  return [
+    { id: "slot_0", name: "Breakfast 1" },
+    { id: "slot_1", name: "Morning snack" },
+    { id: "slot_2", name: "Lunch" },
+    { id: "slot_3", name: "Afternoon snack" },
+    { id: "slot_4", name: "Dinner" },
+    { id: "slot_5", name: "Evening snack" },
+  ];
+}
+
+function populateConsumeStockMealSelect(preferredSlotIdx) {
+  const sel = document.getElementById("consumeStockMeal");
+  if (!sel) return;
+
+  const slots = getActiveMealSlotsForSelect();
+  if (!slots.length) return;
+
+  const prevVal = sel.value;
+  sel.innerHTML = slots
+    .map((slot, idx) => `<option value="${idx}">${escapeMealSlotHtml(slot.name)}</option>`)
+    .join("");
+
+  const fallbackIdx =
+    typeof activeMealSlotIndex === "number" && activeMealSlotIndex >= 0
+      ? activeMealSlotIndex
+      : 0;
+
+  let targetIdx = fallbackIdx;
+  if (preferredSlotIdx !== undefined && preferredSlotIdx !== null && preferredSlotIdx !== "") {
+    const parsed = Number(preferredSlotIdx);
+    if (Number.isInteger(parsed) && parsed >= 0 && parsed < slots.length) targetIdx = parsed;
+  } else if (/^\d+$/.test(String(prevVal))) {
+    const parsed = Number(prevVal);
+    if (parsed >= 0 && parsed < slots.length) targetIdx = parsed;
+  }
+
+  sel.value = String(targetIdx);
 }
 
 
-window.activeStockLocation = window.activeStockLocation || "freezer";
+
+async function persistMealSlotsAndRefresh(slots) {
+  const ud =
+    (typeof getSafeUserData === "function" ? getSafeUserData() : null) ||
+    (typeof userData !== "undefined" ? userData : window.userData);
+
+  if (ud && typeof ud === "object") {
+    ud.mealSlots = Array.isArray(slots) ? slots : [];
+  }
+
+  if (typeof saveUserData === "function") {
+    await saveUserData(false);
+  }
+
+  if (typeof renderCustomMealSlotsSettings === "function") {
+    renderCustomMealSlotsSettings();
+  }
+
+  if (typeof populateConsumeStockMealSelect === "function") {
+    populateConsumeStockMealSelect();
+  } else if (typeof window.populateConsumeStockMealSelect === "function") {
+    window.populateConsumeStockMealSelect();
+  }
+
+  if (typeof renderAllViews === "function") {
+    renderAllViews();
+  }
+}
+
+window.addNewMealSlotRow = async function () {
+  const slots = getMealSlots();
+  slots.push({ id: `slot_${Date.now()}`, name: `Maaltijd ${slots.length + 1}` });
+  await persistMealSlotsAndRefresh(slots);
+};
+
+window.renameMealSlot = async function (idx, name) {
+  const slots = getMealSlots();
+  if (!slots[idx]) return;
+  slots[idx].name = String(name || "").trim() || `Slot ${idx + 1}`;
+  await persistMealSlotsAndRefresh(slots);
+};
+
+window.moveMealSlot = async function (fromIdx, toIdx) {
+  const slots = getMealSlots();
+  if (fromIdx == null || toIdx < 0 || toIdx >= slots.length || fromIdx === toIdx) return;
+  const [moved] = slots.splice(fromIdx, 1);
+  slots.splice(toIdx, 0, moved);
+  await persistMealSlotsAndRefresh(slots);
+};
+
+window.removeMealSlot = async function (idx) {
+  const slots = getMealSlots();
+  if (slots.length <= 1 || !slots[idx]) return;
+  slots.splice(idx, 1);
+  await persistMealSlotsAndRefresh(slots);
+};
+
+function resolveDiarySlotIndex(mealValue) {
+  if (mealValue === "" || mealValue === null || mealValue === undefined) {
+    return typeof activeMealSlotIndex === "number" ? activeMealSlotIndex : 0;
+  }
+  if (/^\d+$/.test(String(mealValue).trim())) {
+    return Number(mealValue);
+  }
+  const mapped = MEAL_KEY_TO_SLOT[String(mealValue).toLowerCase()];
+  if (typeof mapped === "number") return mapped;
+  return typeof activeMealSlotIndex === "number" ? activeMealSlotIndex : 0;
+}
+
+function resolveDiaryDateKey(dateValue) {
+  if (dateValue) return String(dateValue);
+  if (typeof selectedDate === "string" && selectedDate) return selectedDate;
+  return (
+    window.currentDate ||
+    window.activeDate ||
+    window.selectedDate ||
+    new Date().toISOString().slice(0, 10)
+  );
+}
+
+async function safeDeleteStockBatchFromFirestore(batchId) {
+  if (typeof deleteStockBatchFromFirestore !== "function") return;
+  try {
+    await deleteStockBatchFromFirestore(batchId);
+  } catch (err) {
+    console.warn("Firestore batch delete overgeslagen/mislukt:", err);
+  }
+}
+
+async function safeSaveStockBatchToFirestore(batch) {
+  if (typeof saveStockBatchToFirestore !== "function") return;
+  try {
+    await saveStockBatchToFirestore(batch);
+  } catch (err) {
+    console.warn("Firestore batch save overgeslagen/mislukt:", err);
+  }
+}
+
+// optionele delete-helper voor firestore
+async function deleteStockBatchFromFirestore(batchId) {
+  const uid =
+    window.currentUser?.uid ||
+    window.auth?.currentUser?.uid ||
+    window.dbUserId ||
+    null;
+  const db = window.db || window.firestoreDb || null;
+  if (!uid || !db || !batchId) return;
+
+  const deleteDocFn =
+    typeof deleteDoc === "function"
+      ? deleteDoc
+      : window.firestoreDeleteDoc || window.fs?.deleteDoc || null;
+
+  const docFn =
+    typeof doc === "function"
+      ? doc
+      : window.firestoreDoc || window.fs?.doc || null;
+
+  if (typeof deleteDocFn === "function" && typeof docFn === "function") {
+    const ref = docFn(db, "users", uid, "stockBatches", String(batchId));
+    await deleteDocFn(ref);
+    return;
+  }
+
+  // Fallback als je een eigen REST/Firestore-helper of compat-db gebruikt
+  if (typeof db.collection === "function") {
+    await db.collection("users").doc(uid).collection("stockBatches").doc(String(batchId)).delete();
+  }
+}
+
+window.activeStockLocation = window.activeStockLocation || "all";
 
 const STOCK_LOC_META = {
   fridge: { label: "Koelkast", icon: "🧊" },
@@ -3749,6 +4869,7 @@ window.setStockLocationFilter = function (loc) {
       : "stock-loc-pill px-3.5 py-1.5 rounded-full text-xs font-bold bg-slate-100 text-slate-600 shrink-0";
   });
   renderInventoryTab();
+  
 };
 
 window.adjustStockBatchPortions = async function (batchId, delta) {
@@ -3830,11 +4951,23 @@ window.renderInventoryTab = function () {
     const exp = getStockExpiryMeta(b.expiryDate);
     const prodShort = formatShortDayMonth(b.productionDate);
     const expShort = b.expiryDate ? formatShortDayMonth(b.expiryDate) : "--/--";
+    const batchIdEsc = escapeHtml(String(b.id));
 
     return `
       <article class="bg-white rounded-2xl px-4 py-3 border border-slate-200 space-y-2.5">
-        <h3 class="text-sm font-bold text-slate-900 leading-snug">${escapeHtml(b.title || "Batch")}</h3>
-       <div class="flex items-center justify-between gap-3 flex-wrap sm:flex-nowrap">
+        <div class="flex items-start justify-between gap-3">
+          <h3 class="text-sm font-bold text-slate-900 leading-snug min-w-0">${escapeHtml(b.title || "Batch")}</h3>
+          <button
+            type="button"
+            onclick="window.openConsumeStockModal('${batchIdEsc}')"
+            title="Verbruik 1 portie en log in Diary"
+            class="px-2.5 py-1 rounded-xl bg-teal-600 text-white text-[11px] font-extrabold hover:bg-teal-700 transition shrink-0"
+          >
+            + Diary
+          </button>
+        </div>
+
+        <div class="flex items-center justify-between gap-3 flex-wrap sm:flex-nowrap">
           <div class="flex items-center gap-2 text-xs text-slate-500 tabular-nums shrink-0 whitespace-nowrap">
             <span title="${escapeHtml(meta.label)}">${meta.icon}</span>
             <span>·</span>
@@ -3847,22 +4980,22 @@ window.renderInventoryTab = function () {
 
           <div class="flex items-center gap-1.5 shrink-0 ml-auto">
             <div class="inline-flex items-center rounded-xl border border-slate-200 bg-white overflow-hidden tabular-nums">
-              <button type="button" onclick="adjustStockBatchPortions('${escapeHtml(b.id)}', -1)"
-                title="1 portie naar Diary loggen"
+              <button type="button" onclick="adjustStockBatchPortions('${batchIdEsc}', -1)"
+                title="1 portie verminderen"
                 class="w-8 h-8 text-slate-700 hover:bg-slate-50 font-bold">−</button>
               <span class="min-w-[2.5rem] text-center text-xs font-extrabold text-slate-900 px-1.5">
                 ${Number(b.portions)}
               </span>
-              <button type="button" onclick="adjustStockBatchPortions('${escapeHtml(b.id)}', 1)"
+              <button type="button" onclick="adjustStockBatchPortions('${batchIdEsc}', 1)"
                 title="1 portie toevoegen"
                 class="w-8 h-8 text-slate-700 hover:bg-slate-50 font-bold">+</button>
             </div>
-            <button type="button" onclick="openEditStockBatchModal('${escapeHtml(b.id)}')"
+            <button type="button" onclick="openEditStockBatchModal('${batchIdEsc}')"
               title="Batch bewerken"
               class="w-9 h-9 rounded-xl border border-slate-200 text-slate-500 hover:text-teal-700 hover:border-teal-200 flex items-center justify-center">
               ✏️
             </button>
-            <button type="button" onclick="deleteStockBatch('${escapeHtml(b.id)}')"
+            <button type="button" onclick="deleteStockBatch('${batchIdEsc}')"
               title="Batch verwijderen"
               class="w-9 h-9 rounded-xl border border-slate-200 text-slate-500 hover:text-rose-600 hover:border-rose-200 flex items-center justify-center">
               🗑️
@@ -3922,8 +5055,18 @@ window.setAddStockSource = function (source) {
 window.syncAddStockDefaults = function () {
   if (window._addStockSource !== "product") return;
   const prodSel = document.getElementById("addStockProductSelect");
-  const products = getAvailableProductsForStock();
-  const chosen = products.find((p, i) => String(p.id ?? i) === String(prodSel?.value));
+  const selectedVal = String(prodSel?.value || "");
+
+  const catalog = typeof window.getCatalogProductsForStock === "function"
+    ? window.getCatalogProductsForStock()
+    : { all: [] };
+
+  const chosen =
+    catalog.all.find((p) => p.key === selectedVal || String(p.id) === selectedVal) ||
+    (typeof getAvailableProductsForStock === "function"
+      ? getAvailableProductsForStock().find((p, i) => String(p.id ?? i) === selectedVal)
+      : null);
+
   if (!chosen) return;
 
   const setNum = (id, v) => {
@@ -3934,6 +5077,18 @@ window.syncAddStockDefaults = function () {
   setNum("addStockProtein", chosen.protein ?? chosen.proteins ?? 0);
   setNum("addStockCarbs", chosen.carbs ?? chosen.carbohydrates ?? 0);
   setNum("addStockFat", chosen.fat ?? chosen.fats ?? 0);
+
+  const hintEl = document.getElementById("addStockProductServingHint");
+  const qtyLabel = document.getElementById("addStockPortionsLabel");
+  const servingLabel = chosen.servingLabel || "1 portie";
+
+  if (hintEl) {
+    const scopeLabel = chosen.scope === "personal" ? "Persoonlijk" : "Globaal / catalogus";
+    hintEl.textContent = `${scopeLabel} · Standaard portie: ${servingLabel}`;
+  }
+  if (qtyLabel) {
+    qtyLabel.textContent = `Aantal (${servingLabel})`;
+  }
 };
 
 window.openAddStockModal = function () {
@@ -4053,21 +5208,47 @@ window.saveNewStockFromModal = async function (event) {
         expiryDate,
         macrosPerServing,
       };
-    } else {
+} else {
       const prodSel = document.getElementById("addStockProductSelect");
-      const products = getAvailableProductsForStock();
-      const chosen = products.find((p, i) => String(p.id ?? i) === String(prodSel?.value));
+      const selectedVal = String(prodSel?.value || "");
+
+      const catalog = typeof window.getCatalogProductsForStock === "function"
+        ? window.getCatalogProductsForStock()
+        : { all: [] };
+
+      const chosen =
+        catalog.all.find((p) => p.key === selectedVal || String(p.id) === selectedVal) ||
+        (typeof getAvailableProductsForStock === "function"
+          ? getAvailableProductsForStock().find((p, i) => String(p.id ?? i) === selectedVal)
+          : null);
+
       const title = chosen?.name || chosen?.title || "Product";
+      const rawAmt = chosen?.servingAmount ?? chosen?.servingSize ?? 1;
+      const rawUnit = chosen?.servingUnit ?? "portie";
+      const normalized = typeof normalizeServingUnitAndAmount === "function"
+        ? normalizeServingUnitAndAmount(rawAmt, rawUnit, chosen?.servingGrams)
+        : {
+            amount: Number(rawAmt) || 1,
+            unit: String(rawUnit || "portie").toLowerCase() === "mg" ? "g" : String(rawUnit || "portie"),
+          };
+
+      const servingUnit = normalized.unit === "mg" ? "g" : normalized.unit;
+      const servingSize = normalized.amount;
+      const servingLabel = chosen?.servingLabel || `${servingSize} ${servingUnit}`;
 
       batch = {
         id: `batch_${Date.now()}_${Math.random().toString(36).slice(2, 6)}`,
         kind: "product",
         refId: chosen?.id ?? null,
+        productKey: chosen?.key ?? null,
         title,
         location,
         portions,
         productionDate,
         expiryDate,
+        servingSize,
+        servingUnit,
+        servingLabel,
         macrosPerServing: {
           kcal: Number(document.getElementById("addStockKcal")?.value) || 0,
           protein: Number(document.getElementById("addStockProtein")?.value) || 0,
@@ -4173,6 +5354,17 @@ window.openSettingsModal = function (focusSection = null) {
   if (focusSection === "dashboard") {
     document.getElementById("settingsDashboardSection")?.scrollIntoView({ behavior: "smooth" });
   }
+const _origOpenModal = window.openModal;
+if (typeof _origOpenModal === "function" && !window._mealSlotsOpenModalHooked) {
+  window._mealSlotsOpenModalHooked = true;
+  window.openModal = function (id, ...args) {
+    const res = _origOpenModal.apply(this, [id, ...args]);
+    if (id === "settingsModal" && typeof renderCustomMealSlotsSettings === "function") {
+      renderCustomMealSlotsSettings();
+    }
+    return res;
+  };
+}
 };
 
 function renderSortableDashboardWidgetsList(widgetLabels, checkedMap) {
@@ -4321,14 +5513,14 @@ window.handleSlotDragEnd = function (e) {
 let touchDragIdx = null;
 let touchTargetIdx = null;
 
-window.handleTouchStart = function (e, idx) {
+window.ontouchstart = function (e, idx) {
   touchDragIdx = idx;
   touchTargetIdx = idx;
   const row = e.currentTarget.closest(".slot-drag-row");
   if (row) row.classList.add("dragging-slot");
 };
 
-window.handleTouchMove = function (e) {
+window.ontouchmove = function (e) {
   if (touchDragIdx === null) return;
   e.preventDefault();
   const touch = e.touches[0];
@@ -4370,11 +5562,13 @@ function reorderMealSlotsAndMeals(fromIdx, toIdx) {
   });
 }
 
-window.moveMealSlot = function (idx, dir) {
-  const target = idx + dir;
-  if (target < 0 || target >= userData.mealSlots.length) return;
-  reorderMealSlotsAndMeals(idx, target);
-  renderSortableMealSlots();
+window.moveMealSlot = async function (fromIdx, toIdx) {
+  const slots = getMealSlots();
+  window._dragMealSlotIdx = null;
+  if (fromIdx == null || toIdx < 0 || toIdx >= slots.length || fromIdx === toIdx) return;
+  const [moved] = slots.splice(fromIdx, 1);
+  slots.splice(toIdx, 0, moved);
+  await persistMealSlotsAndRefresh(slots);
 };
 
 window.renameMealSlot = function (idx, val) {
@@ -6788,20 +7982,65 @@ window.exportJsonBackup = function () {
 };
 
 window.importJsonBackup = async function (event) {
-  const file = event.target.files?.[0];
+  const input = event?.target;
+  const file = input?.files?.[0];
   if (!file) return;
-  const text = await file.text();
-  const parsed = JSON.parse(text);
-  if (parsed.userData) {
-    userData = migrateUserData(parsed.userData);
-    await saveUserData(true);
-  }
-  if (Array.isArray(parsed.customProducts)) {
-    for (const p of parsed.customProducts) {
-      await saveProductToSharedCloud({ ...p, category: normalizeCategory(p.category) });
+
+  try {
+    const text = await file.text();
+    const parsed = safeJsonParse(text);
+
+    if (!parsed || typeof parsed !== "object") {
+      throw new Error("Ongeldig JSON-bestand.");
     }
+
+    // 1. UserData importeren & migreren (met window.userData sync)
+    if (parsed.userData && typeof parsed.userData === "object") {
+      applyMigratedUserData(parsed.userData);
+
+      // Taal ook direct mee-synchroniseren indien aanwezig in backup
+      if (userData.lang === "nl" || userData.lang === "en") {
+        currentLang = userData.lang;
+        safeSetStorage("empulse_lang", currentLang);
+        if (typeof applyStaticTranslations === "function") {
+          applyStaticTranslations();
+        }
+      }
+
+      await saveUserData(true);
+    }
+
+    // 2. Custom producten importeren (ondersteunt zowel array als object)
+    const customList = Array.isArray(parsed.customProducts)
+      ? parsed.customProducts
+      : (parsed.customProducts && typeof parsed.customProducts === "object"
+          ? Object.values(parsed.customProducts)
+          : []);
+
+    if (customList.length > 0 && typeof saveProductToSharedCloud === "function") {
+      for (const p of customList) {
+        if (!p || typeof p !== "object") continue;
+        const category = typeof normalizeCategory === "function"
+          ? normalizeCategory(p.category)
+          : p.category;
+        await saveProductToSharedCloud({ ...p, category });
+      }
+    }
+
+    if (typeof renderAllViews === "function") {
+      renderAllViews();
+    }
+  } catch (err) {
+    console.error("JSON-import mislukt:", err);
+    if (typeof showToast === "function") {
+      showToast("Import mislukt: controleer het JSON-bestand.", "error");
+    } else {
+      alert("Import mislukt: controleer of het een geldig JSON-backupbestand is.");
+    }
+  } finally {
+    // Input leegmaken zodat je eventueel hetzelfde bestand opnieuw kunt kiezen
+    if (input) input.value = "";
   }
-  renderAllViews();
 };
 
 window.closeModal = function (id) {
@@ -7479,6 +8718,116 @@ window.saveEditedStockBatch = async function (event) {
   } catch (err) {
     console.error("saveEditedStockBatch failed:", err);
   }
+};
+function normalizeServingUnitAndAmount(rawAmount, rawUnit, fallbackGrams) {
+  const num = Number(rawAmount);
+  let amount = Number.isFinite(num) && num > 0 ? num : (Number(fallbackGrams) || 1);
+  const unitClean = String(rawUnit || (fallbackGrams ? "g" : "portie"))
+    .trim()
+    .toLowerCase();
+
+  if (unitClean === "mg") {
+    return { amount: amount / 1000, unit: "g" };
+  }
+  if (unitClean === "kg") {
+    return { amount: amount * 1000, unit: "g" };
+  }
+  if (unitClean === "gr" || unitClean === "gram" || unitClean === "grams" || unitClean === "g") {
+    return { amount, unit: "g" };
+  }
+  if (unitClean === "l" || unitClean === "liter" || unitClean === "litre") {
+    return { amount: amount * 1000, unit: "ml" };
+  }
+  if (unitClean === "ml") {
+    return { amount, unit: "ml" };
+  }
+
+  return { amount, unit: rawUnit ? String(rawUnit).trim() : "portie" };
+}
+
+window.getCatalogProductsForStock = function () {
+  const ud = typeof getSafeUserData === "function" ? getSafeUserData() : null;
+
+  let v4Custom = [];
+  try {
+    const uid = window.currentUser?.uid || window.auth?.currentUser?.uid || "";
+    const key =
+      (uid && localStorage.getItem(`empulse_v4_${uid}`) ? `empulse_v4_${uid}` : null) ||
+      Object.keys(localStorage).find((k) => k.startsWith("empulse_v4_"));
+    if (key) {
+      const parsed = JSON.parse(localStorage.getItem(key) || "{}");
+      if (Array.isArray(parsed.customProducts)) {
+        v4Custom = parsed.customProducts;
+      } else if (parsed.customProducts && typeof parsed.customProducts === "object") {
+        v4Custom = Object.values(parsed.customProducts);
+      }
+    }
+  } catch (_) {}
+
+  const mapItems = window.productsMap ? Array.from(window.productsMap.values()) : [];
+
+  const personalRaw = [
+    ...mapItems.filter((p) => p?.scope === "private" || p?.scope === "personal"),
+    ...(Array.isArray(window.personalProducts) ? window.personalProducts : []),
+    ...(Array.isArray(ud?.customProducts) ? ud.customProducts : []),
+    ...v4Custom,
+  ];
+
+  const globalRaw = [
+    ...mapItems.filter((p) => p?.scope !== "private" && p?.scope !== "personal"),
+    ...(Array.isArray(window.sharedProducts) ? window.sharedProducts : []),
+    ...(Array.isArray(window.globalProducts) ? window.globalProducts : []),
+  ];
+
+  const seen = new Set();
+  const normalize = (item, scope, idx) => {
+    if (!item || typeof item !== "object") return null;
+    const name = String(item.name || item.title || item.label || item.productName || "").trim();
+    if (!name) return null;
+
+    const rawId = item.id ?? item.productId ?? item.code ?? `${name}_${idx}`;
+    const key = `${scope}:${String(rawId)}`;
+    if (seen.has(key)) return null;
+    seen.add(key);
+
+    const rawAmt =
+      item.servingSize ?? item.servingAmount ?? item.portionSize ?? item.servingGrams ?? 1;
+    const rawUnit =
+      item.servingUnit ?? item.portionUnit ?? item.unit ?? (item.servingGrams ? "g" : "portie");
+    const { amount: servingAmount, unit: servingUnit } = normalizeServingUnitAndAmount(
+      rawAmt,
+      rawUnit,
+      item.servingGrams
+    );
+
+    const formattedAmt = Number.isInteger(servingAmount)
+      ? String(servingAmount)
+      : String(Number(servingAmount.toFixed(2)));
+    const servingLabel = String(
+      item.servingLabel ?? item.portionLabel ?? `${formattedAmt} ${servingUnit}`
+    ).trim();
+
+    return {
+      key,
+      id: item.id ?? rawId,
+      scope,
+      name,
+      kcal: Number(item.kcal ?? item.calories ?? item.servingKcal ?? 0) || 0,
+      protein: Number(item.protein ?? item.proteins ?? item.servingProtein ?? 0) || 0,
+      carbs: Number(item.carbs ?? item.carbohydrates ?? item.servingCarbs ?? 0) || 0,
+      fat: Number(item.fat ?? item.fats ?? item.servingFat ?? 0) || 0,
+      fiber: Number(item.fiber ?? item.fibers ?? item.servingFiber ?? 0) || 0,
+      servingAmount,
+      servingUnit,
+      servingLabel,
+    };
+  };
+
+  const byName = (a, b) => a.name.localeCompare(b.name, "nl");
+  const personal = personalRaw.map((p, i) => normalize(p, "personal", i)).filter(Boolean).sort(byName);
+  const global = globalRaw.map((p, i) => normalize(p, "global", i)).filter(Boolean).sort(byName);
+
+  return { personal, global, all: [...personal, ...global] };
 };
 
 window.getCatalogProductsForStock = function () {

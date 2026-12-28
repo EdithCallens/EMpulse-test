@@ -170,3 +170,7 @@ body.emp-v2027-shell-active {
   padding: 0;
   margin: 0;
 }
+
+[id^="bar"][id$="Planned"] {
+  background-color: rgba(13, 148, 136, 0.28);
+}
