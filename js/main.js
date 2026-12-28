@@ -5,12 +5,14 @@ import {
   doc, getDoc, setDoc, collection, getDocs
 } from "./config/firebase.js";
 
-import {
-  I18N, CATEGORY_TRANSLATIONS, getCategoryLabel, normalizeCategory
-} from "./data/i18n.js";
+import { I18N, CATEGORY_TRANSLATIONS } from "./data/i18n.js";
 
 import {
-  EXCEL_PRODUCTS_286, ALL_DEFAULT_PRODUCTS
+  EXCEL_PRODUCTS_286,
+  ALL_DEFAULT_PRODUCTS,
+  PRODUCT_CATEGORIES_2027,
+  getCategoryLabel,
+  normalizeCategory,
 } from "./data/products.js";
 
 import {
@@ -18,7 +20,198 @@ import {
   normalizeExerciseCategory, normalizeExerciseType
 } from "./data/exercises.js";
 
+import {
+  USER_ROLES,
+  normalizeUserRole,
+  getCurrentUserRole,
+  hasRole,
+  canUseFeature,
+  getRoleLimit,
+  loadVersionConfig
+} from "./config/featureFlags.js";
+
+import { functions, httpsCallable } from "./config/firebase.js";
+
+const FORBIDDEN_IMPORT_KEYS = new Set([
+  "role",
+  "roles",
+  "customClaims",
+  "claims",
+  "isAdmin",
+  "admin"
+]);
+
+function stripRoleFields(value, depth = 0) {
+  if (!value || typeof value !== "object" || depth > 8) return value;
+
+  if (Array.isArray(value)) {
+    return value.map((item) => stripRoleFields(item, depth + 1));
+  }
+
+  const cleaned = {};
+  for (const [key, val] of Object.entries(value)) {
+    if (FORBIDDEN_IMPORT_KEYS.has(key)) continue;
+    cleaned[key] = stripRoleFields(val, depth + 1);
+  }
+  return cleaned;
+}
+
+function sanitizeImportedBackup(rawPayload) {
+  if (!rawPayload || typeof rawPayload !== "object") {
+    return { data: rawPayload, strippedRole: false };
+  }
+
+  const hadRoleField = Boolean(
+    rawPayload.role ||
+      rawPayload.roles ||
+      rawPayload.customClaims ||
+      rawPayload.claims ||
+      (rawPayload.profile &&
+        typeof rawPayload.profile === "object" &&
+        "role" in rawPayload.profile)
+  );
+
+  const cloned =
+    typeof structuredClone === "function"
+      ? structuredClone(rawPayload)
+      : JSON.parse(JSON.stringify(rawPayload));
+
+  const sanitized = stripRoleFields(cloned);
+
+  // Bescherm ook eventuele state/user-subobjecten in oudere exports
+  if (sanitized.profile && typeof sanitized.profile === "object") {
+    delete sanitized.profile.role;
+  }
+  if (sanitized.user && typeof sanitized.user === "object") {
+    delete sanitized.user.role;
+  }
+
+  return { data: sanitized, strippedRole: hadRoleField };
+}
+
+
 // ==================== 4. APP STATE ====================
+const MONTHS_NL = ["JAN", "FEB", "MRT", "APR", "MEI", "JUN", "JUL", "AUG", "SEP", "OKT", "NOV", "DEC"];
+const MONTHS_EN = ["JAN", "FEB", "MAR", "APR", "MAY", "JUN", "JUL", "AUG", "SEP", "OCT", "NOV", "DEC"];
+
+// Tijdelijke brug tussen 2027-tabs en bestaande tabs in main.js
+const V2027_TAB_TO_LEGACY = {
+  pulse: "dashboard",
+  fitness: "sport",
+  fuel: "diary",
+  facts: "body",
+  focus: "progress",
+  friends: "friends"
+};
+
+const setUserRoleFn = httpsCallable(functions, "setUserRole");
+
+async function assignUserRole({ targetEmail, targetUid, newRole, reason = "" }) {
+  const res = await setUserRoleFn({ targetEmail, targetUid, newRole, reason });
+  // Als de admin zijn eigen rol aanpaste, meteen het token verversen:
+  if (typeof refreshUserClaims === "function" && res.data?.targetUid === auth.currentUser?.uid) {
+    await refreshUserClaims();
+    if (typeof renderProfileRoleBadge === "function") renderProfileRoleBadge();
+  }
+  return res.data;
+}
+
+function formatCompactDate(isoDate, lang = "nl") {
+  const [y, m, d] = String(isoDate || "").split("-").map(Number);
+  if (!y || !m || !d) return "";
+  const months = lang === "en" ? MONTHS_EN : MONTHS_NL;
+  return `${String(d).padStart(2, "0")} ${months[m - 1]} ${y}`;
+}
+
+function shiftIsoDate(isoDate, deltaDays) {
+  const [y, m, d] = String(isoDate || "").split("-").map(Number);
+  const dt = new Date(Date.UTC(y, (m || 1) - 1, (d || 1) + deltaDays));
+  return dt.toISOString().slice(0, 10);
+}
+
+function syncV2027ShellUI() {
+  const label = document.getElementById("empDateLabel");
+  if (label) label.textContent = formatCompactDate(selectedDate, currentLang);
+
+  const picker = document.getElementById("empDatePicker");
+  if (picker && picker.value !== selectedDate) {
+    picker.value = selectedDate;
+  }
+
+  const initialsEl = document.getElementById("empProfileInitials");
+  if (initialsEl && currentUser?.displayName) {
+    const parts = currentUser.displayName.trim().split(/\s+/);
+    initialsEl.textContent = ((parts[0]?.[0] || "") + (parts[1]?.[0] || "")).toUpperCase() || "U";
+  }
+}
+
+async function initV2027Shell({ switchTabFn, renderAllFn, openSettingsFn, openProfileFn } = {}) {
+  const cfg = await loadVersionConfig();
+  const topbar = document.getElementById("empTopbar");
+  const bottomNav = document.getElementById("empBottomNav");
+
+  if (!cfg.features.v2027Shell || !topbar || !bottomNav) return cfg;
+
+  document.body.classList.add("emp-v2027-shell-active");
+  topbar.classList.remove("hidden");
+  bottomNav.classList.remove("hidden");
+
+  const applyDateChange = (delta) => {
+    selectedDate = shiftIsoDate(selectedDate, delta);
+    syncV2027ShellUI();
+    renderAllFn?.();
+  };
+
+  document.getElementById("empPrevDayBtn")?.addEventListener("click", () => applyDateChange(-1));
+  document.getElementById("empNextDayBtn")?.addEventListener("click", () => applyDateChange(1));
+  document.getElementById("empLogoBtn")?.addEventListener("click", () => activateTab("pulse"));
+  document.getElementById("empSettingsBtn")?.addEventListener("click", () => openSettingsFn?.());
+  document.getElementById("empProfileBtn")?.addEventListener("click", () => openProfileFn?.());
+
+  const dateLabelBtn = document.getElementById("empDateLabel");
+  const datePicker = document.getElementById("empDatePicker");
+
+  if (dateLabelBtn && datePicker) {
+    dateLabelBtn.addEventListener("click", () => {
+      datePicker.value = selectedDate;
+      if (typeof datePicker.showPicker === "function") {
+        datePicker.showPicker();
+      } else {
+        datePicker.focus();
+        datePicker.click();
+      }
+    });
+
+    datePicker.addEventListener("change", (e) => {
+      const val = e.target.value;
+      if (!val) return;
+      if (typeof window.selectDate === "function") {
+        window.selectDate(val);
+      } else {
+        selectedDate = val;
+        syncV2027ShellUI();
+        renderAllFn?.();
+      }
+    });
+  }
+
+  const activateTab = (v2027Tab) => {
+    activeTab = v2027Tab;
+    bottomNav.querySelectorAll("[data-emp-tab]").forEach((btn) => {
+      btn.setAttribute("aria-selected", String(btn.getAttribute("data-emp-tab") === v2027Tab));
+    });
+    const legacyTab = V2027_TAB_TO_LEGACY[v2027Tab] || v2027Tab;
+    switchTabFn?.(legacyTab);
+  };
+
+  bottomNav.querySelectorAll("[data-emp-tab]").forEach((btn) => {
+    btn.addEventListener("click", () => activateTab(btn.getAttribute("data-emp-tab")));
+  });
+
+  syncV2027ShellUI();
+  return cfg;
+}
+
 let currentLang = localStorage.getItem("empulse_lang") || "nl";
 let currentUser = null;
 let activeTab = "dashboard";
@@ -106,6 +299,8 @@ let userData = {
   dashboardWidgets: { ...DEFAULT_DASHBOARD_WIDGETS },
   dashboardWidgetOrder: [...DEFAULT_WIDGET_ORDER]
 };
+window.userData = userData;
+window.getSafeUserData = () => userData;
 
 // 1. In je standaard userData-object:
 const DEFAULT_CHALLENGES = [
@@ -174,9 +369,70 @@ async function initApp() {
       await loadCloudUserData(user);
       await loadSharedProductsFromCloud();
       await loadSharedExercisesFromCloud();
+
+      // Exposeer gedeelde & persoonlijke producten voor de Voorraad-modal
+      if (typeof sharedProducts !== "undefined" && Array.isArray(sharedProducts)) {
+        window.sharedProducts = sharedProducts;
+      }
+      const ud = typeof getSafeUserData === "function" ? getSafeUserData() : null;
+      if (ud && Array.isArray(ud.customProducts)) {
+        window.personalProducts = ud.customProducts;
+      }
+
+      // Recepten & voorraadbatches laden uit Firestore (met lokale fallback)
+      try {
+        if (typeof loadRecipesAndStockFromFirestore === "function") {
+          await loadRecipesAndStockFromFirestore(user.uid);
+        } else if (typeof hydrateRecipesAndStock === "function") {
+          hydrateRecipesAndStock();
+        }
+      } catch (err) {
+        console.warn("Firestore recipes/stock load failed, falling back to localStorage:", err);
+        if (typeof hydrateRecipesAndStock === "function") {
+          hydrateRecipesAndStock();
+        }
+      }
+
       enterMainApp();
+
+      // Zorg dat de 'Alles'-pill in Voorraad meteen actief is
+      if (typeof window.setStockLocationFilter === "function") {
+        window.setStockLocationFilter(window.activeStockLocation || "all");
+      }
+
+      // Maaltijdsloten (instellingen + voorraad-dropdown) direct vullen na cloud-load
+      if (typeof renderCustomMealSlotsSettings === "function") {
+        renderCustomMealSlotsSettings();
+      }
+      if (typeof populateConsumeStockMealSelect === "function") {
+        populateConsumeStockMealSelect();
+      }
+
+      // 2027-shell starten zodra de app geladen is
+      await initV2027Shell({
+        switchTabFn: (legacyTab) => {
+          if (typeof switchTab === "function") switchTab(legacyTab);
+        },
+        renderAllFn: () => {
+          if (typeof renderAllViews === "function") renderAllViews();
+        },
+        openSettingsFn: () => {
+          if (typeof renderCustomMealSlotsSettings === "function") {
+            renderCustomMealSlotsSettings();
+          }
+          document.getElementById("settingsModal")?.classList.remove("hidden");
+        },
+        openProfileFn: () => {
+          document.getElementById("profileModal")?.classList.remove("hidden");
+        }
+      });
     } else {
       currentUser = null;
+      window.sharedProducts = [];
+      window.personalProducts = [];
+      document.getElementById("empTopbar")?.classList.add("hidden");
+      document.getElementById("empBottomNav")?.classList.add("hidden");
+      document.body.classList.remove("emp-v2027-shell-active");
       document.getElementById("splashScreen")?.classList.add("hidden");
       document.getElementById("authScreen")?.classList.remove("hidden");
     }
@@ -215,7 +471,6 @@ window.loginWithGoogle = async function (mode = "popup") {
     showAuthError(err);
   }
 };
-
 function showAuthError(err) {
   const errBox = document.getElementById("authErrorBox");
   if (!errBox) return;
@@ -289,40 +544,235 @@ function enterMainApp() {
 }
 
 // ==================== 6. NON-DESTRUCTIVE FIRESTORE CLOUD SYNC ====================
+function applyMigratedUserData(raw) {
+  userData = migrateUserData(raw);
+  window.userData = userData;
+  return userData;
+}
+
+function safeJsonParse(raw) {
+  if (!raw || typeof raw !== "string") return null;
+  try {
+    return JSON.parse(raw);
+  } catch (err) {
+    console.warn("Corrupte lokale cache genegeerd:", err);
+    return null;
+  }
+}
+
+function safeSetStorage(key, value) {
+  try {
+    localStorage.setItem(key, value);
+  } catch (err) {
+    console.warn(`Kon localStorage niet schrijven voor ${key}:`, err);
+  }
+}
+
 async function loadCloudUserData(user) {
-  const cacheKey = `empulse_v4_${user.uid}`;
-  const legacyCacheKey = `empulse_v3_${user.uid}`;
+  if (!user || !user.uid) return;
+
+  // Custom claims ophalen uit Firebase Auth token (bron van waarheid voor rollen)
+  try {
+    const tokenResult = await user.getIdTokenResult();
+    const claimRole = typeof normalizeUserRole === "function"
+      ? normalizeUserRole(tokenResult?.claims?.role)
+      : "basic";
+    window.currentUserClaims = { ...(tokenResult?.claims || {}), role: claimRole };
+  } catch (e) {
+    console.warn("Could not read Auth token claims, defaulting to basic:", e);
+    window.currentUserClaims = { role: "basic" };
+  }
+
+  const cacheKey = `empulse_v5_${user.uid}`;
+  const legacyCacheKeys = [
+    `empulse_v4_${user.uid}`,
+    `empulse_v3_${user.uid}`,
+    "empulse_data"
+  ];
+
+  let loadedFromCloud = false;
+
   try {
     const userRef = doc(db, "users", user.uid);
     const snap = await getDoc(userRef);
+
     if (snap.exists()) {
-      userData = migrateUserData(snap.data());
-      if (userData.lang && (userData.lang === "nl" || userData.lang === "en")) {
-        currentLang = userData.lang;
-        localStorage.setItem("empulse_lang", currentLang);
-        applyStaticTranslations();
-      }
-      localStorage.setItem(cacheKey, JSON.stringify(userData));
+      applyMigratedUserData(snap.data());
+      // Zorg dat profile.role altijd gesynchroniseerd is met de geldige claim
+      if (!userData.profile || typeof userData.profile !== "object") userData.profile = {};
+      userData.profile.role = window.currentUserClaims.role;
+      loadedFromCloud = true;
+      safeSetStorage(cacheKey, JSON.stringify(userData));
     } else {
-      const legacyRaw = localStorage.getItem(legacyCacheKey) || localStorage.getItem("empulse_data");
-      if (legacyRaw) {
-        userData = migrateUserData(JSON.parse(legacyRaw));
+      const legacyRaw = legacyCacheKeys
+        .map(k => localStorage.getItem(k))
+        .find(Boolean);
+      const parsedLegacy = safeJsonParse(legacyRaw);
+
+      if (parsedLegacy) {
+        applyMigratedUserData(parsedLegacy);
+      } else {
+        applyMigratedUserData(userData);
       }
-      userData.lang = currentLang;
-      await saveUserData();
+
+      // Nieuwe gebruikers starten altijd op "basic" (nooit uit legacy cache overnemen)
+      if (!userData.profile || typeof userData.profile !== "object") userData.profile = {};
+      userData.profile.role = "basic";
+
+      if (currentLang === "nl" || currentLang === "en") {
+        userData.lang = currentLang;
+      }
+      await saveUserData(true);
+      safeSetStorage(cacheKey, JSON.stringify(userData));
     }
   } catch (e) {
     console.error("Firestore read error, falling back to offline cache:", e);
-    const cached = localStorage.getItem(cacheKey) || localStorage.getItem(legacyCacheKey);
-    if (cached) userData = migrateUserData(JSON.parse(cached));
+    const cachedRaw = [cacheKey, ...legacyCacheKeys]
+      .map(k => localStorage.getItem(k))
+      .find(Boolean);
+    const parsedCache = safeJsonParse(cachedRaw);
+
+    if (parsedCache) {
+      applyMigratedUserData(parsedCache);
+    } else {
+      applyMigratedUserData(userData);
+    }
+
+    // Offline fallback mag rol nooit verhogen boven de token-claim
+    if (!userData.profile || typeof userData.profile !== "object") userData.profile = {};
+    userData.profile.role = window.currentUserClaims.role;
   }
 
-  if (userData.customProducts && typeof userData.customProducts === "object") {
+  // Taal synchroniseren na cloud- of cache-load
+  if (userData.lang === "nl" || userData.lang === "en") {
+    currentLang = userData.lang;
+    safeSetStorage("empulse_lang", currentLang);
+    if (typeof applyStaticTranslations === "function") {
+      applyStaticTranslations();
+    }
+  }
+
+  // Custom producten in productsMap laden (eerst opruimen/verversen indien nodig)
+  if (userData.customProducts && typeof userData.customProducts === "object" && typeof productsMap !== "undefined") {
     Object.values(userData.customProducts).forEach(p => {
-      if (p && p.id) productsMap.set(p.id, { ...p, category: normalizeCategory(p.category) });
+      if (p && p.id) {
+        const category = typeof normalizeCategory === "function" ? normalizeCategory(p.category) : p.category;
+        productsMap.set(p.id, { ...p, category });
+      }
     });
   }
+
+  // Optioneel: na een verse cloud-load direct migratie terugschrijven als oude versie was
+  if (loadedFromCloud && !userData._migratedV5Saved) {
+    // Laat dit uit als je onnodige writes wilt vermijden
+  }
 }
+
+function renderProfileRoleBadge() {
+  const badge = document.getElementById("profileRoleBadge");
+  const hint = document.getElementById("profileRoleHint");
+  const profileBtn = document.getElementById("empProfileBtn");
+  if (!badge) return;
+
+  const role = typeof getCurrentUserRole === "function"
+    ? getCurrentUserRole()
+    : "basic";
+
+  const meta = {
+    basic: {
+      label: "Basic",
+      bg: "#f1f5f9",
+      color: "#475569",
+      border: "#e2e8f0",
+      hint: "Standaard toegang tot de kernmodules."
+    },
+    licensed: {
+      label: "Licensed",
+      bg: "#f0fdfa",
+      color: "#0f766e",
+      border: "#99f6e4",
+      hint: "Actieve licentie inclusief add-ons."
+    },
+    testers: {
+      label: "Tester",
+      bg: "#fef3c7",
+      color: "#92400e",
+      border: "#fde68a",
+      hint: "Vroege toegang tot bètafuncties en testlimieten zonder automatische facturatie."
+    },
+    admin: {
+      label: "Admin",
+      bg: "#fee2e2",
+      color: "#991b1b",
+      border: "#fecaca",
+      hint: "Volledig beheer van producten, flags en gebruikersrollen."
+    }
+  };
+
+  const info = meta[role] || meta.basic;
+  badge.textContent = info.label;
+  badge.style.background = info.bg;
+  badge.style.color = info.color;
+  badge.style.borderColor = info.border;
+  if (hint) hint.textContent = info.hint;
+
+  if (profileBtn) {
+    profileBtn.dataset.role = role;
+    profileBtn.title = `MyProfile (${info.label})`;
+  }
+}
+
+function openMyProfileModal() {
+  const modal = document.getElementById("myProfileModal");
+  if (!modal) return;
+
+  const user = (typeof auth !== "undefined" && auth.currentUser) ? auth.currentUser : null;
+  const ud = typeof getSafeUserData === "function" ? getSafeUserData() : {};
+
+  const displayName = user?.displayName || ud?.profile?.name || "Gebruiker";
+  const email = user?.email || ud?.profile?.email || "-";
+  const initials = document.getElementById("empProfileInitials")?.textContent?.trim()
+    || displayName.slice(0, 2).toUpperCase();
+
+  const nameEl = document.getElementById("profileModalName");
+  const emailEl = document.getElementById("profileModalEmail");
+  const initialsEl = document.getElementById("profileModalInitials");
+
+  if (nameEl) nameEl.textContent = displayName;
+  if (emailEl) emailEl.textContent = email;
+  if (initialsEl) initialsEl.textContent = initials;
+
+  renderProfileRoleBadge();
+
+  modal.classList.remove("hidden");
+  modal.style.display = "flex";
+}
+
+function closeMyProfileModal() {
+  const modal = document.getElementById("myProfileModal");
+  if (!modal) return;
+  modal.classList.add("hidden");
+  modal.style.display = "none";
+}
+
+function initMyProfileModal() {
+  const openBtn = document.getElementById("empProfileBtn");
+  const closeBtn = document.getElementById("closeMyProfileModalBtn");
+  const modal = document.getElementById("myProfileModal");
+
+  openBtn?.addEventListener("click", openMyProfileModal);
+  closeBtn?.addEventListener("click", closeMyProfileModal);
+  modal?.addEventListener("click", (e) => {
+    if (e.target === modal) closeMyProfileModal();
+  });
+}
+
+if (document.readyState === "loading") {
+  document.addEventListener("DOMContentLoaded", initMyProfileModal, { once: true });
+} else {
+  initMyProfileModal();
+}
+
 
 // Beveiliging: de gedeelde lijsten kunnen door elke gebruiker aangevuld worden.
 // Daarom worden id's gecontroleerd en tekens die HTML of JavaScript kunnen breken weggehaald.
@@ -362,19 +812,64 @@ function cleanSharedExercise(data, docId) {
 }
 
 async function loadSharedProductsFromCloud() {
+  const uid =
+    (typeof currentUser !== "undefined" && currentUser?.uid)
+      ? currentUser.uid
+      : (typeof userData?.uid === "string" ? userData.uid : "");
+
   try {
     const snap = await getDocs(collection(db, "shared_products"));
     snap.forEach((docSnap) => {
-      const p = cleanSharedProduct(docSnap.data());
-      if (p) productsMap.set(p.id, p);
+      const rawDoc = { id: docSnap.id, ...docSnap.data() };
+      const cleaned = typeof cleanSharedProduct === "function"
+        ? cleanSharedProduct(rawDoc)
+        : rawDoc;
+      if (!cleaned) return;
+
+      const p = normalizeProductRecord(
+        {
+          ...cleaned,
+          id: cleaned.id || docSnap.id,
+          category: typeof normalizeCategory === "function"
+            ? normalizeCategory(cleaned.category)
+            : cleaned.category,
+          scope: "general",
+        },
+        uid
+      );
+      if (p?.id) productsMap.set(String(p.id), p);
     });
   } catch (e) {
     console.warn("Shared products fetch warning:", e);
   }
-  if (userData.customProducts && typeof userData.customProducts === "object") {
-    Object.values(userData.customProducts).forEach(p => {
-      if (p && p.id) productsMap.set(p.id, { ...p, category: normalizeCategory(p.category) });
+
+  if (userData?.customProducts && typeof userData.customProducts === "object") {
+    Object.entries(userData.customProducts).forEach(([key, raw]) => {
+      if (!raw || typeof raw !== "object") return;
+      const p = normalizeProductRecord(
+        {
+          ...raw,
+          id: raw.id || key,
+          category: typeof normalizeCategory === "function"
+            ? normalizeCategory(raw.category)
+            : raw.category,
+          scope: "private",
+          ownerId: raw.ownerId || uid,
+        },
+        uid
+      );
+      if (p?.id) productsMap.set(String(p.id), p);
     });
+  }
+
+  // Exposeer voor de Voorraad-modal (en andere tabs)
+  const allProducts = Array.from(productsMap.values());
+  window.productsMap = productsMap;
+  window.sharedProducts = allProducts.filter((p) => p?.scope === "general");
+  window.personalProducts = allProducts.filter((p) => p?.scope === "private");
+
+  if (typeof window.populateProductStockDropdown === "function") {
+    window.populateProductStockDropdown();
   }
 }
 
@@ -437,42 +932,150 @@ async function saveExerciseToSharedCloud(exObj, origName = "") {
   }
 }
 
+function cloneData(value, fallback) {
+  try {
+    return JSON.parse(JSON.stringify(value));
+  } catch {
+    return fallback;
+  }
+}
+window.USER_ROLES = USER_ROLES;
+window.normalizeUserRole = normalizeUserRole;
+
 function migrateUserData(raw) {
-  const merged = { ...userData, ...raw, schemaVersion: 5 };
+  const base = getSafeUserData() || {};
+  const source = raw && typeof raw === "object" && !Array.isArray(raw) ? raw : {};
+  const prevVersion = Number(source.schemaVersion) || 0;
+
+  const merged = { ...base, ...source, schemaVersion: 5 };
+
+  const baseProfile = (base.profile && typeof base.profile === "object" && !Array.isArray(base.profile))
+    ? base.profile
+    : {};
+  const sourceProfile = (source.profile && typeof source.profile === "object" && !Array.isArray(source.profile))
+    ? source.profile
+    : {};
+  merged.profile = { ...baseProfile, ...sourceProfile };
+
+  // Standaard op "basic"; een onbekende waarde wordt nooit "admin"
+  merged.profile.role = normalizeUserRole(merged.profile.role || merged.role);
+  if ("role" in merged) {
+    delete merged.role;
+  }
+
+  // Maaltijdslots
   if (!Array.isArray(merged.mealSlots) || merged.mealSlots.length === 0) {
-    merged.mealSlots = ["Breakfast 1", "Morning snack", "Lunch", "Afternoon snack", "Dinner", "Evening snack", "Breakfast 2"];
+    merged.mealSlots = [
+      "Breakfast 1",
+      "Morning snack",
+      "Lunch",
+      "Afternoon snack",
+      "Dinner",
+      "Evening snack",
+      "Breakfast 2"
+    ];
   }
+
+  // Macroprofielen
   if (!Array.isArray(merged.macroProfiles) || merged.macroProfiles.length === 0) {
-    merged.macroProfiles = userData.macroProfiles;
+    const fallbackProfiles = Array.isArray(base.macroProfiles) && base.macroProfiles.length > 0
+      ? base.macroProfiles
+      : (typeof DEFAULT_MACRO_PROFILES !== "undefined" && Array.isArray(DEFAULT_MACRO_PROFILES)
+          ? DEFAULT_MACRO_PROFILES
+          : []);
+    merged.macroProfiles = cloneData(fallbackProfiles, []);
+  } else {
+    merged.macroProfiles = cloneData(merged.macroProfiles, []);
   }
-  if (!merged.days) merged.days = {};
+
+  // Dagboek, favorieten & recepten
+  if (!merged.days || typeof merged.days !== "object" || Array.isArray(merged.days)) {
+    merged.days = {};
+  }
   if (!Array.isArray(merged.mealPreps)) merged.mealPreps = [];
+  if (!Array.isArray(merged.favoriteMeals)) merged.favoriteMeals = [];
+  if (!Array.isArray(merged.recipes)) merged.recipes = [];
+
+  // Voorraad / fridge + batches
   if (!Array.isArray(merged.fridge)) merged.fridge = [];
-  merged.fridge = merged.fridge.map(item => ({
-    kind: item.kind || "product",
-    ...item
-  }));
+  merged.fridge = merged.fridge
+    .filter(item => item && typeof item === "object")
+    .map(item => ({
+      kind: item.kind || "product",
+      ...item
+    }));
+
+  if (!Array.isArray(merged.stockBatches)) merged.stockBatches = [];
+
+  // Schema < 5 upgrade-haak (vul hier enkel aan als je oude structuur echt moet omzetten)
+  if (prevVersion < 5) {
+    // Voorbeeld: zorg dat elk dag-object een meals/slots structuur behoudt indien nodig
+    // merged.migratedFromV = prevVersion;
+  }
+
+  // Workouts & doelen
   if (!Array.isArray(merged.workouts)) merged.workouts = [];
   if (!Array.isArray(merged.workoutRoutines)) merged.workoutRoutines = [];
   if (!Array.isArray(merged.goals)) merged.goals = [];
-  if (!Array.isArray(merged.challenges)) merged.challenges = [];
-  if (merged.challenges.length === 0 && Array.isArray(DEFAULT_CHALLENGES)) {
-    merged.challenges = JSON.parse(JSON.stringify(DEFAULT_CHALLENGES));
+
+  // Challenges: alleen seeden als ze nog nooit als array bestonden
+  if (!Array.isArray(merged.challenges)) {
+    merged.challenges = (typeof DEFAULT_CHALLENGES !== "undefined" && Array.isArray(DEFAULT_CHALLENGES))
+      ? cloneData(DEFAULT_CHALLENGES, [])
+      : [];
   }
+
+  // Gewoontes
+  if (merged.habits !== undefined && !Array.isArray(merged.habits)) {
+    merged.habits = [];
+  }
+  if (merged.habitLogs !== undefined && (!merged.habitLogs || typeof merged.habitLogs !== "object" || Array.isArray(merged.habitLogs))) {
+    merged.habitLogs = {};
+  }
+
+  // Lichaam, cyclus & foto's
   if (!Array.isArray(merged.photos)) merged.photos = [];
   if (!Array.isArray(merged.bodyMeasurements)) merged.bodyMeasurements = [];
-  if (!merged.bodySchedule) merged.bodySchedule = { weighFreq: "weekly", weighDay: 1, measureFreq: "monthly", measureDay: 1 };
-  if (!merged.cycleSettings) merged.cycleSettings = { avgCycleLength: 28, avgPeriodLength: 5 };
+  if (!merged.bodySchedule || typeof merged.bodySchedule !== "object" || Array.isArray(merged.bodySchedule)) {
+    merged.bodySchedule = { weighFreq: "weekly", weighDay: 1, measureFreq: "monthly", measureDay: 1 };
+  }
+  if (!merged.cycleSettings || typeof merged.cycleSettings !== "object" || Array.isArray(merged.cycleSettings)) {
+    merged.cycleSettings = { avgCycleLength: 28, avgPeriodLength: 5 };
+  }
   if (!Array.isArray(merged.cycleLogs)) merged.cycleLogs = [];
-  merged.dashboardWidgets = { ...DEFAULT_DASHBOARD_WIDGETS, ...(merged.dashboardWidgets || {}) };
+
+  // Dashboard widgets & volgorde
+  const defaultWidgets = (typeof DEFAULT_DASHBOARD_WIDGETS !== "undefined" && DEFAULT_DASHBOARD_WIDGETS)
+    ? DEFAULT_DASHBOARD_WIDGETS
+    : {};
+  const defaultOrder = (typeof DEFAULT_WIDGET_ORDER !== "undefined" && Array.isArray(DEFAULT_WIDGET_ORDER))
+    ? DEFAULT_WIDGET_ORDER
+    : [];
+
+  merged.dashboardWidgets = {
+    ...defaultWidgets,
+    ...(merged.dashboardWidgets && typeof merged.dashboardWidgets === "object" && !Array.isArray(merged.dashboardWidgets)
+      ? merged.dashboardWidgets
+      : {})
+  };
+
   const savedOrder = Array.isArray(merged.dashboardWidgetOrder) ? merged.dashboardWidgetOrder : [];
-  const completeOrder = [...savedOrder.filter(k => DEFAULT_WIDGET_ORDER.includes(k))];
-  DEFAULT_WIDGET_ORDER.forEach(k => { if (!completeOrder.includes(k)) completeOrder.push(k); });
+  const completeOrder = [...savedOrder.filter(k => defaultOrder.includes(k))];
+  defaultOrder.forEach(k => {
+    if (!completeOrder.includes(k)) completeOrder.push(k);
+  });
   merged.dashboardWidgetOrder = completeOrder;
+
+  // Stappen & overrides
   if (!merged.stepGoal || Number(merged.stepGoal) <= 0) merged.stepGoal = 10000;
   if (!Array.isArray(merged.customExercises)) merged.customExercises = [];
-  if (!merged.exerciseCatalogOverrides || typeof merged.exerciseCatalogOverrides !== "object") merged.exerciseCatalogOverrides = {};
-  if (!merged.customProducts || typeof merged.customProducts !== "object") merged.customProducts = {};
+  if (!merged.exerciseCatalogOverrides || typeof merged.exerciseCatalogOverrides !== "object" || Array.isArray(merged.exerciseCatalogOverrides)) {
+    merged.exerciseCatalogOverrides = {};
+  }
+  if (!merged.customProducts || typeof merged.customProducts !== "object" || Array.isArray(merged.customProducts)) {
+    merged.customProducts = {};
+  }
+
   return merged;
 }
 
@@ -781,7 +1384,7 @@ const placeholders = {
 // ==================== 8. NAVIGATION & DATE HELPERS ====================
 window.switchTab = function (tab) {
   activeTab = tab;
-  const allTabs = ["dashboard", "diary", "products", "fridge", "sport", "body", "progress"];
+  const allTabs = ["dashboard", "diary", "products", "fridge", "recipes", "sport", "body", "progress", "friends"];
   allTabs.forEach(k => {
     const panel = document.getElementById("tab" + k.charAt(0).toUpperCase() + k.slice(1));
     if (panel) panel.classList.toggle("hidden", k !== tab);
@@ -795,8 +1398,23 @@ window.switchTab = function (tab) {
 
   const showDateBar = (tab === "dashboard" || tab === "diary" || tab === "sport");
   document.getElementById("dateProfileBar")?.classList.toggle("hidden", !showDateBar);
-  document.getElementById("diaryProfileSubbar")?.classList.toggle("hidden", tab !== "diary");
+
+  const isFuel = (tab === "diary" || tab === "products" || tab === "fridge" || tab === "recipes");
+  document.getElementById("fuelSubnav")?.classList.toggle("hidden", !isFuel);
+
   renderAllViews();
+
+  if (isFuel && typeof switchFuelSubtab === "function") {
+    const targetSubtab = tab === "products"
+      ? "products"
+      : (tab === "recipes"
+          ? "recipes"
+          : (tab === "fridge" ? (activeFuelSubtab === "recipes" ? "recipes" : "inventory") : "diary"));
+    switchFuelSubtab(targetSubtab);
+    if (targetSubtab === "recipes" && typeof renderRecipesTab === "function") {
+      renderRecipesTab();
+    }
+  }
 };
 
 window.changeDate = function (delta) {
@@ -805,12 +1423,16 @@ window.changeDate = function (delta) {
   selectedDate = d.toISOString().slice(0, 10);
   const picker = document.getElementById("datePicker");
   if (picker) picker.value = selectedDate;
+  syncV2027ShellUI();
   renderAllViews();
 };
 
 window.selectDate = function (val) {
   if (!val) return;
   selectedDate = val;
+  const picker = document.getElementById("datePicker");
+  if (picker) picker.value = selectedDate;
+  syncV2027ShellUI();
   renderAllViews();
 };
 
@@ -1073,9 +1695,20 @@ function renderDashboardTab() {
   }
 
   const renderers = {
-    dailyScore: () => {
-      const { totalPct, nutritionPts, waterPts, sportPts } = computeDailyHealthScore(selectedDate);
-      const badgeColor = totalPct >= 80 ? "text-emerald-600 bg-emerald-50 border-emerald-200" : (totalPct >= 50 ? "text-amber-600 bg-amber-50 border-amber-200" : "text-slate-700 bg-slate-100 border-slate-200");
+   dailyScore: () => {
+      const t = (typeof I18N !== "undefined" && I18N[currentLang]) ? I18N[currentLang] : I18N.nl;
+      const rawScore = computeDailyHealthScore(selectedDate) || {};
+      const nutritionPts = Number(rawScore.nutritionPts || 0);
+      const waterPts = Number(rawScore.waterPts || 0);
+      const sportPts = Number(rawScore.sportPts || 0);
+      const totalPct = Math.max(0, Math.min(100, Number(rawScore.totalPct || 0)));
+
+      const badgeColor = totalPct >= 80
+        ? "text-emerald-600 bg-emerald-50 border-emerald-200"
+        : (totalPct >= 50
+          ? "text-amber-600 bg-amber-50 border-amber-200"
+          : "text-slate-700 bg-slate-100 border-slate-200");
+
       return `
         <section class="bg-white rounded-3xl p-4 card-shadow border border-slate-100 space-y-2.5 flex flex-col justify-between h-full">
           <div class="flex items-center justify-between gap-2">
@@ -1133,36 +1766,43 @@ function renderDashboardTab() {
       const day = getDayRecord(selectedDate);
       const progMap = day.dailyGoalsProgress || {};
 
-      return dailyGoals.map(g => {
+return dailyGoals.map(g => {
         const entry = progMap[g.id];
+        const safeId = escapeHtml(String(g.id ?? ""));
+        const safeTitle = escapeHtml(g.title || "");
+        const safeUnit = escapeHtml(g.unit || "");
+
         if (g.goalType === "counter") {
           const target = Math.max(1, Number(g.targetVal || 1));
-          const current = typeof entry === "object" ? Number(entry.value || 0) : (entry ? target : 0);
+          const rawCurrent = typeof entry === "object" ? Number(entry.value || 0) : (entry ? target : 0);
+          const current = Number.isFinite(rawCurrent) ? Math.max(0, rawCurrent) : 0;
           const pct = Math.min(100, Math.round((current / target) * 100));
           const isDone = current >= target;
+          const remainingDelta = Math.max(0, target - current);
+
           return `
             <section class="bg-white rounded-3xl p-4 card-shadow border ${isDone ? "border-emerald-300 bg-emerald-50/30" : "border-slate-100"} space-y-2.5">
               <div class="flex items-center justify-between gap-2">
-                <span class="text-xs font-extrabold text-slate-900">🎯 ${g.title}</span>
-                <span class="text-xs font-black ${isDone ? "text-emerald-600" : "text-teal-700"}">${current} / ${target} ${g.unit || ""} (${pct}%)</span>
+                <span class="text-xs font-extrabold text-slate-900">🎯 ${safeTitle}</span>
+                <span class="text-xs font-black ${isDone ? "text-emerald-600" : "text-teal-700"}">${current} / ${target} ${safeUnit} (${pct}%)</span>
               </div>
               <div class="w-full h-2 bg-slate-100 rounded-full overflow-hidden">
                 <div class="h-full ${isDone ? "bg-emerald-500" : "bg-teal-500"} rounded-full transition-all" style="width:${pct}%"></div>
               </div>
               <div class="flex items-center gap-2">
-                <button onclick="adjustDailyGoalCounterOnDate('${g.id}', -1, ${target})" class="w-8 h-8 rounded-xl bg-slate-100 text-slate-700 font-extrabold">-</button>
-                <button onclick="adjustDailyGoalCounterOnDate('${g.id}', 1, ${target})" class="px-3 py-1.5 rounded-xl bg-teal-600 text-white text-xs font-extrabold">+1 ${g.unit || ""}</button>
-                <button onclick="adjustDailyGoalCounterOnDate('${g.id}', ${target - current}, ${target})" class="ml-auto px-2.5 py-1.5 rounded-xl bg-emerald-50 text-emerald-700 border border-emerald-200 text-[11px] font-extrabold">✓ ${t.dailyGoalDoneToday}</button>
+                <button onclick="adjustDailyGoalCounterOnDate('${safeId}', -1, ${target})" class="w-8 h-8 rounded-xl bg-slate-100 text-slate-700 font-extrabold">-</button>
+                <button onclick="adjustDailyGoalCounterOnDate('${safeId}', 1, ${target})" class="px-3 py-1.5 rounded-xl bg-teal-600 text-white text-xs font-extrabold">+1 ${safeUnit}</button>
+                <button onclick="adjustDailyGoalCounterOnDate('${safeId}', ${remainingDelta}, ${target})" class="ml-auto px-2.5 py-1.5 rounded-xl bg-emerald-50 text-emerald-700 border border-emerald-200 text-[11px] font-extrabold">✓ ${t.dailyGoalDoneToday}</button>
               </div>
             </section>
           `;
         } else {
           const isDone = typeof entry === "object" ? !!entry.done : !!entry;
           return `
-            <section onclick="toggleDailyGoalDoneOnDate('${g.id}')" class="bg-white rounded-3xl p-4 card-shadow border ${isDone ? "border-emerald-300 bg-emerald-50/40" : "border-slate-100"} flex items-center justify-between gap-3 cursor-pointer transition">
+            <section onclick="toggleDailyGoalDoneOnDate('${safeId}')" class="bg-white rounded-3xl p-4 card-shadow border ${isDone ? "border-emerald-300 bg-emerald-50/40" : "border-slate-100"} flex items-center justify-between gap-3 cursor-pointer transition">
               <div class="flex items-center gap-3 min-w-0">
-                <input type="checkbox" ${isDone ? "checked" : ""} onclick="event.stopPropagation(); toggleDailyGoalDoneOnDate('${g.id}')" class="w-5 h-5 rounded-lg text-emerald-600 cursor-pointer" />
-                <span class="text-xs font-extrabold ${isDone ? "line-through text-slate-400" : "text-slate-900"} truncate">🎯 ${g.title}</span>
+                <input type="checkbox" ${isDone ? "checked" : ""} onclick="event.stopPropagation(); toggleDailyGoalDoneOnDate('${safeId}')" class="w-5 h-5 rounded-lg text-emerald-600 cursor-pointer" />
+                <span class="text-xs font-extrabold ${isDone ? "line-through text-slate-400" : "text-slate-900"} truncate">🎯 ${safeTitle}</span>
               </div>
               <span class="px-2.5 py-1 rounded-full text-[10px] font-extrabold shrink-0 ${isDone ? "bg-emerald-100 text-emerald-800" : "bg-slate-100 text-slate-600"}">
                 ${isDone ? "✓ 100%" : "0%"}
@@ -1231,20 +1871,25 @@ function renderDashboardTab() {
       `;
     },
 
-    body: () => {
-      const sorted = [...userData.bodyMeasurements].sort((a, b) => b.date.localeCompare(a.date));
+body: () => {
+      const measurements = Array.isArray(userData?.bodyMeasurements) ? userData.bodyMeasurements : [];
+      const sorted = [...measurements].sort((a, b) =>
+        String(b?.date || "").localeCompare(String(a?.date || ""))
+      );
       const latest = sorted[0];
+      const safeDate = latest?.date ? escapeHtml(String(latest.date)) : "";
+
       return `
         <section onclick="switchTab('body')" class="bg-white rounded-3xl p-4 card-shadow border border-slate-100 space-y-2 cursor-pointer">
           <div class="flex items-center justify-between">
             <span class="text-xs font-extrabold text-slate-800 uppercase tracking-wide">📏 ${t.widgetBodyTitle}</span>
-            <span class="text-[11px] font-bold text-slate-400">${latest ? latest.date : ""}</span>
+            <span class="text-[11px] font-bold text-slate-400">${safeDate}</span>
           </div>
           ${latest
             ? `<div class="grid grid-cols-3 gap-2 text-center text-xs">
-                 <div class="rounded-xl bg-teal-50 p-2"><span class="text-[10px] text-slate-500 block">${t.latestWeight}</span><strong class="text-teal-800">${latest.weight ? latest.weight + " kg" : "-"}</strong></div>
-                 <div class="rounded-xl bg-slate-50 p-2"><span class="text-[10px] text-slate-500 block">${t.latestWaist}</span><strong>${latest.waist ? latest.waist + " cm" : "-"}</strong></div>
-                 <div class="rounded-xl bg-slate-50 p-2"><span class="text-[10px] text-slate-500 block">${t.latestHips}</span><strong>${latest.hips ? latest.hips + " cm" : "-"}</strong></div>
+                 <div class="rounded-xl bg-teal-50 p-2"><span class="text-[10px] text-slate-500 block">${t.latestWeight}</span><strong class="text-teal-800">${latest.weight ? `${Number(latest.weight)} kg` : "-"}</strong></div>
+                 <div class="rounded-xl bg-slate-50 p-2"><span class="text-[10px] text-slate-500 block">${t.latestWaist}</span><strong>${latest.waist ? `${Number(latest.waist)} cm` : "-"}</strong></div>
+                 <div class="rounded-xl bg-slate-50 p-2"><span class="text-[10px] text-slate-500 block">${t.latestHips}</span><strong>${latest.hips ? `${Number(latest.hips)} cm` : "-"}</strong></div>
                </div>`
             : `<p class="text-xs text-slate-500">${t.emptyMeasurements}</p>`
           }
@@ -1287,13 +1932,16 @@ function renderDashboardTab() {
       `;
     },
 
-    sport: () => {
-      const dayWorkouts = userData.workouts.filter(wk => wk.date === selectedDate);
+   sport: () => {
+      const workouts = Array.isArray(userData?.workouts) ? userData.workouts : [];
+      const dayWorkouts = workouts.filter(wk => wk?.date === selectedDate);
       const hasWorkouts = dayWorkouts.length > 0;
+      const safeDate = escapeHtml(String(selectedDate || ""));
+
       return `
         <section onclick="switchTab('sport')" class="bg-white rounded-3xl p-4 card-shadow border border-slate-100 space-y-2.5 cursor-pointer hover:border-teal-200 transition">
           <div class="flex flex-wrap items-center justify-between gap-2">
-            <span class="text-xs font-extrabold text-slate-800 uppercase tracking-wide">🏋️ ${t.widgetSportTitle} (${selectedDate})</span>
+            <span class="text-xs font-extrabold text-slate-800 uppercase tracking-wide">🏋️ ${t.widgetSportTitle} (${safeDate})</span>
             <div class="flex items-center gap-1.5 shrink-0">
               <button
                 type="button"
@@ -1308,20 +1956,28 @@ function renderDashboardTab() {
             </div>
           </div>
           ${hasWorkouts
-            ? `<div class="space-y-1.5">${dayWorkouts.map(wk => `
-                <div class="text-xs text-slate-700 font-semibold flex items-center justify-between gap-2 bg-slate-50 px-2.5 py-1.5 rounded-xl border border-slate-100">
-                  <span class="truncate">• <strong>${wk.exercise}</strong>${wk.routineName ? ` <span class="text-[10px] px-1.5 py-0.5 rounded bg-indigo-100 text-indigo-800 font-bold">${wk.routineName}</span>` : ""}: ${formatWorkoutSetsSummary(wk)}</span>
-                  ${wk.isPr ? `<span class="px-1.5 py-0.5 rounded bg-amber-300 text-slate-950 text-[10px] font-black shrink-0">PR!</span>` : ""}
-                </div>
-              `).join("")}</div>`
+            ? `<div class="space-y-1.5">${dayWorkouts.map(wk => {
+                const safeExercise = escapeHtml(String(wk?.exercise || ""));
+                const safeRoutine = wk?.routineName
+                  ? ` <span class="text-[10px] px-1.5 py-0.5 rounded bg-indigo-100 text-indigo-800 font-bold">${escapeHtml(String(wk.routineName))}</span>`
+                  : "";
+                const safeSummary = escapeHtml(String(formatWorkoutSetsSummary(wk) || ""));
+                return `
+                  <div class="text-xs text-slate-700 font-semibold flex items-center justify-between gap-2 bg-slate-50 px-2.5 py-1.5 rounded-xl border border-slate-100">
+                    <span class="truncate">• <strong>${safeExercise}</strong>${safeRoutine}: ${safeSummary}</span>
+                    ${wk?.isPr ? `<span class="px-1.5 py-0.5 rounded bg-amber-300 text-slate-950 text-[10px] font-black shrink-0">PR!</span>` : ""}
+                  </div>
+                `;
+              }).join("")}</div>`
             : `<p class="text-xs text-slate-400 italic">${t.emptyDashWorkoutsToday}</p>`
           }
         </section>
       `;
     },
+prs: () => {
+      const rawList = typeof computeStrengthPRList === "function" ? computeStrengthPRList() : [];
+      const prList = Array.isArray(rawList) ? rawList : [];
 
-    prs: () => {
-      const prList = computeStrengthPRList();
       return `
         <section onclick="switchTab('sport')" class="bg-white rounded-3xl p-4 card-shadow border border-amber-200/80 space-y-2.5 cursor-pointer hover:border-amber-300 transition">
           <div class="flex items-center justify-between gap-2">
@@ -1330,17 +1986,23 @@ function renderDashboardTab() {
           </div>
           ${prList.length === 0
             ? `<p class="text-xs text-slate-400 italic">${t.emptyDashPrs}</p>`
-            : `<div class="max-h-44 overflow-y-auto custom-scroll pr-1 space-y-1.5">${prList.map(pr => `
-                <div class="flex items-center justify-between gap-2 bg-amber-50/70 border border-amber-200/70 px-3 py-2 rounded-xl text-xs">
-                  <div class="min-w-0 flex-1">
-                    <div class="font-extrabold text-slate-900 truncate">${pr.exercise}</div>
-                    <div class="text-[10px] font-semibold text-slate-500">📅 ${pr.date}</div>
+            : `<div class="max-h-44 overflow-y-auto custom-scroll pr-1 space-y-1.5">${prList.map(pr => {
+                const safeExercise = escapeHtml(String(pr?.exercise || ""));
+                const safeDate = escapeHtml(String(pr?.date || ""));
+                const reps = Number(pr?.reps ?? 0);
+                const weight = Number(pr?.weight ?? 0);
+                return `
+                  <div class="flex items-center justify-between gap-2 bg-amber-50/70 border border-amber-200/70 px-3 py-2 rounded-xl text-xs">
+                    <div class="min-w-0 flex-1">
+                      <div class="font-extrabold text-slate-900 truncate">${safeExercise}</div>
+                      <div class="text-[10px] font-semibold text-slate-500">📅 ${safeDate}</div>
+                    </div>
+                    <span class="px-2.5 py-1 rounded-lg bg-white border border-amber-200 font-black text-amber-900 shrink-0">
+                      ${reps} reps × ${weight} kg
+                    </span>
                   </div>
-                  <span class="px-2.5 py-1 rounded-lg bg-white border border-amber-200 font-black text-amber-900 shrink-0">
-                    ${pr.reps} reps × ${pr.weight} kg
-                  </span>
-                </div>
-              `).join("")}</div>`
+                `;
+              }).join("")}</div>`
           }
         </section>
       `;
@@ -1382,41 +2044,177 @@ function getLocationLabel(loc) {
 }
 
 // ==================== 10. DIARY & MACROS ====================
-function renderDiaryTab() {
-  const t = I18N[currentLang];
-  const { day, activeProf, totKcal, totProt, totCarbs, totFat, totFiber } = calculateDayTotals(selectedDate);
+// --- FUEL v2027 HELPERS & SUBTAB ROUTING ---
+let activeFuelSubtab = "diary";
 
-  const profSel = document.getElementById("activeProfileSelect");
-  if (profSel) {
-    profSel.innerHTML = userData.macroProfiles.map(p =>
-      `<option value="${p.id}" ${p.id === day.profileId ? "selected" : ""}>${escapeHtml(p.name)} (${p.kcal} kcal)</option>`
-    ).join("");
+const FUEL_ICONS = {
+  kcal: "🔥",
+  fat: "🥑",
+  carbs: "🌾",
+  fiber: "🥦",
+  protein: "🐟",
+};
+
+function fmtInt(val) {
+  const n = Number(val || 0);
+  return Number.isFinite(n) ? Math.round(n) : 0;
+}
+
+function populateCategorySelects(selectedCategory = "overig") {
+  const normalized = typeof normalizeCategory === "function"
+    ? normalizeCategory(selectedCategory)
+    : "overig";
+
+  const editorSelect = document.getElementById("editProdCategorySelect");
+  if (editorSelect) {
+    editorSelect.innerHTML = PRODUCT_CATEGORIES_2027
+      .map((c) => `<option value="${c.id}">${c.label}</option>`)
+      .join("");
+    editorSelect.value = normalized;
   }
 
-  document.getElementById("kcalConsumedText").textContent = Math.round(totKcal);
-  document.getElementById("kcalTargetText").textContent = `/ ${activeProf.kcal} kcal`;
+  const filterSelect = document.querySelector('#fuelSubnav ~ * select, select[id*="CategoryFilter"], select[id*="prodCategory"]');
+  if (filterSelect && filterSelect !== editorSelect && filterSelect.options.length <= 1) {
+    const current = filterSelect.value || "all";
+    filterSelect.innerHTML = [
+      `<option value="all">Alle categorieën</option>`,
+      ...PRODUCT_CATEGORIES_2027.map((c) => `<option value="${c.id}">${c.label}</option>`),
+    ].join("");
+    filterSelect.value = current;
+  }
+}
 
-  const diff = Math.round(activeProf.kcal - totKcal);
-  document.getElementById("lblRemainingKcal").textContent = diff >= 0
-    ? t.remainingKcal.replace("{0}", diff)
-    : t.overKcal.replace("{0}", Math.abs(diff));
+function formatFuelMacrosLine(m = {}, mode = "meal") {
+  const kcal = fmtInt(m.kcal);
+  const fat = fmtInt(m.fat);
+  const carbs = fmtInt(m.carbs);
+  const fiber = fmtInt(m.fiber);
+  const protein = fmtInt(m.protein);
 
-  const pct = Math.min(100, Math.round((totKcal / Math.max(1, activeProf.kcal)) * 100));
-  document.getElementById("kcalProgressBar").style.width = `${pct}%`;
+  // Etiketvolgorde voor Producten/Recepten: Energie · Vetten · Koolhydraten · Vezels · Eiwitten
+  if (mode === "label") {
+    return `${FUEL_ICONS.kcal} ${kcal} · ${FUEL_ICONS.fat} ${fat} · ${FUEL_ICONS.carbs} ${carbs} · ${FUEL_ICONS.fiber} ${fiber} · ${FUEL_ICONS.protein} ${protein}`;
+  }
+  // Diary-maaltijdregel: compact met iconen en hele getallen
+  return `${FUEL_ICONS.protein} ${protein}  ${FUEL_ICONS.carbs} ${carbs}  ${FUEL_ICONS.fat} ${fat}  ${FUEL_ICONS.fiber} ${fiber}`;
+}
 
-  document.getElementById("valProtein").textContent = `${Math.round(totProt)} / ${activeProf.protein}g`;
-  document.getElementById("barProtein").style.width = `${Math.min(100, (totProt / Math.max(1, activeProf.protein)) * 100)}%`;
+function syncFuelStickyOffset() {
+  const sub = document.getElementById("fuelSubnav");
+  if (!sub) return;
+  const topbar =
+    document.getElementById("empTopbar") ||
+    document.getElementById("dateProfileBar") ||
+    document.querySelector("header.sticky, header.fixed, [data-topbar]");
+  const height = topbar ? Math.round(topbar.getBoundingClientRect().height) : 64;
+  sub.style.top = `${height}px`;
+}
+window.addEventListener("resize", syncFuelStickyOffset);
 
-  document.getElementById("valCarbs").textContent = `${Math.round(totCarbs)} / ${activeProf.carbs}g`;
-  document.getElementById("barCarbs").style.width = `${Math.min(100, (totCarbs / Math.max(1, activeProf.carbs)) * 100)}%`;
+function shouldTrackWater() {
+  return userData?.settings?.trackWater !== false;
+}
 
-  document.getElementById("valFat").textContent = `${Math.round(totFat)} / ${activeProf.fat}g`;
-  document.getElementById("barFat").style.width = `${Math.min(100, (totFat / Math.max(1, activeProf.fat)) * 100)}%`;
+window.switchFuelSubtab = function (subtab) {
+  const allowed = ["diary", "products", "recipes", "inventory"];
+  activeFuelSubtab = allowed.includes(subtab) ? subtab : "diary";
 
-  document.getElementById("valFiber").textContent = `${Math.round(totFiber)} / ${activeProf.fiber}g`;
-  document.getElementById("barFiber").style.width = `${Math.min(100, (totFiber / Math.max(1, activeProf.fiber)) * 100)}%`;
+  document.querySelectorAll(".fuel-subtab-btn").forEach((btn) => {
+    const isActive = btn.dataset.fuelSubtab === activeFuelSubtab;
+    btn.className = isActive
+      ? "fuel-subtab-btn py-1.5 rounded-xl text-xs font-extrabold transition bg-teal-600 text-white shadow-sm"
+      : "fuel-subtab-btn py-1.5 rounded-xl text-xs font-bold transition text-slate-600 hover:text-slate-900";
+  });
 
-  document.getElementById("waterDisplay").textContent = `💧 ${day.waterMl || 0} / ${userData.waterGoal} ml`;
+  // Alleen profiel-dropdown tonen op Diary
+  const profWrap = document.getElementById("fuelHeaderProfileWrap");
+  if (profWrap) profWrap.classList.toggle("hidden", activeFuelSubtab !== "diary");
+
+  const showDiary = activeFuelSubtab === "diary";
+  const showProducts = activeFuelSubtab === "products";
+  const showRecipes = activeFuelSubtab === "recipes";
+  const showInventory = activeFuelSubtab === "inventory";
+
+  document.getElementById("tabDiary")?.classList.toggle("hidden", !showDiary);
+  document.getElementById("tabProducts")?.classList.toggle("hidden", !showProducts);
+  document.getElementById("fuelRecipesTab")?.classList.toggle("hidden", !showRecipes);
+  document.getElementById("fuelInventoryTab")?.classList.toggle("hidden", !showInventory);
+
+  // Legacy #tabFridge verbergen als de aparte panels bestaan
+  const legacyFridge = document.getElementById("tabFridge");
+  if (legacyFridge) legacyFridge.classList.add("hidden");
+
+  if (showDiary && typeof renderDiaryTab === "function") renderDiaryTab();
+  if (showProducts && typeof renderProductsTab === "function") renderProductsTab();
+  if (showRecipes && typeof renderRecipesTab === "function") renderRecipesTab();
+  if (showInventory && typeof renderInventoryTab === "function") renderInventoryTab();
+};
+
+function renderDiaryTab() {
+  const t = (typeof I18N !== "undefined" && I18N?.[currentLang]) ? I18N[currentLang] : (I18N?.nl || {});
+  const { day, activeProf } = calculateDayTotals(selectedDate);
+  const mealsMap = (day && typeof day.meals === "object" && day.meals) ? day.meals : {};
+  const macroProfiles = Array.isArray(userData?.macroProfiles) ? userData.macroProfiles : [];
+  const mealSlots = Array.isArray(userData?.mealSlots) ? userData.mealSlots : [];
+
+  // Macroprofiel-dropdown in #fuelSubnav vullen
+  const profSel = document.getElementById("activeProfileSelect");
+  if (profSel && Array.isArray(macroProfiles)) {
+    const activeProfileId = day?.profileId || "";
+    profSel.innerHTML = macroProfiles
+      .map(p => {
+        const id = String(p?.id ?? "");
+        const name = String(p?.name ?? "");
+        const selected = id === String(activeProfileId) ? " selected" : "";
+        return `<option value="${escapeHtml(id)}"${selected}>${escapeHtml(name)}</option>`;
+      })
+      .join("");
+  }
+
+  // Splitst verbruikt vs. gepland zodat de voortgangsbalk 100% + ~70% kan tonen
+  const consumed = { kcal: 0, protein: 0, carbs: 0, fat: 0, fiber: 0 };
+  const planned = { kcal: 0, protein: 0, carbs: 0, fat: 0, fiber: 0 };
+
+  mealSlots.forEach((_, idx) => {
+    const items = Array.isArray(mealsMap[String(idx)]) ? mealsMap[String(idx)] : [];
+    items.forEach(item => {
+      const target = item?.status === "planned" ? planned : consumed;
+      target.kcal += Number(item?.kcal || 0);
+      target.protein += Number(item?.protein || 0);
+      target.carbs += Number(item?.carbs || 0);
+      target.fat += Number(item?.fat || 0);
+      target.fiber += Number(item?.fiber || 0);
+    });
+  });
+
+  const setText = (id, val) => {
+    const el = document.getElementById(id);
+    if (el) el.textContent = val;
+  };
+  const setMacroRow = (key, cVal, pVal, goalVal) => {
+    const safeGoal = Math.max(1, Number(goalVal || 0));
+    const cPct = Math.max(0, Math.min(100, (cVal / safeGoal) * 100));
+    const pPct = Math.max(0, Math.min(100 - cPct, (pVal / safeGoal) * 100));
+    const totalRounded = fmtInt(cVal + pVal);
+    const goalRounded = fmtInt(goalVal);
+
+    setText(`val${key}Left`, `${totalRounded} / ${goalRounded}`);
+    setText(`val${key}Right`, `${totalRounded} / ${goalRounded} g`);
+
+    const cBar = document.getElementById(`bar${key}Consumed`);
+    const pBar = document.getElementById(`bar${key}Planned`);
+    if (cBar) cBar.style.width = `${cPct}%`;
+    if (pBar) pBar.style.width = `${pPct}%`;
+  };
+
+  setText("lblDailyMacros", t.dailyMacrosTitle || "Dagelijkse macro's");
+  setText("kcalConsumedText", String(fmtInt(consumed.kcal + planned.kcal)));
+  setText("kcalTargetText", ` / ${fmtInt(activeProf?.kcal || 0)} kcal`);
+
+  setMacroRow("Protein", consumed.protein, planned.protein, activeProf?.protein || 0);
+  setMacroRow("Carbs", consumed.carbs, planned.carbs, activeProf?.carbs || 0);
+  setMacroRow("Fat", consumed.fat, planned.fat, activeProf?.fat || 0);
+  setMacroRow("Fiber", consumed.fiber, planned.fiber, activeProf?.fiber || 0);
 
   if (typeof renderCycleContextHints === "function") {
     renderCycleContextHints(selectedDate);
@@ -1424,99 +2222,267 @@ function renderDiaryTab() {
 
   const container = document.getElementById("mealSlotsContainer");
   if (!container) return;
-  container.innerHTML = userData.mealSlots.map((slotName, idx) => {
-    const items = day.meals[String(idx)] || [];
-    const slotKcal = items.reduce((s, x) => s + Number(x.kcal || 0), 0);
-    const slotProt = items.reduce((s, x) => s + Number(x.protein || 0), 0);
+
+  container.innerHTML = mealSlots.map((slotName, idx) => {
+    const items = Array.isArray(mealsMap[String(idx)]) ? mealsMap[String(idx)] : [];
 
     const itemsHtml = items.length === 0
-      ? `<p class="text-xs text-slate-400 italic py-1">${t.emptySlot}</p>`
+      ? `<p class="text-xs text-slate-400 italic py-2 border-t border-slate-100">${escapeHtml(t.emptySlot || "Nog niets gepland")}</p>`
       : items.map((item, itemIdx) => {
-          const isPlanned = item.status === "planned";
-          const qtyLabel = item.isMealPrep
-            ? `${item.portions || 1} ${t.portionsUnit}`
-            : `${item.grams}g`;
-          const locBadge = item.deductedFromStock
-            ? `<span class="px-1.5 py-0.5 rounded bg-sky-50 text-sky-700 text-[10px] font-bold">${getLocationIcon(item.deductedLocation)}</span>`
-            : "";
+          const isPlanned = item?.status === "planned";
+          const qtyText = item?.isMealPrep
+            ? `${fmtInt(item.portions || 1)} ${escapeHtml(String(t.portionsUnit || "port."))}`
+            : `${fmtInt(item?.grams || 0)}g`;
+
+          const statusBtn = isPlanned
+            ? `<button type="button" onclick="markMealItemConsumed(${idx}, ${itemIdx})"
+                 style="width: 24px; height: 24px; min-width: 24px; min-height: 24px; display: inline-flex; align-items: center; justify-content: center; border-radius: 9999px; border: 2px solid #cbd5e1; background: #f8fafc; color: #64748b; cursor: pointer; flex-shrink: 0; transition: all 0.15s ease;"
+                 onmouseover="this.style.borderColor='#0d9488'; this.style.color='#0d9488'; this.style.background='#f0fdfa';"
+                 onmouseout="this.style.borderColor='#cbd5e1'; this.style.color='#64748b'; this.style.background='#f8fafc';"
+                 title="${escapeHtml(t.markConsumedBtn || "Markeer als verbruikt")}"
+                 aria-label="${escapeHtml(t.markConsumedBtn || "Markeer als verbruikt")}">
+                 <svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.4" stroke-linecap="round" stroke-linejoin="round">
+                   <circle cx="12" cy="12" r="8.5" opacity="0.2"></circle>
+                   <polyline points="12 7.5 12 12 15 13.8"></polyline>
+                 </svg>
+               </button>`
+            : `<span
+                 style="width: 24px; height: 24px; min-width: 24px; min-height: 24px; display: inline-flex; align-items: center; justify-content: center; border-radius: 9999px; background: #0d9488; color: #ffffff; flex-shrink: 0;"
+                 title="${escapeHtml(t.consumedLabel || "Verbruikt")}"
+                 aria-label="${escapeHtml(t.consumedLabel || "Verbruikt")}">
+                 <svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="3" stroke-linecap="round" stroke-linejoin="round">
+                   <polyline points="20 6 9 17 4 12"></polyline>
+                 </svg>
+               </span>`;
+
           return `
-            <div class="flex items-center justify-between py-2 border-t border-slate-100 text-xs gap-2">
-              <div class="min-w-0 flex-1">
-                <div class="font-bold text-slate-800 flex items-center gap-1.5 flex-wrap">
-                  <span class="truncate">${item.isMealPrep ? "🍱 " : ""}${escapeHtml(item.name)}</span>
-                  <span class="text-slate-400 font-semibold">(${qtyLabel})</span>
-                  ${locBadge}
-                  ${isPlanned
-                    ? `<span class="px-1.5 py-0.5 rounded bg-amber-100 text-amber-800 text-[10px] font-extrabold">${t.statusPlannedBadge}</span>`
-                    : `<span class="px-1.5 py-0.5 rounded bg-emerald-50 text-emerald-700 text-[10px] font-bold">${t.statusConsumedBadge}</span>`
-                  }
-                </div>
-                <div class="text-[11px] text-slate-500">
-                  ${Math.round(item.kcal)} kcal • P: ${Number(item.protein).toFixed(1)}g • C: ${Number(item.carbs).toFixed(1)}g • F: ${Number(item.fat).toFixed(1)}g • Fib: ${Number(item.fiber || 0).toFixed(1)}g
+            <div class="flex items-start justify-between gap-2.5 py-2.5 border-t border-slate-100">
+              <div class="flex items-start gap-2.5 min-w-0 flex-1">
+                ${statusBtn}
+                <div class="min-w-0 flex-1">
+                  <div class="text-xs leading-snug break-words">
+                    <span class="font-bold text-slate-900">${escapeHtml(String(item?.name || ""))}</span>
+                    <span class="text-slate-400 font-medium ml-1 whitespace-nowrap">${qtyText}</span>
+                  </div>
+                  <div class="text-[11px] text-slate-500 mt-0.5 tabular-nums">
+                    ${formatFuelMacrosLine(item, "meal")}
+                  </div>
                 </div>
               </div>
-              <div class="flex items-center gap-1 shrink-0">
-                ${isPlanned ? `<button onclick="markMealItemConsumed(${idx}, ${itemIdx})" class="px-2 py-1 rounded-lg bg-emerald-100 text-emerald-800 text-[10px] font-extrabold">${t.markConsumedBtn}</button>` : ""}
-                <button onclick="removeMealItem(${idx}, ${itemIdx})" class="p-1.5 rounded-lg text-rose-500 hover:bg-rose-50 font-bold" title="Remove & restore stock">✕</button>
+              <div class="flex items-center gap-1.5 shrink-0">
+                <span class="text-xs font-bold text-slate-800 tabular-nums whitespace-nowrap">${fmtInt(item?.kcal || 0)} kcal</span>
+                <button type="button" onclick="removeMealItem(${idx}, ${itemIdx})"
+                  class="w-6 h-6 rounded-lg text-slate-300 hover:text-rose-500 hover:bg-rose-50 flex items-center justify-center text-xs transition"
+                  title="Verwijderen">✕</button>
               </div>
             </div>
           `;
         }).join("");
 
-   return `
-      <div class="bg-white rounded-3xl p-4 card-shadow border border-slate-100">
-        <div class="flex items-center justify-between mb-2">
-          <div>
-            <h3 class="font-extrabold text-slate-900 text-sm">${slotName}</h3>
-            <p class="text-[11px] text-slate-500 font-semibold">${Math.round(slotKcal)} kcal • ${Math.round(slotProt)}g ${t.protein}</p>
-          </div>
-          <div class="flex items-center gap-1.5">
-            ${items.length > 0 ? `
-              <button onclick="saveMealSlotAsFavorite(${idx})" class="px-2.5 py-1.5 rounded-xl bg-amber-50 hover:bg-amber-100 text-amber-800 border border-amber-200 text-xs font-extrabold transition">
-                ${t.saveAsFavoriteBtn}
-              </button>
-            ` : ""}
-            <button onclick="openAddFoodModal(${idx})" class="px-3 py-1.5 rounded-xl bg-teal-50 hover:bg-teal-100 text-teal-800 text-xs font-extrabold transition">
-              ${t.addFoodBtn}
-            </button>
+    return `
+      <section class="bg-white rounded-3xl p-4 card-shadow border border-slate-100">
+        <div class="flex items-center justify-between gap-2 mb-2">
+          <h3 class="font-extrabold text-slate-900 text-sm">${escapeHtml(String(slotName || ""))}</h3>
+          <div class="flex items-center gap-1.5 shrink-0">
+            <button type="button" onclick="saveMealSlotAsFavorite(${idx})"
+              class="w-7 h-7 rounded-lg border border-slate-200 hover:bg-amber-50 hover:border-amber-200 text-slate-500 hover:text-amber-600 flex items-center justify-center text-xs transition"
+              title="${escapeHtml(t.saveAsFavoriteBtn || "Favoriet")}" aria-label="Favoriet">♡</button>
+            <button type="button" onclick="openAddFoodModal(${idx})"
+              class="w-7 h-7 rounded-lg border border-slate-200 hover:bg-teal-50 hover:border-teal-200 text-slate-700 hover:text-teal-700 flex items-center justify-center text-sm font-bold transition"
+              title="${escapeHtml(t.addFoodBtn || "Toevoegen")}" aria-label="Toevoegen">+</button>
           </div>
         </div>
         <div>${itemsHtml}</div>
-      </div>
+      </section>
     `;
   }).join("");
 }
 
+window.markMealItemConsumed = async function (slotIdx, itemIdx) {
+  try {
+    const rawDate =
+      (typeof selectedDate !== "undefined" && selectedDate) ||
+      window.currentDate ||
+      new Date().toISOString().slice(0, 10);
+    const dateKey =
+      typeof resolveDiaryDateKey === "function" ? resolveDiaryDateKey(rawDate) : rawDate;
+
+    const dayRec = typeof getDayRecord === "function" ? getDayRecord(dateKey) : null;
+    const slotKey = String(slotIdx);
+    const items = dayRec?.meals?.[slotKey];
+    if (!Array.isArray(items) || !items[itemIdx]) return;
+
+    const item = items[itemIdx];
+    const wasPlanned = item.status === "planned" || item.planned === true;
+    if (!wasPlanned) return;
+
+    // Status bijwerken naar verbruikt
+    item.status = "consumed";
+    item.planned = false;
+    item.consumedAt = new Date().toISOString();
+
+    // Voorraad verlagen indien afkomstig uit stock batch (en nog niet eerder afgetrokken)
+    if (item.source === "stock" && item.sourceBatchId && !item._stockDeducted) {
+      const batches = Array.isArray(window.stockBatches) ? window.stockBatches : [];
+      const bIdx = batches.findIndex((b) => b && String(b.id) === String(item.sourceBatchId));
+      const qty = Math.max(0.01, Number(item.portions ?? item.servings) || 1);
+
+      if (bIdx >= 0) {
+        const batch = batches[bIdx];
+        const remaining = Math.max(0, Number(((Number(batch.portions) || 0) - qty).toFixed(2)));
+        batch.portions = remaining;
+        item._stockDeducted = true;
+
+        if (remaining <= 0) {
+          batches.splice(bIdx, 1);
+          if (typeof deleteStockBatchFromFirestore === "function") {
+            try { await deleteStockBatchFromFirestore(batch.id); } catch (e) { console.warn(e); }
+          }
+        } else if (typeof saveStockBatchToFirestore === "function") {
+          try { await saveStockBatchToFirestore(batch); } catch (e) { console.warn(e); }
+        }
+      }
+
+      const ud = typeof getSafeUserData === "function" ? getSafeUserData() : null;
+      if (ud && Array.isArray(ud.stockBatches)) {
+        ud.stockBatches = batches.slice();
+      }
+      if (typeof persistRecipesAndStockLocal === "function") {
+        persistRecipesAndStockLocal();
+      }
+    }
+
+    if (typeof saveUserData === "function") {
+      try { await saveUserData(false); } catch (e) { console.warn(e); }
+    } else if (typeof saveUserDataLocal === "function") {
+      saveUserDataLocal();
+    }
+
+    if (typeof renderAllViews === "function") renderAllViews();
+    if (typeof renderDiaryTab === "function") renderDiaryTab();
+    if (typeof renderInventoryTab === "function") renderInventoryTab();
+  } catch (err) {
+    console.error("markMealItemConsumed failed:", err);
+  }
+};
 window.changeDayMacroProfile = async function (profId) {
   const day = getDayRecord(selectedDate);
   day.profileId = profId;
   await saveUserData(false);
-  renderDiaryTab();
-  renderDashboardTab();
+  if (typeof renderAllViews === "function") renderAllViews();
+  else { renderDiaryTab(); renderDashboardTab?.(); }
 };
 
 window.adjustWater = async function (delta) {
   const day = getDayRecord(selectedDate);
-  day.waterMl = Math.max(0, (day.waterMl || 0) + delta);
+  day.waterMl = Math.max(0, Number(day.waterMl || 0) + Number(delta || 0));
   await saveUserData(false);
-  renderDiaryTab();
-  renderDashboardTab();
+  if (typeof renderAllViews === "function") renderAllViews();
+  else { renderDiaryTab(); renderDashboardTab?.(); }
 };
 
 window.markMealItemConsumed = async function (slotIdx, itemIdx) {
-  const day = getDayRecord(selectedDate);
-  const item = day.meals[String(slotIdx)]?.[itemIdx];
-  if (!item) return;
-  item.status = "consumed";
-  await saveUserData(false);
-  renderDiaryTab();
+  try {
+    const rawDate =
+      (typeof selectedDate !== "undefined" && selectedDate) ||
+      window.currentDate ||
+      new Date().toISOString().slice(0, 10);
+    const dateKey =
+      typeof resolveDiaryDateKey === "function" ? resolveDiaryDateKey(rawDate) : rawDate;
+
+    const ud =
+      (typeof getSafeUserData === "function" && getSafeUserData()) ||
+      (typeof userData !== "undefined" && userData) ||
+      window.userData ||
+      null;
+
+    const dayRec =
+      (typeof getDayRecord === "function" && getDayRecord(dateKey)) ||
+      ud?.days?.[dateKey] ||
+      null;
+
+    const slotKey = String(slotIdx);
+    const items = dayRec?.meals?.[slotKey];
+    if (!Array.isArray(items) || !items[itemIdx]) {
+      console.warn("markMealItemConsumed: geen item gevonden voor", { dateKey, slotKey, itemIdx, hasDayRec: Boolean(dayRec) });
+      return;
+    }
+
+    const item = items[itemIdx];
+    const wasPlanned = item.status === "planned" || item.planned === true;
+    if (!wasPlanned) return;
+
+    item.status = "consumed";
+    item.planned = false;
+    item.consumedAt = new Date().toISOString();
+
+    if (item.source === "stock" && item.sourceBatchId && !item._stockDeducted) {
+      const batches = Array.isArray(window.stockBatches) ? window.stockBatches : [];
+      let bIdx = batches.findIndex((b) => b && String(b.id) === String(item.sourceBatchId));
+
+      // Fallback als batch-id niet meer exact matcht (bijv. na herladen/samenvoegen)
+      if (bIdx < 0 && (item.refId || item.productKey)) {
+        bIdx = batches.findIndex(
+          (b) =>
+            b &&
+            ((item.refId && b.refId === item.refId) ||
+              (item.productKey && b.productKey === item.productKey)) &&
+            (!item.location || b.location === item.location)
+        );
+      }
+
+      const qty = Math.max(0.01, Number(item.portions ?? item.servings) || 1);
+
+      if (bIdx >= 0) {
+        const batch = batches[bIdx];
+        const remaining = Math.max(0, Number(((Number(batch.portions) || 0) - qty).toFixed(2)));
+        batch.portions = remaining;
+        item._stockDeducted = true;
+
+        if (remaining <= 0) {
+          batches.splice(bIdx, 1);
+          if (typeof deleteStockBatchFromFirestore === "function") {
+            try { await deleteStockBatchFromFirestore(batch.id); } catch (e) { console.warn(e); }
+          }
+        } else if (typeof saveStockBatchToFirestore === "function") {
+          try { await saveStockBatchToFirestore(batch); } catch (e) { console.warn(e); }
+        }
+      } else {
+        console.warn("markMealItemConsumed: batch niet gevonden in window.stockBatches", {
+          sourceBatchId: item.sourceBatchId,
+          batches: batches.map((b) => b.id),
+        });
+      }
+
+      if (ud && Array.isArray(ud.stockBatches)) {
+        ud.stockBatches = batches.slice();
+      }
+      if (typeof persistRecipesAndStockLocal === "function") {
+        persistRecipesAndStockLocal();
+      }
+    }
+
+    if (typeof saveUserData === "function") {
+      try { await saveUserData(false); } catch (e) { console.warn(e); }
+    } else if (typeof saveUserDataLocal === "function") {
+      saveUserDataLocal();
+    }
+
+    if (typeof renderAllViews === "function") renderAllViews();
+    if (typeof renderDiaryTab === "function") renderDiaryTab();
+    if (typeof renderInventoryTab === "function") renderInventoryTab();
+  } catch (err) {
+    console.error("markMealItemConsumed failed:", err);
+  }
 };
 
 window.removeMealItem = async function (slotIdx, itemIdx) {
   const day = getDayRecord(selectedDate);
-  const arr = day.meals[String(slotIdx)] || [];
+  day.meals = (day.meals && typeof day.meals === "object") ? day.meals : {};
+  const arr = Array.isArray(day.meals[String(slotIdx)]) ? day.meals[String(slotIdx)] : [];
   const [removed] = arr.splice(itemIdx, 1);
   day.meals[String(slotIdx)] = arr;
+  userData.fridge = Array.isArray(userData?.fridge) ? userData.fridge : [];
 
   if (removed && removed.deductedFromStock) {
     if (removed.isMealPrep && removed.mealPrepId) {
@@ -1556,7 +2522,8 @@ window.removeMealItem = async function (slotIdx, itemIdx) {
   }
 
   await saveUserData(false);
-  renderAllViews();
+  if (typeof renderAllViews === "function") renderAllViews();
+  else { renderDiaryTab(); renderDashboardTab?.(); }
 };
 
 // ==================== 11. ADD FOOD / MEAL PREP TO DIARY ====================
@@ -1579,26 +2546,37 @@ function suggestMealSlotIndexByTime() {
 }
 
 window.openAddFoodModal = function (slotIdx) {
-  const resolvedIdx = (slotIdx === null || slotIdx === undefined) ? suggestMealSlotIndexByTime() : Number(slotIdx);
-  activeMealSlotIndex = Math.max(0, Math.min(userData.mealSlots.length - 1, resolvedIdx));
+  const mealSlots = Array.isArray(userData?.mealSlots) && userData.mealSlots.length > 0
+    ? userData.mealSlots
+    : ["Ontbijt", "Lunch", "Diner", "Snacks"];
+
+  const suggestedIdx = typeof suggestMealSlotIndexByTime === "function"
+    ? suggestMealSlotIndexByTime()
+    : 0;
+  const resolvedIdx = (slotIdx === null || slotIdx === undefined || Number.isNaN(Number(slotIdx)))
+    ? Number(suggestedIdx || 0)
+    : Number(slotIdx);
+
+  activeMealSlotIndex = Math.max(0, Math.min(mealSlots.length - 1, resolvedIdx));
   selectedFoodForMeal = null;
 
   const slotSelect = document.getElementById("addFoodMealSlotSelect");
   if (slotSelect) {
-    slotSelect.innerHTML = userData.mealSlots.map((name, i) =>
-      `<option value="${i}" ${i === activeMealSlotIndex ? "selected" : ""}>${name}</option>`
+    slotSelect.innerHTML = mealSlots.map((name, i) =>
+      `<option value="${i}" ${i === activeMealSlotIndex ? "selected" : ""}>${escapeHtml(String(name ?? ""))}</option>`
     ).join("");
   }
 
-  const t = (typeof I18N !== "undefined" && I18N[currentLang]) ? I18N[currentLang] : I18N.nl;
+  const t = (typeof I18N !== "undefined" && I18N?.[currentLang]) ? I18N[currentLang] : (I18N?.nl || {});
   const btnFav = document.getElementById("btnSourceFavorites");
-  if (btnFav && t.sourceFavoritesTab) btnFav.textContent = t.sourceFavoritesTab;
+  if (btnFav && t.sourceFavoritesTab) btnFav.textContent = String(t.sourceFavoritesTab);
 
   document.getElementById("selectedFoodBox")?.classList.add("hidden");
   const searchEl = document.getElementById("mealFoodSearch");
   if (searchEl) searchEl.value = "";
-  populateCategoryDropdowns();
-  setAddFoodSource("products");
+
+  if (typeof populateCategoryDropdowns === "function") populateCategoryDropdowns();
+  if (typeof setAddFoodSource === "function") setAddFoodSource("products");
   document.getElementById("addFoodModal")?.classList.remove("hidden");
 };
 
@@ -2292,110 +3270,253 @@ window.deleteFridgeItem = async function (idx) {
 };
 
 // ==================== 13. PRODUCTS DATABASE & EDITOR ====================
-function getAllUniqueCategories() {
-  const set = new Set(Object.keys(CATEGORY_TRANSLATIONS));
-  productsMap.forEach(p => { if (p.category) set.add(p.category); });
-  const locale = currentLang === "en" ? "en" : "nl";
-  return Array.from(set).sort((a, b) =>
-    getCategoryLabel(a, currentLang).localeCompare(getCategoryLabel(b, currentLang), locale)
-  );
+
+function toProductDoc2027(raw = {}, fallbackOwnerId = "") {
+  const src = (raw && typeof raw === "object") ? raw : {};
+  const m = (src.macros && typeof src.macros === "object") ? src.macros : {};
+
+  const num = (v, d = 0) => {
+    const n = Number(v);
+    return Number.isFinite(n) ? n : d;
+  };
+
+  const rawUnit = String(src.unit || "").toLowerCase();
+  const unit = (rawUnit === "ml" || rawUnit === "mg") ? rawUnit : "mg";
+
+  const scope = src.scope === "private" ? "private" : "general";
+  const reviewStatus = (src.reviewStatus === "pending_review" || src.reviewStatus === "approved")
+    ? src.reviewStatus
+    : (scope === "general" ? "pending_review" : "approved");
+
+  const category = typeof normalizeCategory === "function"
+    ? normalizeCategory(src.category)
+    : (String(src.category || "").trim() || "overig");
+
+  const macros = {
+    kcal: num(m.kcal ?? src.kcal, 0),
+    fat: num(m.fat ?? src.fat, 0),
+    carbs: num(m.carbs ?? src.carbs, 0),
+    fiber: num(m.fiber ?? src.fiber, 0),
+    protein: num(m.protein ?? src.protein, 0),
+  };
+
+  return {
+    id: String(src.id || ""),
+    name: String(src.name || "").trim(),
+    brand: String(src.brand || "").trim(),
+    category,
+    packageVolume: num(src.packageVolume ?? src.volume ?? src.packSize, 0),
+    unitVolume: num(src.unitVolume ?? src.portionSize, 0),
+    unit,
+    scope,
+    ownerId: String(src.ownerId || fallbackOwnerId || ""),
+    reviewStatus,
+    macros,
+    // Tijdelijke compatibiliteit tot alle callers macros.* lezen
+    kcal: macros.kcal,
+    fat: macros.fat,
+    carbs: macros.carbs,
+    fiber: macros.fiber,
+    protein: macros.protein,
+  };
 }
 
-function populateCategoryDropdowns() {
-  const t = I18N[currentLang];
-  const cats = getAllUniqueCategories();
-  const optionsHtml = `<option value="">${t.allCategories}</option>` +
-    cats.map(c => `<option value="${c}">${getCategoryLabel(c, currentLang)}</option>`).join("");
+function normalizeProductRecord(raw = {}, fallbackOwnerId = "") {
+  return toProductDoc2027(raw, fallbackOwnerId);
+}
+
+function getCategoryList2027() {
+  if (Array.isArray(PRODUCT_CATEGORIES_2027) && PRODUCT_CATEGORIES_2027.length > 0) {
+    return PRODUCT_CATEGORIES_2027;
+  }
+  return [
+    { id: "zuivel-eieren", label: "Zuivel & eieren" },
+    { id: "vlees", label: "Vlees" },
+    { id: "vis", label: "Vis" },
+    { id: "groenten", label: "Groenten" },
+    { id: "fruit", label: "Fruit" },
+    { id: "brood-granen", label: "Brood & granen" },
+    { id: "vetten-noten-sauzen", label: "Vetten, noten & sauzen" },
+    { id: "dranken", label: "Dranken" },
+    { id: "snacks-zoet", label: "Snacks & zoet" },
+    { id: "overig", label: "Overig" },
+  ];
+}
+
+function getProductCategoryLabel(catIdOrLabel) {
+  const normalized = typeof normalizeCategory === "function"
+    ? normalizeCategory(catIdOrLabel)
+    : String(catIdOrLabel || "overig");
+
+  const match = getCategoryList2027().find(c => c.id === normalized);
+  if (match) {
+    if (currentLang === "en" && typeof getCategoryLabel === "function") {
+      return getCategoryLabel(normalized, "en");
+    }
+    return match.label;
+  }
+  return typeof getCategoryLabel === "function"
+    ? getCategoryLabel(normalized, currentLang)
+    : "Overig";
+}
+
+function populateCategoryDropdowns(selectedEditorCategory = null) {
+  const t = (typeof I18N !== "undefined" && I18N?.[currentLang]) ? I18N[currentLang] : (I18N?.nl || {});
+  const cats = getCategoryList2027();
+
+  const filterHtml =
+    `<option value="">${escapeHtml(t.allCategories || "Alle categorieën")}</option>` +
+    cats.map(c => `<option value="${c.id}">${escapeHtml(getProductCategoryLabel(c.id))}</option>`).join("");
 
   ["productDbCategoryFilter", "mealFoodCatFilter"].forEach(id => {
     const el = document.getElementById(id);
-    if (el) {
-      const prev = el.value;
-      el.innerHTML = optionsHtml;
-      if (prev) el.value = prev;
-    }
+    if (!el) return;
+    const prev = el.value;
+    el.innerHTML = filterHtml;
+    if (prev && cats.some(c => c.id === prev)) el.value = prev;
+    else el.value = "";
   });
 
-  const scanSel = document.getElementById("scanProdCat");
-  if (scanSel) {
-    scanSel.innerHTML = cats.map(c => `<option value="${c}">${getCategoryLabel(c, currentLang)}</option>`).join("");
-  }
+  const baseEditorHtml = cats
+    .map(c => `<option value="${c.id}">${escapeHtml(getProductCategoryLabel(c.id))}</option>`)
+    .join("");
+
+  const editorSelectHtml =
+    baseEditorHtml +
+    `<option value="__NEW__">${escapeHtml(t.newCategoryOption || "+ Nieuwe categorie…")}</option>`;
+
+  ["editProdCategorySelect", "scanProdCat"].forEach(id => {
+    const el = document.getElementById(id);
+    if (!el) return;
+
+    const isEditorSelect = id === "editProdCategorySelect";
+    const currentTarget = selectedEditorCategory ?? el.value ?? "overig";
+    const normalized = currentTarget === "__NEW__" && isEditorSelect
+      ? "__NEW__"
+      : (typeof normalizeCategory === "function" ? normalizeCategory(currentTarget) : "overig");
+
+    el.innerHTML = isEditorSelect ? editorSelectHtml : baseEditorHtml;
+    el.value = normalized;
+  });
 }
 
 window.renderProductsTab = function () {
-  const t = I18N[currentLang];
-  const q = (document.getElementById("productDbSearch")?.value || "").toLowerCase().trim();
-  const cat = document.getElementById("productDbCategoryFilter")?.value || "";
-
-  const all = Array.from(productsMap.values());
-  const countEl = document.getElementById("lblProductsCount");
-  if (countEl) countEl.textContent = t.productsCount.replace("{0}", all.length);
-
-  const filtered = all.filter(p => {
-    const matchQ = !q || p.name.toLowerCase().includes(q);
-    const matchC = !cat || p.category === cat;
-    return matchQ && matchC;
-  });
-
+  const t = (typeof I18N !== "undefined" && I18N?.[currentLang]) ? I18N[currentLang] : (I18N?.nl || {});
   const listEl = document.getElementById("productsDbList");
   if (!listEl) return;
-  listEl.innerHTML = filtered.slice(0, 120).map(p => `
-    <div class="bg-white rounded-2xl p-3.5 card-shadow border border-slate-100 flex items-center justify-between gap-3">
-      <div class="min-w-0">
-        <div class="flex items-center gap-1.5">
-          <span class="font-bold text-xs sm:text-sm text-slate-900 truncate">${escapeHtml(p.name)}</span>
-          <span class="px-2 py-0.5 rounded-full bg-slate-100 text-slate-600 text-[10px] font-bold shrink-0">${getCategoryLabel(p.category, currentLang)}</span>
+
+  populateCategoryDropdowns();
+
+  const q = (document.getElementById("productDbSearch")?.value || "").toLowerCase().trim();
+  const rawCat = document.getElementById("productDbCategoryFilter")?.value || "";
+  const catFilter = rawCat ? normalizeCategory(rawCat) : "";
+  const scopeFilter = document.getElementById("productDbScopeFilter")?.value || "all";
+
+  const allRaw = (typeof productsMap !== "undefined" && productsMap instanceof Map)
+    ? Array.from(productsMap.values())
+    : (Array.isArray(userData?.products) ? userData.products : []);
+
+  const countEl = document.getElementById("lblProductsCount");
+  if (countEl && t.productsCount) {
+    countEl.textContent = String(t.productsCount).replace("{0}", String(allRaw.length));
+  }
+
+  const normalized = allRaw.map(item => normalizeProductRecord(item));
+
+  const filtered = normalized.filter(p => {
+    const matchScope = scopeFilter === "all" || p.scope === scopeFilter;
+    const catLabel = getProductCategoryLabel(p.category).toLowerCase();
+    const matchQ = !q || `${p.name} ${p.brand} ${p.category} ${catLabel}`.toLowerCase().includes(q);
+    const matchC = !catFilter || p.category === catFilter;
+    return matchScope && matchQ && matchC;
+  });
+
+  if (filtered.length === 0) {
+    listEl.innerHTML = `
+      <div class="bg-white rounded-3xl p-6 text-center text-xs text-slate-400 border border-slate-100">
+        ${escapeHtml(t.noProductsFound || "Geen producten gevonden.")}
+      </div>`;
+    return;
+  }
+
+  listEl.innerHTML = filtered.slice(0, 120).map(p => {
+    const scopeBadge = p.scope === "private"
+      ? `<span class="px-2 py-0.5 rounded-full bg-slate-100 text-slate-700 text-[10px] font-bold shrink-0">🔒 Privé</span>`
+      : `<span class="px-2 py-0.5 rounded-full bg-teal-50 text-teal-700 text-[10px] font-bold shrink-0">🌐 Algemeen</span>`;
+
+    const catLabel = getProductCategoryLabel(p.category);
+    const metaParts = [
+      p.brand,
+      catLabel,
+      p.packageVolume > 0 ? `${fmtInt(p.packageVolume)} ${p.unit}` : "",
+    ].filter(Boolean).map(part => escapeHtml(String(part))).join(" · ");
+
+    const unitHint = p.unitVolume > 0
+      ? `<span class="text-[10px] text-slate-400 ml-1">(${fmtInt(p.unitVolume)} ${p.unit}/stuk)</span>`
+      : "";
+
+    return `
+      <article onclick="openProductEditorModal('${escapeHtml(p.id)}')"
+        class="bg-white rounded-2xl p-3.5 border border-slate-100 card-shadow cursor-pointer hover:border-teal-200 transition space-y-1.5">
+        <div class="flex items-start justify-between gap-2">
+          <div class="min-w-0">
+            <h3 class="text-sm font-extrabold text-slate-900 truncate">${escapeHtml(p.name)}</h3>
+            <p class="text-[11px] text-slate-500 truncate">${metaParts}${unitHint}</p>
+          </div>
+          ${scopeBadge}
         </div>
-        <div class="text-[11px] text-slate-500 mt-1">
-          <strong class="text-teal-700">${p.kcal} kcal</strong> • P: ${p.protein}g • C: ${p.carbs}g • F: ${p.fat}g • Fib: ${p.fiber || 0}g
+        <div class="text-[11px] font-semibold text-slate-700 tabular-nums">
+          ${formatFuelMacrosLine(p.macros, "label")}
         </div>
-      </div>
-      <button onclick="openProductEditorModal('${p.id}')" class="px-3 py-1.5 rounded-xl bg-slate-100 hover:bg-teal-50 text-slate-700 hover:text-teal-800 text-xs font-bold shrink-0">
-        ✏️ ${t.editBtn}
-      </button>
-    </div>
-  `).join("");
+      </article>
+    `;
+  }).join("");
 };
 
-window.openProductEditorModal = function (prodId) {
-  const t = I18N[currentLang];
-  const cats = getAllUniqueCategories();
-  const catSel = document.getElementById("editProdCategorySelect");
-  if (catSel) {
-    catSel.innerHTML = cats.map(c => `<option value="${c}">${getCategoryLabel(c, currentLang)}</option>`).join("") +
-      `<option value="__NEW__">${t.newCatOption}</option>`;
+window.openProductEditorModal = function (productId = null) {
+  const defaultScope = userData?.settings?.defaultProductList === "general" ? "general" : "private";
+  const raw = (productId && typeof productsMap !== "undefined" && productsMap instanceof Map)
+    ? productsMap.get(String(productId))
+    : null;
+  const p = raw ? normalizeProductRecord(raw) : null;
+  const initialCategory = p ? p.category : "overig";
+
+  populateCategoryDropdowns(initialCategory);
+
+  const setVal = (id, val) => {
+    const el = document.getElementById(id);
+    if (el) el.value = val;
+  };
+
+  const titleEl = document.getElementById("productEditorTitle");
+  if (titleEl) {
+    const t = (typeof I18N !== "undefined" && I18N?.[currentLang]) ? I18N[currentLang] : (I18N?.nl || {});
+    titleEl.textContent = p
+      ? (t.editProduct || "Product bewerken")
+      : (t.newProduct || "Nieuw product");
   }
+
+  setVal("editProductId", p ? p.id : "");
+  setVal("prodNameInput", p ? p.name : "");
+  setVal("prodBrandInput", p ? p.brand : "");
+  setVal("editProdCategorySelect", initialCategory);
+  setVal("editProdNewCategory", "");
+  setVal("prodPackageVolumeInput", p?.packageVolume || "");
+  setVal("prodUnitVolumeInput", p?.unitVolume || "");
+  setVal("prodUnitInput", p ? p.unit : "mg");
+  setVal("prodKcalInput", p ? Math.round(p.macros.kcal) : "");
+  setVal("prodFatInput", p ? p.macros.fat : 0);
+  setVal("prodCarbsInput", p ? p.macros.carbs : 0);
+  setVal("prodFiberInput", p ? p.macros.fiber : 0);
+  setVal("prodProteinInput", p ? p.macros.protein : 0);
+  setVal("prodScopeInput", p ? p.scope : defaultScope);
 
   document.getElementById("newCategoryInputWrap")?.classList.add("hidden");
-  const newCatInput = document.getElementById("editProdNewCategory");
-  if (newCatInput) newCatInput.value = "";
-
-  if (prodId && productsMap.has(prodId)) {
-    const p = productsMap.get(prodId);
-    document.getElementById("productEditorTitle").textContent = t.editProductTitle;
-    document.getElementById("editProdId").value = p.id;
-    document.getElementById("editProdName").value = p.name;
-    if (catSel) catSel.value = cats.includes(p.category) ? p.category : "Overig";
-    document.getElementById("editProdKcal").value = p.kcal;
-    document.getElementById("editProdProt").value = p.protein;
-    document.getElementById("editProdCarbs").value = p.carbs;
-    document.getElementById("editProdFat").value = p.fat;
-    document.getElementById("editProdFiber").value = p.fiber || 0;
-    document.getElementById("editProdSalt").value = p.salt || 0;
-  } else {
-    document.getElementById("productEditorTitle").textContent = t.createProductTitle;
-    document.getElementById("editProdId").value = "";
-    document.getElementById("editProdName").value = "";
-    if (catSel) catSel.value = "Overig";
-    document.getElementById("editProdKcal").value = "";
-    document.getElementById("editProdProt").value = "";
-    document.getElementById("editProdCarbs").value = "";
-    document.getElementById("editProdFat").value = "";
-    document.getElementById("editProdFiber").value = "";
-    document.getElementById("editProdSalt").value = "";
-  }
-
   document.getElementById("productEditorModal")?.classList.remove("hidden");
+};
+
+window.closeProductEditorModal = function () {
+  document.getElementById("productEditorModal")?.classList.add("hidden");
 };
 
 window.toggleNewCategoryInput = function () {
@@ -2403,41 +3524,2014 @@ window.toggleNewCategoryInput = function () {
   document.getElementById("newCategoryInputWrap")?.classList.toggle("hidden", val !== "__NEW__");
 };
 
-window.saveProductFromEditor = async function () {
-  const name = (document.getElementById("editProdName")?.value || "").trim();
-  if (!name) return;
+window.saveProductFromEditor = async function (event) {
+  event?.preventDefault();
+  const getVal = (id) => document.getElementById(id)?.value ?? "";
 
-  let category = document.getElementById("editProdCategorySelect")?.value || "Overig";
-  if (category === "__NEW__") {
-    const customCat = (document.getElementById("editProdNewCategory")?.value || "").trim();
-    category = customCat || "Overig";
-  }
-  category = normalizeCategory(category);
+  const existingId = String(getVal("editProductId") || "").trim();
+  const id = existingId || `prod_${Date.now()}`;
+  const isNew = !existingId;
+  const scope = getVal("prodScopeInput") === "general" ? "general" : "private";
+  const unit = getVal("prodUnitInput") === "ml" ? "ml" : "mg";
 
-  const existingId = document.getElementById("editProdId")?.value || "";
-  const id = existingId || `custom_${Date.now()}`;
+const selectedCat = getVal("editProdCategorySelect") || "overig";
+const customCat = getVal("editProdNewCategory").trim();
+const rawCategory = (selectedCat === "__NEW__" && customCat) ? customCat : selectedCat;
 
-  const productObj = {
+  const uid = (typeof currentUser !== "undefined" && currentUser?.uid) ? currentUser.uid : "";
+  const existing = (typeof productsMap !== "undefined" && productsMap instanceof Map)
+    ? productsMap.get(id)
+    : null;
+
+  const product = toProductDoc2027({
     id,
-    name,
-    category,
-    kcal: Number(document.getElementById("editProdKcal")?.value || 0),
-    protein: Number(document.getElementById("editProdProt")?.value || 0),
-    carbs: Number(document.getElementById("editProdCarbs")?.value || 0),
-    fat: Number(document.getElementById("editProdFat")?.value || 0),
-    fiber: Number(document.getElementById("editProdFiber")?.value || 0),
-    salt: Number(document.getElementById("editProdSalt")?.value || 0),
-    isCustom: true,
-    updatedAt: new Date().toISOString()
-  };
+    name: getVal("prodNameInput"),
+    brand: getVal("prodBrandInput"),
+    category: rawCategory,
+    packageVolume: getVal("prodPackageVolumeInput"),
+    unitVolume: getVal("prodUnitVolumeInput"),
+    unit,
+    scope,
+    ownerId: existing?.ownerId || uid,
+    reviewStatus: scope === "general"
+      ? (isNew ? "pending_review" : (existing?.reviewStatus || "pending_review"))
+      : "approved",
+    macros: {
+      kcal: getVal("prodKcalInput"),
+      fat: getVal("prodFatInput"),
+      carbs: getVal("prodCarbsInput"),
+      fiber: getVal("prodFiberInput"),
+      protein: getVal("prodProteinInput"),
+    },
+  }, uid);
 
-  await saveProductToSharedCloud(productObj);
-  closeModal("productEditorModal");
-  populateCategoryDropdowns();
-  renderProductsTab();
-  showToast(I18N[currentLang].toastProductSaved, "bg-emerald-600");
+  if (!product.name) return;
+
+  if (typeof productsMap !== "undefined" && productsMap instanceof Map) {
+    productsMap.set(product.id, product);
+  }
+  if (typeof saveProductToFirestore === "function") {
+    await saveProductToFirestore(product);
+  } else if (typeof persistUserData === "function") {
+    await persistUserData();
+  }
+
+  closeProductEditorModal();
+  if (typeof renderProductsTab === "function") renderProductsTab();
 };
 
+// ==================== 14. RECIPES BOOK (FR-FUEL-REC) ====================
+const RECIPE_CATEGORIES = [
+  { id: "all", label: "Alle" },
+  { id: "salades", label: "Salades" },
+  { id: "pastas", label: "Pasta's" },
+  { id: "vlees", label: "Vlees" },
+  { id: "vis", label: "Vis" },
+  { id: "ovenschotels", label: "Ovenschotels" },
+  { id: "soep", label: "Soep" },
+  { id: "ontbijt", label: "Ontbijt" },
+  { id: "sauzen", label: "Sauzen" },
+  { id: "desserts", label: "Desserts" },
+];
+
+window.activeRecipeCategory = window.activeRecipeCategory || "all";
+
+function normalizeRecipeCategory(cat) {
+  const raw = String(cat || "").trim().toLowerCase();
+  const map = {
+    all: "all",
+    alle: "all",
+    salade: "salades",
+    salades: "salades",
+    pasta: "pastas",
+    pastas: "pastas",
+    "pasta's": "pastas",
+    vlees: "vlees",
+    vis: "vis",
+    ovenschotel: "ovenschotels",
+    ovenschotels: "ovenschotels",
+    soep: "soep",
+    ontbijt: "ontbijt",
+    saus: "sauzen",
+    sauzen: "sauzen",
+    dessert: "desserts",
+    desserts: "desserts",
+  };
+  return map[raw] || "salades";
+}
+
+function getRecipeCategoryLabel(cat) {
+  const norm = normalizeRecipeCategory(cat);
+  return RECIPE_CATEGORIES.find((c) => c.id === norm)?.label || "Salades";
+}
+
+// helpers voor firestore recipes en stock batches
+async function saveRecipeToFirestore(recipe) {
+  const uid = (typeof currentUser !== "undefined" && currentUser?.uid) ? currentUser.uid : null;
+  if (!uid || typeof db === "undefined" || !recipe?.id) return;
+
+  await setDoc(doc(db, "users", uid, "recipes", recipe.id), {
+    ...recipe,
+    ownerId: uid,
+    updatedAt: new Date().toISOString(),
+  }, { merge: true });
+}
+
+async function saveStockBatchToFirestore(batch) {
+  const uid = (typeof currentUser !== "undefined" && currentUser?.uid) ? currentUser.uid : null;
+  if (!uid || typeof db === "undefined" || !batch?.id) return;
+
+  await setDoc(doc(db, "users", uid, "stockBatches", batch.id), {
+    ...batch,
+    ownerId: uid,
+  }, { merge: true });
+}
+
+async function loadRecipesAndStockFromFirestore(uid) {
+  if (!uid || typeof db === "undefined") return;
+
+  // Recepten laden
+  const recSnap = await getDocs(collection(db, "users", uid, "recipes"));
+  window.recipesMap.clear();
+  recSnap.forEach(d => {
+    const norm = normalizeRecipeRecord({ id: d.id, ...d.data() }, uid);
+    if (norm.id) window.recipesMap.set(norm.id, norm);
+  });
+
+  // Voorraadbatches laden
+  const stockSnap = await getDocs(collection(db, "users", uid, "stockBatches"));
+  window.stockBatches = [];
+  stockSnap.forEach(d => {
+    const data = d.data();
+    if (Number(data?.portions) > 0) {
+      window.stockBatches.push({ id: d.id, ...data });
+    }
+  });
+
+  if (typeof renderRecipesTab === "function") renderRecipesTab();
+  if (typeof renderInventoryTab === "function") renderInventoryTab();
+}
+
+// -- helperfuncties voor recipes en stock bewaren
+const EMPULSE_RECIPES_LS_KEY = "empulse_recipes_v2027";
+const EMPULSE_STOCK_LS_KEY = "empulse_stock_batches_v2027";
+
+window.recipesMap = (window.recipesMap instanceof Map) ? window.recipesMap : new Map();
+window.stockBatches = Array.isArray(window.stockBatches) ? window.stockBatches : [];
+
+window.hydrateRecipesAndStock = function () {
+  const ud = (typeof getSafeUserData === "function") ? getSafeUserData() : null;
+
+  // 1. Recepten laden (voorkeur: userData -> localStorage)
+  let rawRecipes = Array.isArray(ud?.recipes) ? ud.recipes : null;
+  if (!rawRecipes) {
+    try {
+      const saved = localStorage.getItem(EMPULSE_RECIPES_LS_KEY);
+      if (saved) rawRecipes = JSON.parse(saved);
+    } catch (_) {}
+  }
+  if (Array.isArray(rawRecipes)) {
+    window.recipesMap.clear();
+    rawRecipes.forEach(r => {
+      const norm = normalizeRecipeRecord(r);
+      if (norm.id) window.recipesMap.set(norm.id, norm);
+    });
+  }
+
+  // 2. Voorraad-batches laden (voorkeur: userData -> localStorage)
+  let rawBatches = Array.isArray(ud?.stockBatches) ? ud.stockBatches : null;
+  if (!rawBatches) {
+    try {
+      const saved = localStorage.getItem(EMPULSE_STOCK_LS_KEY);
+      if (saved) rawBatches = JSON.parse(saved);
+    } catch (_) {}
+  }
+  if (Array.isArray(rawBatches)) {
+    window.stockBatches = rawBatches.filter(b => b && b.id && Number(b.portions) > 0);
+  }
+};
+
+window.persistRecipesAndStockLocal = function () {
+  try {
+    localStorage.setItem(
+      EMPULSE_RECIPES_LS_KEY,
+      JSON.stringify(Array.from(window.recipesMap.values()))
+    );
+    localStorage.setItem(
+      EMPULSE_STOCK_LS_KEY,
+      JSON.stringify(window.stockBatches)
+    );
+  } catch (err) {
+    console.warn("Kon recepten/voorraad niet lokaal opslaan:", err);
+  }
+};
+
+function normalizeRecipeRecord(raw = {}, fallbackOwnerId = "") {
+  const src = (raw && typeof raw === "object") ? raw : {};
+  const servings = Math.max(1, Number(src.servings) || 1);
+  const ingredients = Array.isArray(src.ingredients)
+    ? src.ingredients
+        .map(ing => ({
+          productId: String(ing?.productId || "").trim(),
+          amount: Math.max(0, Number(ing?.amount) || 0),
+          unit: ing?.unit === "ml" ? "ml" : "mg",
+        }))
+        .filter(ing => ing.productId && ing.amount > 0)
+    : [];
+
+  return {
+    id: String(src.id || "").trim(),
+    title: String(src.title || "").trim(),
+    category: normalizeRecipeCategory(src.category),
+    servings,
+    imageUrl: String(src.imageUrl || src.photoUrl || "").trim(),
+    notes: String(src.notes || "").trim(),
+    ingredients,
+    ownerId: String(src.ownerId || fallbackOwnerId || ""),
+    updatedAt: src.updatedAt || null,
+  };
+}
+
+function getSafeUserData() {
+  if (typeof userData !== "undefined" && userData && typeof userData === "object") {
+    return userData;
+  }
+  return window.userData && typeof window.userData === "object" ? window.userData : null;
+}
+window.getSafeUserData = getSafeUserData;
+
+function getRecipesList() {
+  if (window.recipesMap instanceof Map && window.recipesMap.size > 0) {
+    return Array.from(window.recipesMap.values()).map(r => normalizeRecipeRecord(r));
+  }
+  const ud = getSafeUserData();
+  if (Array.isArray(ud?.recipes)) {
+    return ud.recipes.map(r => normalizeRecipeRecord(r));
+  }
+  return [];
+}
+
+function computeRecipeMacros(recipe) {
+  const total = { kcal: 0, fat: 0, carbs: 0, fiber: 0, protein: 0 };
+  const map = (typeof productsMap !== "undefined" && productsMap instanceof Map) ? productsMap : null;
+
+  for (const ing of (recipe.ingredients || [])) {
+    const rawProd = map?.get(ing.productId);
+    if (!rawProd) continue;
+    const p = normalizeProductRecord(rawProd);
+    const factor = (Number(ing.amount) || 0) / 100; // waarden per 100 g/ml
+    total.kcal += (p.macros?.kcal ?? p.kcal ?? 0) * factor;
+    total.fat += (p.macros?.fat ?? p.fat ?? 0) * factor;
+    total.carbs += (p.macros?.carbs ?? p.carbs ?? 0) * factor;
+    total.fiber += (p.macros?.fiber ?? p.fiber ?? 0) * factor;
+    total.protein += (p.macros?.protein ?? p.protein ?? 0) * factor;
+  }
+
+  const servings = Math.max(1, Number(recipe.servings) || 1);
+  const perServing = {
+    kcal: total.kcal / servings,
+    fat: total.fat / servings,
+    carbs: total.carbs / servings,
+    fiber: total.fiber / servings,
+    protein: total.protein / servings,
+  };
+
+  return { total, perServing };
+}
+
+function readRecipeIngredientsFromDom() {
+  return Array.from(document.querySelectorAll("#recipeIngredientsContainer .recipe-ing-row"))
+    .map(row => ({
+      productId: row.querySelector(".ing-product")?.value || "",
+      amount: Number(row.querySelector(".ing-amount")?.value || 0),
+      unit: row.querySelector(".ing-unit")?.value === "ml" ? "ml" : "mg",
+    }))
+    .filter(ing => ing.productId && ing.amount > 0);
+}
+
+// Macro's zonder decimalen en met icoontjes in de mockup-volgorde: kcal, vet, koolhydraten, eiwit, vezels
+function formatRecipeIconMacros(m = {}) {
+  const r = (v) => (typeof fmtInt === "function" ? fmtInt(v) : String(Math.round(Number(v) || 0)));
+  return `
+    <span class="inline-flex flex-wrap items-center gap-x-2.5 gap-y-0.5 text-[11px] font-bold text-slate-700 tabular-nums">
+      <span title="kcal">🔥 ${r(m.kcal)}</span>
+      <span title="Vet (g)">🥑 ${r(m.fat)}</span>
+      <span title="Koolhydraten (g)">🌾 ${r(m.carbs)}</span>
+      <span title="Eiwit (g)">🥦 ${r(m.protein)}</span>
+      <span title="Vezels (g)">🐟 ${r(m.fiber)}</span>
+    </span>
+  `;
+}
+
+function formatRecipeMacrosPreview(m) {
+  const r = (v) => Math.round(Number(v) || 0);
+  return `🔥 ${r(m.kcal)} · 🥑 ${r(m.fat)} · 🌾 ${r(m.carbs)} · 🥦 ${r(m.protein)} · 🐟 ${r(m.fiber)}`;
+}
+
+function getTodayIsoDate() {
+  return new Date().toISOString().slice(0, 10);
+}
+
+window.openRecipeStockModal = function (recipeId) {
+  const recipe = getRecipesList().find(r => r.id === String(recipeId));
+  if (!recipe) return;
+
+  document.getElementById("stockRecipeId").value = recipe.id;
+  document.getElementById("recipeStockTitle").textContent = "Porties naar voorraad";
+  document.getElementById("recipeStockSubtitle").textContent = `${recipe.title} · ${recipe.servings} porties totaal`;
+
+  const wrap = document.getElementById("recipeStockRows");
+  if (wrap) wrap.innerHTML = "";
+
+  addRecipeStockRow({
+    portions: recipe.servings,
+    location: "fridge",
+    productionDate: getTodayIsoDate(),
+    expiryDate: "",
+  });
+
+  document.getElementById("recipeStockModal")?.classList.remove("hidden");
+};
+
+window.closeRecipeStockModal = function () {
+  document.getElementById("recipeStockModal")?.classList.add("hidden");
+};
+
+window.addRecipeStockRow = function (batch = {}) {
+  const wrap = document.getElementById("recipeStockRows");
+  if (!wrap) return;
+
+  const prodDate = batch.productionDate || getTodayIsoDate();
+  const expDate = batch.expiryDate || "";
+  const loc = batch.location || "fridge";
+  const portions = Number(batch.portions ?? 1) || 1;
+
+  const row = document.createElement("div");
+  row.className = "stock-alloc-row bg-slate-50 border border-slate-200 rounded-2xl p-3 space-y-2.5";
+  row.innerHTML = `
+    <div class="flex items-center gap-2">
+      <select class="stock-loc min-w-0 flex-1 w-full px-3 py-2 rounded-xl bg-white border border-slate-200 text-xs font-bold text-slate-800 focus:outline-none focus:ring-2 focus:ring-teal-500">
+        <option value="fridge" ${loc === "fridge" ? "selected" : ""}>Koelkast</option>
+        <option value="freezer" ${loc === "freezer" ? "selected" : ""}>Diepvries</option>
+        <option value="pantry" ${loc === "pantry" ? "selected" : ""}>Voorraadkast</option>
+      </select>
+      <div class="relative w-24 shrink-0">
+        <input type="number" min="0.25" step="0.25" value="${portions}" oninput="updateRecipeStockSummary()"
+          class="stock-portions w-full px-2.5 py-2 pr-10 rounded-xl bg-white border border-slate-200 text-xs font-extrabold text-slate-800 tabular-nums focus:outline-none focus:ring-2 focus:ring-teal-500" />
+        <span class="pointer-events-none absolute right-2.5 top-1/2 -translate-y-1/2 text-[10px] font-bold text-slate-400">port.</span>
+      </div>
+      <button type="button" onclick="this.closest('.stock-alloc-row').remove(); updateRecipeStockSummary();"
+        class="w-8 h-8 rounded-xl bg-white border border-slate-200 text-slate-400 hover:text-rose-600 font-bold shrink-0">
+        ✕
+      </button>
+    </div>
+    <div class="grid grid-cols-1 sm:grid-cols-2 gap-2">
+      <div class="min-w-0">
+        <label class="block text-[10px] font-bold text-slate-500 mb-0.5">Bereidingsdatum</label>
+        <input type="date" value="${prodDate}" class="stock-prod-date w-full min-w-0 px-2.5 py-1.5 rounded-xl bg-white border border-slate-200 text-xs font-semibold text-slate-800" />
+      </div>
+      <div class="min-w-0">
+        <label class="block text-[10px] font-bold text-slate-500 mb-0.5">THT-datum (optioneel)</label>
+        <input type="date" value="${expDate}" class="stock-exp-date w-full min-w-0 px-2.5 py-1.5 rounded-xl bg-white border border-slate-200 text-xs font-semibold text-slate-800" />
+      </div>
+    </div>
+  `;
+  wrap.appendChild(row);
+  updateRecipeStockSummary();
+};
+
+window.updateRecipeStockSummary = function () {
+  const recipeId = document.getElementById("stockRecipeId")?.value;
+  const recipe = getRecipesList().find(r => r.id === recipeId);
+  const totalServings = recipe ? recipe.servings : 0;
+
+  const allocated = Array.from(document.querySelectorAll("#recipeStockRows .stock-alloc-row"))
+    .reduce((sum, row) => sum + (Number(row.querySelector(".stock-portions")?.value) || 0), 0);
+
+  const el = document.getElementById("recipeStockSummary");
+  if (!el) return;
+  const over = totalServings > 0 && allocated > totalServings;
+  el.className = over
+    ? "text-xs font-extrabold text-amber-700 tabular-nums"
+    : "text-xs font-extrabold text-slate-700 tabular-nums";
+  el.textContent = `${allocated} / ${totalServings} porties verdeeld`;
+};
+
+window.saveRecipeStockAllocations = async function (event) {
+  event?.preventDefault();
+  try {
+    const recipeId = document.getElementById("stockRecipeId")?.value;
+    const recipe = getRecipesList().find(r => r.id === recipeId);
+    if (!recipe) return;
+
+    const { perServing } = computeRecipeMacros(recipe);
+    const rows = Array.from(document.querySelectorAll("#recipeStockRows .stock-alloc-row"));
+    const uid = (typeof currentUser !== "undefined" && currentUser?.uid) ? currentUser.uid : "";
+
+    const newBatches = rows
+      .map(row => {
+        const prodDate = row.querySelector(".stock-prod-date")?.value || getTodayIsoDate();
+        const expDate = row.querySelector(".stock-exp-date")?.value || "";
+        return {
+          id: `batch_${Date.now()}_${Math.random().toString(36).slice(2, 6)}`,
+          kind: "recipe",
+          refId: recipe.id,
+          title: recipe.title,
+          category: recipe.category || "salades",
+          imageUrl: recipe.imageUrl || "",
+          location: row.querySelector(".stock-loc")?.value || "fridge",
+          portions: Number(row.querySelector(".stock-portions")?.value) || 0,
+          productionDate: prodDate,
+          preparedDate: prodDate,
+          expiryDate: expDate,
+          bestBeforeDate: expDate || null,
+          macrosPerServing: perServing,
+          ownerId: uid,
+          createdAt: new Date().toISOString(),
+        };
+      })
+      .filter(b => b.portions > 0);
+
+    if (newBatches.length === 0) return;
+
+    window.stockBatches.push(...newBatches);
+
+    const ud = (typeof getSafeUserData === "function") ? getSafeUserData() : null;
+    if (ud) {
+      ud.stockBatches = Array.isArray(ud.stockBatches) ? ud.stockBatches : [];
+      ud.stockBatches.push(...newBatches);
+    }
+
+    if (typeof saveStockBatchToFirestore === "function") {
+      await Promise.all(newBatches.map(batch => saveStockBatchToFirestore(batch)));
+    } else if (typeof persistUserData === "function") {
+      await persistUserData();
+    }
+
+    if (typeof persistRecipesAndStockLocal === "function") {
+      persistRecipesAndStockLocal();
+    }
+    if (typeof renderInventoryTab === "function") {
+      renderInventoryTab();
+    }
+
+    closeRecipeStockModal();
+  } catch (err) {
+    console.error("saveRecipeStockAllocations failed:", err);
+  }
+};
+
+// ==================== RENDEREN, CATEGORIEËN, KOPIËREN & OPSLAAN ====================
+
+window.setRecipeCategoryFilter = function (catId) {
+  window.activeRecipeCategory = catId === "all" ? "all" : normalizeRecipeCategory(catId);
+  renderRecipesTab();
+};
+
+function renderRecipeCategoryFilterBar() {
+  const active = normalizeRecipeCategory(window.activeRecipeCategory || "all");
+  return `
+    <div class="relative mb-3">
+      <div id="recipeCategoryBar"
+        onwheel="if (Math.abs(event.deltaY) > Math.abs(event.deltaX)) { this.scrollLeft += event.deltaY; event.preventDefault(); }"
+        onpointerdown="this.dataset.dragStartX = event.clientX; this.dataset.dragStartScroll = this.scrollLeft; this.dataset.dragging = '0';"
+        onpointermove="if (this.dataset.dragStartX !== undefined && (event.buttons & 1)) { const dx = event.clientX - Number(this.dataset.dragStartX); if (Math.abs(dx) > 4) this.dataset.dragging = '1'; this.scrollLeft = Number(this.dataset.dragStartScroll) - dx; }"
+        onpointerup="setTimeout(() => { delete this.dataset.dragStartX; this.dataset.dragging = '0'; }, 0);"
+        onpointercancel="delete this.dataset.dragStartX; this.dataset.dragging = '0';"
+        class="flex items-center gap-1.5 overflow-x-auto pb-1.5 pr-6 select-none cursor-grab active:cursor-grabbing"
+        style="scrollbar-width: thin; -webkit-overflow-scrolling: touch; touch-action: pan-x;">
+        ${RECIPE_CATEGORIES.map(cat => {
+          const isActive = active === cat.id;
+          const styleAttr = isActive
+            ? "background-color:#0f766e;color:#ffffff;border-color:#0f766e;"
+            : "background-color:#ffffff;color:#475569;border-color:#e2e8f0;";
+          return `
+            <button type="button"
+              onclick="if (this.closest('#recipeCategoryBar')?.dataset.dragging === '1') return; window.setRecipeCategoryFilter('${cat.id}')"
+              style="${styleAttr}"
+              class="px-3 py-1.5 rounded-full text-xs font-bold border whitespace-nowrap shrink-0 transition">
+              ${escapeHtml(cat.label)}
+            </button>
+          `;
+        }).join("")}
+      </div>
+    </div>
+  `;
+}
+
+function renderRecipeThumbnail(imageUrl, title) {
+  const safeUrl = String(imageUrl || "").trim();
+  const fallback = `
+    <div style="width:56px;height:56px;min-width:56px;"
+      class="rounded-2xl bg-teal-50 text-teal-700 flex items-center justify-center text-lg font-extrabold shrink-0 border border-slate-100">
+      🍽️
+    </div>`;
+  if (!safeUrl) return fallback;
+
+  return `
+    <div style="width:56px;height:56px;min-width:56px;position:relative;overflow:hidden;"
+      class="rounded-2xl shrink-0 border border-slate-100 bg-teal-50">
+      <img src="${escapeHtml(safeUrl)}" alt="${escapeHtml(title || "Recept")}"
+        loading="lazy"
+        onerror="this.style.display='none'; this.nextElementSibling.style.display='flex';"
+        style="width:56px;height:56px;object-fit:cover;display:block;" />
+      <span aria-hidden="true"
+        style="display:none;position:absolute;inset:0;align-items:center;justify-content:center;"
+        class="text-lg font-extrabold text-teal-700">
+        🍽️
+      </span>
+    </div>
+  `;
+}
+
+window.duplicateRecipe = async function (recipeId) {
+  try {
+    const source = getRecipesList().find(r => r.id === String(recipeId));
+    if (!source) return;
+
+    const uid = (typeof currentUser !== "undefined" && currentUser?.uid) ? currentUser.uid : "";
+    const copy = normalizeRecipeRecord({
+      ...source,
+      id: `rec_${Date.now()}_${Math.random().toString(36).slice(2, 5)}`,
+      title: `${source.title} (kopie)`,
+      updatedAt: new Date().toISOString(),
+    }, uid);
+
+    window.recipesMap.set(copy.id, copy);
+
+    const ud = getSafeUserData();
+    if (ud) {
+      ud.recipes = Array.isArray(ud.recipes) ? ud.recipes : [];
+      ud.recipes.push(copy);
+    }
+
+    if (typeof saveRecipeToFirestore === "function") {
+      await saveRecipeToFirestore(copy);
+    }
+    if (typeof persistRecipesAndStockLocal === "function") {
+      persistRecipesAndStockLocal();
+    }
+    renderRecipesTab();
+  } catch (err) {
+    console.error("duplicateRecipe failed:", err);
+  }
+};
+
+window.renderRecipesTab = function () {
+  const listEl = document.getElementById("recipesList");
+  if (!listEl) return;
+
+  const q = (document.getElementById("recipeSearchInput")?.value || "").toLowerCase().trim();
+  const activeCat = window.activeRecipeCategory || "all";
+
+  const recipes = getRecipesList().filter(r => {
+    const catOk = activeCat === "all" || normalizeRecipeCategory(r.category) === activeCat;
+    const searchOk = !q || r.title.toLowerCase().includes(q) || getRecipeCategoryLabel(r.category).toLowerCase().includes(q);
+    return catOk && searchOk;
+  });
+
+  const filterBarHtml = renderRecipeCategoryFilterBar();
+
+  if (recipes.length === 0) {
+    listEl.innerHTML = `
+      ${filterBarHtml}
+      <div class="bg-white rounded-3xl p-6 text-center text-xs text-slate-400 border border-slate-100">
+        Geen recepten gevonden voor deze filter.
+      </div>`;
+    return;
+  }
+
+  const cardsHtml = recipes.map(r => {
+    const { perServing } = computeRecipeMacros(r);
+    const idEsc = escapeHtml(r.id);
+
+    return `
+      <article class="bg-white rounded-2xl p-3 border border-slate-100 card-shadow flex items-start justify-between gap-2.5">
+        <div class="flex items-start gap-3 min-w-0 flex-1 cursor-pointer" onclick="openRecipeEditorModal('${idEsc}')">
+          ${renderRecipeThumbnail(r.imageUrl, r.title)}
+          <div class="min-w-0 flex-1">
+            <h3 class="text-sm font-extrabold text-slate-900 truncate">${escapeHtml(r.title)}</h3>
+            <div class="flex items-center gap-1.5 flex-wrap mt-0.5">
+              <span class="text-[10px] font-bold px-2 py-0.5 rounded-full bg-slate-100 text-slate-600">
+                ${r.servings} ${r.servings === 1 ? "portie" : "porties"}
+              </span>
+              <span class="text-[10px] font-bold px-2 py-0.5 rounded-full bg-teal-50 text-teal-700">
+                ${escapeHtml(getRecipeCategoryLabel(r.category))}
+              </span>
+            </div>
+            <div class="mt-1">${formatRecipeIconMacros(perServing)}</div>
+          </div>
+        </div>
+
+        <div class="flex items-center gap-1 shrink-0">
+          <button type="button" onclick="openRecipeStockModal('${idEsc}')"
+            title="Naar voorraad (koelkast / diepvries / voorraadkast)" aria-label="Naar voorraad"
+            class="w-8 h-8 rounded-lg border border-slate-200 bg-white hover:bg-teal-50 hover:border-teal-300 text-slate-700 flex items-center justify-center text-xs transition">
+            📦
+          </button>
+          <button type="button" onclick="openRecipeEditorModal('${idEsc}')"
+            title="Bewerken" aria-label="Bewerken"
+            class="w-8 h-8 rounded-lg border border-slate-200 bg-white hover:bg-slate-50 text-slate-700 flex items-center justify-center text-xs transition">
+            ✏️
+          </button>
+          <button type="button" onclick="window.duplicateRecipe('${idEsc}')"
+            title="Kopiëren" aria-label="Kopiëren"
+            class="w-8 h-8 rounded-lg border border-slate-200 bg-white hover:bg-slate-50 text-slate-700 flex items-center justify-center text-xs transition">
+            ⧉
+          </button>
+        </div>
+      </article>
+    `;
+  }).join("");
+
+  listEl.innerHTML = `${filterBarHtml}<div class="space-y-2.5">${cardsHtml}</div>`;
+};
+
+function buildProductOptionsHtml(selectedId = "") {
+  const list = (typeof productsMap !== "undefined" && productsMap instanceof Map)
+    ? Array.from(productsMap.values()).map(p => normalizeProductRecord(p))
+    : [];
+  list.sort((a, b) => a.name.localeCompare(b.name, "nl"));
+  return `<option value="">Kies product…</option>` + list.map(p =>
+    `<option value="${escapeHtml(p.id)}" ${p.id === selectedId ? "selected" : ""}>${escapeHtml(p.name)}</option>`
+  ).join("");
+}
+
+window.updateRecipeMacrosPreview = function () {
+  const previewEl = document.getElementById("recipeMacrosPreview");
+  if (!previewEl) return;
+
+  const servings = Math.max(1, Number(document.getElementById("recipeServingsInput")?.value) || 1);
+  const ingredients = readRecipeIngredientsFromDom();
+  const { total, perServing } = computeRecipeMacros({ servings, ingredients });
+
+  previewEl.innerHTML = `
+    <div class="flex flex-wrap items-center justify-between gap-2 text-[11px]">
+      <span class="font-bold text-slate-500">Totaal gerecht</span>
+      <span class="font-extrabold text-slate-800 tabular-nums">${formatRecipeMacrosPreview(total)}</span>
+    </div>
+    <div class="flex flex-wrap items-center justify-between gap-2 text-[11px] mt-1">
+      <span class="font-bold text-teal-700">Per portie (÷ ${servings})</span>
+      <span class="font-extrabold text-teal-800 tabular-nums">${formatRecipeMacrosPreview(perServing)}</span>
+    </div>
+  `;
+};
+
+window.addRecipeIngredientRow = function (ing = { productId: "", amount: 100, unit: "mg" }) {
+  const wrap = document.getElementById("recipeIngredientsContainer");
+  if (!wrap) return;
+
+  const row = document.createElement("div");
+  row.className = "recipe-ing-row bg-slate-50 border border-slate-200/80 rounded-2xl p-2.5 space-y-2";
+  row.innerHTML = `
+    <div class="flex items-center gap-2">
+      <select onchange="updateRecipeMacrosPreview()"
+        class="ing-product min-w-0 flex-1 w-full px-3 py-2 rounded-xl bg-white border border-slate-200 text-xs font-bold text-slate-800 truncate focus:outline-none focus:ring-2 focus:ring-teal-500">
+        ${buildProductOptionsHtml(ing.productId)}
+      </select>
+      <button type="button" onclick="this.closest('.recipe-ing-row').remove(); updateRecipeMacrosPreview();"
+        class="w-8 h-8 rounded-xl bg-white border border-slate-200 text-slate-400 hover:text-rose-600 font-bold shrink-0">
+        ✕
+      </button>
+    </div>
+    <div class="flex items-center gap-2">
+      <input type="number" min="0" step="1" value="${Number(ing.amount) || 0}" oninput="updateRecipeMacrosPreview()"
+        class="ing-amount min-w-0 flex-1 px-3 py-2 rounded-xl bg-white border border-slate-200 text-xs font-extrabold text-slate-800 tabular-nums focus:outline-none focus:ring-2 focus:ring-teal-500" />
+      <select onchange="updateRecipeMacrosPreview()"
+        class="ing-unit w-28 px-2.5 py-2 rounded-xl bg-white border border-slate-200 text-xs font-bold text-slate-800 shrink-0 focus:outline-none focus:ring-2 focus:ring-teal-500">
+        <option value="mg" ${ing.unit === "mg" ? "selected" : ""}>g (totale)</option>
+        <option value="ml" ${ing.unit === "ml" ? "selected" : ""}>ml (totale)</option>
+      </select>
+    </div>
+  `;
+  wrap.appendChild(row);
+  formatRecipeMacrosPreview();
+};
+
+window.openRecipeEditorModal = function (recipeId = null) {
+  const existing = recipeId ? getRecipesList().find(r => r.id === String(recipeId)) : null;
+  const wrap = document.getElementById("recipeIngredientsContainer");
+  if (wrap) wrap.innerHTML = "";
+
+  document.getElementById("recipeEditorTitle").textContent = existing ? "Recept bewerken" : "Nieuw recept";
+  document.getElementById("editRecipeId").value = existing?.id || "";
+  document.getElementById("recipeTitleInput").value = existing?.title || "";
+  const catSel = document.getElementById("recipeCategorySelect");
+  if (catSel) catSel.value = normalizeRecipeCategory(existing?.category);
+  document.getElementById("recipeServingsInput").value = existing?.servings || 1;
+
+  const fileInput = document.getElementById("recipeImageFileInput");
+  if (fileInput) fileInput.value = "";
+  if (typeof syncRecipeImagePreview === "function") {
+    syncRecipeImagePreview(existing?.imageUrl || "");
+  } else {
+    const imgInput = document.getElementById("recipeImageInput");
+    if (imgInput) imgInput.value = existing?.imageUrl || "";
+  }
+
+  document.getElementById("recipeNotesInput").value = existing?.notes || "";
+
+  const rows = existing?.ingredients?.length ? existing.ingredients : [{ productId: "", amount: 100, unit: "mg" }];
+  rows.forEach(addRecipeIngredientRow);
+
+  formatRecipeMacrosPreview();
+  document.getElementById("recipeEditorModal")?.classList.remove("hidden");
+};
+
+const RECIPE_IMAGE_MAX_SIDE = 320;
+const RECIPE_IMAGE_MAX_BYTES = 45000;
+
+async function compressRecipeImageFile(file) {
+  if (!file || !file.type?.startsWith("image/")) {
+    throw new Error("Kies een geldige afbeelding.");
+  }
+
+  const bitmap = await createImageBitmap(file);
+  const scale = Math.min(1, RECIPE_IMAGE_MAX_SIDE / Math.max(bitmap.width, bitmap.height));
+  const width = Math.max(1, Math.round(bitmap.width * scale));
+  const height = Math.max(1, Math.round(bitmap.height * scale));
+
+  const canvas = document.createElement("canvas");
+  canvas.width = width;
+  canvas.height = height;
+  const ctx = canvas.getContext("2d");
+  ctx.drawImage(bitmap, 0, 0, width, height);
+  bitmap.close?.();
+
+  for (const mime of ["image/webp", "image/jpeg"]) {
+    let quality = 0.72;
+    while (quality >= 0.4) {
+      const dataUrl = canvas.toDataURL(mime, quality);
+      const approxBytes = Math.round((dataUrl.length * 3) / 4);
+      if (approxBytes <= RECIPE_IMAGE_MAX_BYTES || quality <= 0.45) {
+        if (dataUrl.startsWith(`data:${mime}`) || mime === "image/jpeg") {
+          return dataUrl;
+        }
+      }
+      quality -= 0.1;
+    }
+  }
+
+  return canvas.toDataURL("image/jpeg", 0.5);
+}
+
+function syncRecipeImagePreview(imageUrl = "") {
+  const hiddenInput = document.getElementById("recipeImageInput");
+  const preview = document.getElementById("recipeImagePreview");
+  const clean = String(imageUrl || "").trim();
+
+  if (hiddenInput) hiddenInput.value = clean;
+  if (!preview) return;
+
+  if (clean) {
+    preview.src = clean;
+    preview.classList.remove("hidden");
+  } else {
+    preview.removeAttribute("src");
+    preview.classList.add("hidden");
+  }
+}
+
+window.handleRecipeImageUpload = async function (input) {
+  const file = input?.files?.[0];
+  if (!file) return;
+
+  try {
+    const compressed = await compressRecipeImageFile(file);
+    syncRecipeImagePreview(compressed);
+  } catch (err) {
+    console.warn("Kon receptfoto niet verkleinen:", err);
+  } finally {
+    input.value = "";
+  }
+};
+
+window.clearRecipeImage = function () {
+  const fileInput = document.getElementById("recipeImageFileInput");
+  if (fileInput) fileInput.value = "";
+  syncRecipeImagePreview("");
+};
+
+window.closeRecipeEditorModal = function () {
+  document.getElementById("recipeEditorModal")?.classList.add("hidden");
+};
+
+window.saveRecipeFromEditor = async function (event) {
+  event?.preventDefault();
+  try {
+    const uid = (typeof currentUser !== "undefined" && currentUser?.uid) ? currentUser.uid : "";
+    const id = String(document.getElementById("editRecipeId")?.value || "").trim() || `rec_${Date.now()}`;
+
+    const recipe = normalizeRecipeRecord({
+      id,
+      title: document.getElementById("recipeTitleInput")?.value || "",
+      category: document.getElementById("recipeCategorySelect")?.value || "salades",
+      servings: document.getElementById("recipeServingsInput")?.value || 1,
+      imageUrl: document.getElementById("recipeImageInput")?.value || "",
+      notes: document.getElementById("recipeNotesInput")?.value || "",
+      ingredients: readRecipeIngredientsFromDom(),
+      updatedAt: new Date().toISOString(),
+    }, uid);
+
+    if (!recipe.title) return;
+
+    if (!(window.recipesMap instanceof Map)) {
+      window.recipesMap = new Map();
+    }
+    window.recipesMap.set(recipe.id, recipe);
+
+    const ud = (typeof getSafeUserData === "function") ? getSafeUserData() : null;
+    if (ud) {
+      ud.recipes = Array.isArray(ud.recipes) ? ud.recipes : [];
+      const idx = ud.recipes.findIndex(r => r.id === recipe.id);
+      if (idx >= 0) ud.recipes[idx] = recipe;
+      else ud.recipes.push(recipe);
+    }
+
+    if (typeof saveRecipeToFirestore === "function") {
+      await saveRecipeToFirestore(recipe);
+    } else if (typeof persistUserData === "function") {
+      await persistUserData();
+    }
+
+    if (typeof persistRecipesAndStockLocal === "function") {
+      persistRecipesAndStockLocal();
+    }
+
+    const searchEl = document.getElementById("recipeSearchInput");
+    if (searchEl) searchEl.value = "";
+
+    closeRecipeEditorModal();
+    renderRecipesTab();
+  } catch (err) {
+    console.error("saveRecipeFromEditor failed:", err);
+  }
+};
+// stocklocaties Helpers en FIFO render
+const STOCK_LOCATION_LABELS = {
+  fridge: "Koelkast",
+  freezer: "Diepvries",
+  pantry: "Voorraadkast",
+};
+
+function getStockExpiryMeta(expiryDateStr) {
+  if (!expiryDateStr) {
+    return { label: "Geen THT", badgeClass: "bg-slate-100 text-slate-500", rank: 999999 };
+  }
+  const today = new Date();
+  today.setHours(0, 0, 0, 0);
+  const exp = new Date(`${expiryDateStr}T00:00:00`);
+  if (Number.isNaN(exp.getTime())) {
+    return { label: expiryDateStr, badgeClass: "bg-slate-100 text-slate-500", rank: 999999 };
+  }
+  const diffDays = Math.round((exp - today) / 86400000);
+  if (diffDays < 0) {
+    return { label: `Verlopen (${expiryDateStr})`, badgeClass: "bg-rose-100 text-rose-700", rank: diffDays };
+  }
+  if (diffDays <= 2) {
+    return { label: `Bijna op (${expiryDateStr})`, badgeClass: "bg-amber-100 text-amber-800", rank: diffDays };
+  }
+  return { label: `THT ${expiryDateStr}`, badgeClass: "bg-emerald-50 text-emerald-700", rank: diffDays };
+}
+
+function getInventoryContainerEl() {
+  return (
+    document.getElementById("stockBatchesList") ||
+    document.getElementById("inventoryList") ||
+    document.getElementById("fuelStockList") ||
+    null
+  );
+}
+
+window.renderInventoryTab = function () {
+  const listEl = typeof getInventoryContainerEl === "function"
+    ? getInventoryContainerEl()
+    : document.getElementById("stockBatchesList");
+  if (!listEl) return;
+
+  const locFilter =
+    window.activeStockLocation ||
+    document.getElementById("stockLocationFilter")?.value ||
+    "all";
+
+  const query = String(document.getElementById("inventorySearchInput")?.value || "")
+    .trim()
+    .toLowerCase();
+
+  const getLocLabel = (loc) => {
+    if (typeof STOCK_LOCATION_LABELS === "object" && STOCK_LOCATION_LABELS?.[loc]) {
+      return STOCK_LOCATION_LABELS[loc];
+    }
+    if (typeof STOCK_LOC_META === "object" && STOCK_LOC_META?.[loc]?.label) {
+      return STOCK_LOC_META[loc].label;
+    }
+    return loc || "Voorraad";
+  };
+
+  const batches = (Array.isArray(window.stockBatches) ? window.stockBatches : [])
+    .filter((b) => b && Number(b.portions) > 0)
+    .filter((b) => locFilter === "all" || b.location === locFilter)
+    .filter((b) => {
+      if (!query) return true;
+      const locLabel = getLocLabel(b.location);
+      const expLabel = typeof getStockExpiryMeta === "function" ? getStockExpiryMeta(b.expiryDate).label : "";
+      return [b.title, locLabel, expLabel, b.servingLabel]
+        .some((v) => String(v || "").toLowerCase().includes(query));
+    })
+    .slice()
+    .sort((a, b) => {
+      const ra = typeof getStockExpiryMeta === "function" ? getStockExpiryMeta(a.expiryDate).rank : 99;
+      const rb = typeof getStockExpiryMeta === "function" ? getStockExpiryMeta(b.expiryDate).rank : 99;
+      if (ra !== rb) return ra - rb;
+      return String(a.productionDate || "").localeCompare(String(b.productionDate || ""));
+    });
+
+  if (batches.length === 0) {
+    listEl.innerHTML = `
+      <div class="bg-white rounded-3xl p-6 text-center text-xs text-slate-400 border border-slate-100">
+        Geen voorraadbatches in deze weergave.
+      </div>`;
+    return;
+  }
+
+  listEl.innerHTML = batches.map((b) => {
+    const exp = typeof getStockExpiryMeta === "function"
+      ? getStockExpiryMeta(b.expiryDate)
+      : { label: b.expiryDate || "-", badgeClass: "bg-slate-100 text-slate-700" };
+    const locLabel = getLocLabel(b.location);
+
+    const macrosLine =
+      typeof formatFuelMacrosLine === "function" && b.macrosPerServing
+        ? formatFuelMacrosLine(b.macrosPerServing, "label")
+        : `${Math.round(b.macrosPerServing?.kcal || 0)} kcal`;
+
+    const servingText = b.servingLabel ? ` (${escapeHtml(b.servingLabel)})` : "";
+    const batchIdEsc = escapeHtml(String(b.id));
+
+    return `
+      <article class="bg-white rounded-2xl p-3 border border-slate-100 card-shadow flex items-start justify-between gap-3">
+        <div class="min-w-0 flex-1">
+          <div class="flex items-center gap-2 flex-wrap">
+            <h3 class="text-sm font-extrabold text-slate-900 truncate">${escapeHtml(b.title || "Batch")}</h3>
+            <span class="text-[10px] font-bold px-2 py-0.5 rounded-full bg-slate-100 text-slate-700">${escapeHtml(locLabel)}</span>
+            <span class="text-[10px] font-bold px-2 py-0.5 rounded-full ${exp.badgeClass}">${escapeHtml(exp.label)}</span>
+          </div>
+          <p class="text-[11px] font-semibold text-slate-600 tabular-nums mt-1">
+            ${Number(b.portions)} porties over${servingText} · prod. ${escapeHtml(b.productionDate || "-")} · ${macrosLine} / portie
+          </p>
+        </div>
+
+        <div class="flex flex-col items-end gap-1.5 shrink-0">
+          <button type="button" onclick="window.openConsumeStockModal?.('${batchIdEsc}')"
+            class="px-2.5 py-1.5 rounded-xl bg-teal-600 text-white text-[11px] font-extrabold hover:bg-teal-700 transition">
+            + Diary
+          </button>
+          <div class="flex items-center gap-1">
+            <button type="button" onclick="window.openEditStockBatchModal?.('${batchIdEsc}')"
+              aria-label="Batch bewerken" title="Bewerken"
+              class="w-7 h-7 rounded-lg border border-slate-200 text-slate-600 text-xs flex items-center justify-center hover:bg-slate-50">
+              ✏️
+            </button>
+            <button type="button" onclick="window.deleteStockBatch?.('${batchIdEsc}')"
+              aria-label="Batch verwijderen" title="Verwijderen"
+              class="w-7 h-7 rounded-lg border border-slate-200 text-rose-600 text-xs flex items-center justify-center hover:bg-rose-50">
+              🗑️
+            </button>
+          </div>
+        </div>
+      </article>
+    `;
+  }).join("");
+};
+
+window._consumeStockBatchId = null;
+window._consumeStockStatus = "consumed";
+
+window.setConsumeStockStatus = function (status) {
+  window._consumeStockStatus = status === "planned" ? "planned" : "consumed";
+  const btnC = document.getElementById("consumeStatusConsumed");
+  const btnP = document.getElementById("consumeStatusPlanned");
+  const isPlanned = window._consumeStockStatus === "planned";
+
+  if (btnC) {
+    btnC.className = !isPlanned
+      ? "px-3 py-2 rounded-xl text-xs font-extrabold border border-teal-600 bg-teal-50 text-teal-700"
+      : "px-3 py-2 rounded-xl text-xs font-bold border border-slate-200 bg-white text-slate-600";
+  }
+  if (btnP) {
+    btnP.className = isPlanned
+      ? "px-3 py-2 rounded-xl text-xs font-extrabold border border-teal-600 bg-teal-50 text-teal-700"
+      : "px-3 py-2 rounded-xl text-xs font-bold border border-slate-200 bg-white text-slate-600";
+  }
+};
+
+window.openConsumeStockModal = function (batchId, preferredSlotIdx) {
+  const batch = (Array.isArray(window.stockBatches) ? window.stockBatches : [])
+    .find((b) => b && String(b.id) === String(batchId));
+  if (!batch) return;
+
+  window._consumeStockBatchId = String(batch.id);
+  const titleEl = document.getElementById("consumeStockTitle");
+  const subEl = document.getElementById("consumeStockSubtitle");
+  const dateEl = document.getElementById("consumeStockDate");
+  const qtyEl = document.getElementById("consumeStockQty");
+
+  if (titleEl) titleEl.textContent = batch.title || "Naar Diary";
+  if (subEl) subEl.textContent = `${Number(batch.portions)} porties op voorraad`;
+
+  // Standaard de bovenaan geselecteerde dag in de app
+  const activeDate =
+    (typeof selectedDate === "string" && selectedDate) ||
+    window.currentDate ||
+    window.activeDate ||
+    window.selectedDate ||
+    window.activeDiaryDate ||
+    new Date().toISOString().slice(0, 10);
+  if (dateEl) dateEl.value = activeDate;
+
+  if (qtyEl) {
+    qtyEl.value = 1;
+    qtyEl.max = Number(batch.portions) || 1;
+  }
+
+  // Dynamische maaltijdsloten uit #sortableMealSlotsList / userData.mealSlots laden
+  if (typeof populateConsumeStockMealSelect === "function") {
+    populateConsumeStockMealSelect(preferredSlotIdx);
+  }
+
+  if (typeof window.setConsumeStockStatus === "function") {
+    window.setConsumeStockStatus("consumed");
+  }
+  document.getElementById("consumeStockModal")?.classList.remove("hidden");
+};
+
+window.closeConsumeStockModal = function () {
+  document.getElementById("consumeStockModal")?.classList.add("hidden");
+  window._consumeStockBatchId = null;
+};
+
+window.confirmConsumeStockToDiary = async function () {
+  const batchId = window._consumeStockBatchId;
+  if (!batchId) return;
+
+  const dateRaw = document.getElementById("consumeStockDate")?.value;
+  const dateKey =
+    typeof resolveDiaryDateKey === "function"
+      ? resolveDiaryDateKey(dateRaw)
+      : dateRaw || new Date().toISOString().slice(0, 10);
+
+  const mealRaw = document.getElementById("consumeStockMeal")?.value;
+  const slotIdx =
+    typeof resolveDiarySlotIndex === "function"
+      ? resolveDiarySlotIndex(mealRaw)
+      : /^\d+$/.test(String(mealRaw ?? "").trim())
+        ? Number(mealRaw)
+        : typeof activeMealSlotIndex === "number"
+          ? activeMealSlotIndex
+          : 0;
+
+  const qty = Math.max(0.25, Number(document.getElementById("consumeStockQty")?.value) || 1);
+  const status =
+    document.getElementById("consumeStockStatus")?.value ||
+    window._consumeStockStatus ||
+    "consumed";
+
+  if (typeof window.consumeStockBatchToDiary === "function") {
+    await window.consumeStockBatchToDiary(batchId, qty, {
+      dateKey,
+      slotIdx,
+      planned: status === "planned",
+    });
+  }
+
+  if (typeof window.closeConsumeStockModal === "function") {
+    window.closeConsumeStockModal();
+  } else if (typeof closeModal === "function") {
+    closeModal("consumeStockModal");
+  }
+};
+
+// Verbruik vanuit voorraadbatch naar diary loggen
+window.consumeStockBatchToDiary = async function (batchId, amount = 1, options = {}) {
+  try {
+    const qty = Math.max(0.01, Number(amount) || 1);
+    const batches = Array.isArray(window.stockBatches) ? window.stockBatches : [];
+    const idx = batches.findIndex((b) => b && String(b.id) === String(batchId));
+    if (idx < 0) return;
+
+    const batch = batches[idx];
+    const isPlanned = Boolean(options.planned);
+
+    const rawDate =
+      options.dateKey ||
+      window.currentDate ||
+      window.activeDate ||
+      window.selectedDate ||
+      window.activeDiaryDate ||
+      new Date().toISOString().slice(0, 10);
+    const dateKey =
+      typeof resolveDiaryDateKey === "function" ? resolveDiaryDateKey(rawDate) : rawDate;
+
+    const rawSlot =
+      options.slotIdx !== undefined && options.slotIdx !== null && options.slotIdx !== ""
+        ? options.slotIdx
+        : options.meal;
+    const slotIdx =
+      typeof resolveDiarySlotIndex === "function"
+        ? resolveDiarySlotIndex(rawSlot)
+        : /^\d+$/.test(String(rawSlot ?? "").trim())
+          ? Number(rawSlot)
+          : 0;
+    const slotKey = String(slotIdx);
+
+    const currentPortions = Number(batch.portions) || 0;
+    if (!isPlanned && currentPortions <= 0) return;
+
+    const consumedQty = isPlanned ? 0 : Math.min(qty, currentPortions);
+    const logQty = isPlanned ? qty : consumedQty;
+    const remaining = isPlanned
+      ? currentPortions
+      : Math.max(0, Number((currentPortions - consumedQty).toFixed(2)));
+
+    const m = batch.macrosPerServing || {};
+    const locLabel =
+      (typeof STOCK_LOCATION_LABELS === "object" && STOCK_LOCATION_LABELS?.[batch.location]) ||
+      (typeof STOCK_LOC_META === "object" && STOCK_LOC_META?.[batch.location]?.label) ||
+      batch.location ||
+      "Voorraad";
+
+    const titleText = batch.title || batch.name || "Voorraaditem";
+
+    const linkedRecipe =
+      (Array.isArray(window.recipes) && window.recipes.find((r) => r && r.id === batch.refId)) ||
+      (Array.isArray(window.mealPreps) && window.mealPreps.find((r) => r && r.id === batch.refId)) ||
+      null;
+
+    const servingGrams =
+      Number(batch.servingSize) ||
+      Number(batch.gramsPerServing) ||
+      Number(linkedRecipe?.servingGrams) ||
+      Number(linkedRecipe?.gramsPerServing) ||
+      (Number(batch.totalGrams) && Number(batch.portions)
+        ? Number(batch.totalGrams) / Number(batch.portions)
+        : 0) ||
+      0;
+
+    const totalGrams = Math.round(servingGrams * logQty);
+    const isRecipeBatch = batch.kind === "recipe" || Boolean(batch.refId);
+
+    const diaryPayload = {
+      id: `diary_${Date.now()}_${Math.random().toString(36).slice(2, 6)}`,
+      dateKey,
+      slotIdx,
+      meal: slotKey,
+      planned: isPlanned,
+      status: isPlanned ? "planned" : "consumed",
+      source: "stock",
+      sourceBatchId: batch.id,
+      kind: batch.kind || "product",
+      refId: batch.refId ?? null,
+      productKey: batch.productKey ?? null,
+      title: titleText,
+      name: titleText,
+      location: batch.location || null,
+      locationLabel: locLabel,
+      servings: logQty,
+      portions: logQty,
+      isMealPrep: isRecipeBatch && totalGrams === 0,
+      grams: totalGrams,
+      amount: totalGrams || logQty,
+      servingSize: servingGrams || batch.servingSize || null,
+      servingUnit: batch.servingUnit ?? null,
+      servingLabel: batch.servingLabel ?? null,
+      kcal: (Number(m.kcal) || 0) * logQty,
+      protein: (Number(m.protein) || 0) * logQty,
+      carbs: (Number(m.carbs) || 0) * logQty,
+      fat: (Number(m.fat) || 0) * logQty,
+      fiber: (Number(m.fiber) || 0) * logQty,
+      loggedAt: new Date().toISOString(),
+    };
+
+    // 1. Loggen naar Diary (recept-helper alleen bij verbruikt, anders direct in numeriek slot)
+    let loggedViaHelper = false;
+    if (
+      !isPlanned &&
+      batch.kind === "recipe" &&
+      batch.refId &&
+      typeof window.logRecipeServingToDiary === "function"
+    ) {
+      await window.logRecipeServingToDiary(batch.refId, logQty, {
+        dateKey,
+        slotIdx,
+        meal: slotKey,
+        planned: false,
+        sourceBatchId: batch.id,
+      });
+      loggedViaHelper = true;
+    }
+
+    if (!loggedViaHelper) {
+      if (typeof getDayRecord === "function") {
+        const dayRec = getDayRecord(dateKey);
+        if (dayRec) {
+          dayRec.meals = dayRec.meals || {};
+          dayRec.meals[slotKey] = Array.isArray(dayRec.meals[slotKey])
+            ? dayRec.meals[slotKey]
+            : [];
+          dayRec.meals[slotKey].push(diaryPayload);
+        }
+      } else {
+        const udDiary = typeof getSafeUserData === "function" ? getSafeUserData() : window.userData;
+        if (udDiary && typeof udDiary === "object") {
+          udDiary.days = udDiary.days || {};
+          udDiary.days[dateKey] = udDiary.days[dateKey] || {};
+          udDiary.days[dateKey].meals = udDiary.days[dateKey].meals || {};
+          udDiary.days[dateKey].meals[slotKey] = Array.isArray(udDiary.days[dateKey].meals[slotKey])
+            ? udDiary.days[dateKey].meals[slotKey]
+            : [];
+          udDiary.days[dateKey].meals[slotKey].push(diaryPayload);
+        }
+      }
+    }
+
+    // 2. Voorraad alleen aanpassen bij 'Onmiddellijk verbruikt'
+    if (!isPlanned) {
+      batch.portions = remaining;
+
+      if (remaining <= 0) {
+        window.stockBatches.splice(idx, 1);
+        if (typeof deleteStockBatchFromFirestore === "function") {
+          try {
+            await deleteStockBatchFromFirestore(batch.id);
+          } catch (syncErr) {
+            console.warn("deleteStockBatchFromFirestore mislukt (lokaal wel verwijderd):", syncErr);
+          }
+        }
+      } else if (typeof saveStockBatchToFirestore === "function") {
+        try {
+          await saveStockBatchToFirestore(batch);
+        } catch (syncErr) {
+          console.warn("saveStockBatchFromFirestore mislukt (lokaal wel bijgewerkt):", syncErr);
+        }
+      }
+    }
+
+    // 3. Lokale state synchroniseren, opslaan en alle views hertekenen
+    const ud = typeof getSafeUserData === "function" ? getSafeUserData() : null;
+    if (ud && Array.isArray(ud.stockBatches)) {
+      ud.stockBatches = window.stockBatches.slice();
+    }
+
+    if (typeof persistRecipesAndStockLocal === "function") {
+      persistRecipesAndStockLocal();
+    }
+    if (typeof saveUserData === "function") {
+      await saveUserData(false);
+    } else if (typeof saveUserDataLocal === "function") {
+      saveUserDataLocal();
+    }
+
+    if (typeof renderAllViews === "function") renderAllViews();
+    if (typeof renderInventoryTab === "function") renderInventoryTab();
+    if (typeof renderDiaryTab === "function") renderDiaryTab();
+    if (typeof renderDiary === "function") renderDiary();
+  } catch (err) {
+    console.error("consumeStockBatchToDiary failed:", err);
+  }
+};
+
+const DEFAULT_MEAL_SLOTS = [
+  "Breakfast 1",
+  "Morning snack",
+  "Lunch",
+  "Afternoon snack",
+  "Dinner",
+  "Evening snack",
+];
+
+function getMealSlots() {
+  const ud = typeof getSafeUserData === "function" ? getSafeUserData() : window.userData;
+  const slots = Array.isArray(ud?.mealSlots) && ud.mealSlots.length
+    ? ud.mealSlots
+    : DEFAULT_MEAL_SLOTS;
+  return slots.map((s, i) =>
+    typeof s === "string" ? { id: `slot_${i}`, name: s } : { id: s.id || `slot_${i}`, name: s.name || `Slot ${i + 1}` }
+  );
+}
+
+function renderCustomMealSlotsSettings() {
+  const listEl =
+  document.getElementById("sortableMealSlotsList") ||
+  document.getElementById("customMealSlotsList");
+if (!listEl) return;
+  const slots = getMealSlots();
+
+  listEl.innerHTML = slots.map((slot, idx) => `
+    <div
+      draggable="true"
+      data-slot-idx="${idx}"
+      ondragstart="window._dragMealSlotIdx = ${idx}"
+      ondragover="event.preventDefault()"
+      ondrop="moveMealSlot(window._dragMealSlotIdx, ${idx})"
+      class="flex items-center gap-2 rounded-xl border border-slate-200 bg-white px-3 py-2"
+    >
+      <span class="cursor-grab text-slate-400 select-none" title="Versleep">⠿</span>
+      <input
+        type="text"
+        value="${escapeHtml(slot.name)}"
+        onchange="renameMealSlot(${idx}, this.value)"
+        class="flex-1 min-w-0 text-sm font-semibold text-slate-800 bg-transparent focus:outline-none focus:ring-1 focus:ring-teal-500 rounded px-1"
+      />
+      <button type="button" onclick="moveMealSlot(${idx}, ${idx - 1})" ${idx === 0 ? "disabled" : ""}
+        class="w-7 h-7 rounded-lg border border-slate-200 text-xs disabled:opacity-30">↑</button>
+      <button type="button" onclick="moveMealSlot(${idx}, ${idx + 1})" ${idx === slots.length - 1 ? "disabled" : ""}
+        class="w-7 h-7 rounded-lg border border-slate-200 text-xs disabled:opacity-30">↓</button>
+      <button type="button" onclick="removeMealSlot(${idx})" ${slots.length <= 1 ? "disabled" : ""}
+        class="w-7 h-7 rounded-lg border border-rose-200 text-rose-500 text-xs hover:bg-rose-50 disabled:opacity-30">✕</button>
+    </div>
+  `).join("");
+}
+
+function escapeMealSlotHtml(value) {
+  if (typeof escapeHtml === "function") return escapeHtml(String(value ?? ""));
+  return String(value ?? "")
+    .replace(/&/g, "&amp;")
+    .replace(/</g, "&lt;")
+    .replace(/>/g, "&gt;")
+    .replace(/"/g, "&quot;");
+}
+
+function getActiveMealSlotsForSelect() {
+  const ud =
+    (typeof userData !== "undefined" && userData && typeof userData === "object"
+      ? userData
+      : null) ||
+    (typeof getSafeUserData === "function" ? getSafeUserData() : null) ||
+    window.userData;
+
+  if (Array.isArray(ud?.mealSlots) && ud.mealSlots.length) {
+    return ud.mealSlots.map((slot, idx) =>
+      typeof slot === "string"
+        ? { id: `slot_${idx}`, name: slot }
+        : { id: slot?.id || `slot_${idx}`, name: slot?.name || `Slot ${idx + 1}` }
+    );
+  }
+
+  if (typeof getMealSlots === "function") {
+    return getMealSlots();
+  }
+
+  const domItems = Array.from(
+    document.querySelectorAll("#sortableMealSlotsList input, #sortableMealSlotsList [data-slot-name]")
+  );
+  if (domItems.length) {
+    return domItems.map((el, idx) => ({
+      id: `slot_${idx}`,
+      name: (el.value || el.dataset.slotName || `Slot ${idx + 1}`).trim(),
+    }));
+  }
+
+  return [
+    { id: "slot_0", name: "Breakfast 1" },
+    { id: "slot_1", name: "Morning snack" },
+    { id: "slot_2", name: "Lunch" },
+    { id: "slot_3", name: "Afternoon snack" },
+    { id: "slot_4", name: "Dinner" },
+    { id: "slot_5", name: "Evening snack" },
+  ];
+}
+
+function populateConsumeStockMealSelect(preferredSlotIdx) {
+  const sel = document.getElementById("consumeStockMeal");
+  if (!sel) return;
+
+  const slots = getActiveMealSlotsForSelect();
+  if (!slots.length) return;
+
+  const prevVal = sel.value;
+  sel.innerHTML = slots
+    .map((slot, idx) => `<option value="${idx}">${escapeMealSlotHtml(slot.name)}</option>`)
+    .join("");
+
+  const fallbackIdx =
+    typeof activeMealSlotIndex === "number" && activeMealSlotIndex >= 0
+      ? activeMealSlotIndex
+      : 0;
+
+  let targetIdx = fallbackIdx;
+  if (preferredSlotIdx !== undefined && preferredSlotIdx !== null && preferredSlotIdx !== "") {
+    const parsed = Number(preferredSlotIdx);
+    if (Number.isInteger(parsed) && parsed >= 0 && parsed < slots.length) targetIdx = parsed;
+  } else if (/^\d+$/.test(String(prevVal))) {
+    const parsed = Number(prevVal);
+    if (parsed >= 0 && parsed < slots.length) targetIdx = parsed;
+  }
+
+  sel.value = String(targetIdx);
+}
+
+
+
+async function persistMealSlotsAndRefresh(slots) {
+  const ud =
+    (typeof getSafeUserData === "function" ? getSafeUserData() : null) ||
+    (typeof userData !== "undefined" ? userData : window.userData);
+
+  if (ud && typeof ud === "object") {
+    ud.mealSlots = Array.isArray(slots) ? slots : [];
+  }
+
+  if (typeof saveUserData === "function") {
+    await saveUserData(false);
+  }
+
+  if (typeof renderCustomMealSlotsSettings === "function") {
+    renderCustomMealSlotsSettings();
+  }
+
+  if (typeof populateConsumeStockMealSelect === "function") {
+    populateConsumeStockMealSelect();
+  } else if (typeof window.populateConsumeStockMealSelect === "function") {
+    window.populateConsumeStockMealSelect();
+  }
+
+  if (typeof renderAllViews === "function") {
+    renderAllViews();
+  }
+}
+
+window.addNewMealSlotRow = async function () {
+  const slots = getMealSlots();
+  slots.push({ id: `slot_${Date.now()}`, name: `Maaltijd ${slots.length + 1}` });
+  await persistMealSlotsAndRefresh(slots);
+};
+
+window.renameMealSlot = async function (idx, name) {
+  const slots = getMealSlots();
+  if (!slots[idx]) return;
+  slots[idx].name = String(name || "").trim() || `Slot ${idx + 1}`;
+  await persistMealSlotsAndRefresh(slots);
+};
+
+window.moveMealSlot = async function (fromIdx, toIdx) {
+  const slots = getMealSlots();
+  if (fromIdx == null || toIdx < 0 || toIdx >= slots.length || fromIdx === toIdx) return;
+  const [moved] = slots.splice(fromIdx, 1);
+  slots.splice(toIdx, 0, moved);
+  await persistMealSlotsAndRefresh(slots);
+};
+
+window.removeMealSlot = async function (idx) {
+  const slots = getMealSlots();
+  if (slots.length <= 1 || !slots[idx]) return;
+  slots.splice(idx, 1);
+  await persistMealSlotsAndRefresh(slots);
+};
+
+function resolveDiarySlotIndex(mealValue) {
+  if (mealValue === "" || mealValue === null || mealValue === undefined) {
+    return typeof activeMealSlotIndex === "number" ? activeMealSlotIndex : 0;
+  }
+  if (/^\d+$/.test(String(mealValue).trim())) {
+    return Number(mealValue);
+  }
+  const mapped = MEAL_KEY_TO_SLOT[String(mealValue).toLowerCase()];
+  if (typeof mapped === "number") return mapped;
+  return typeof activeMealSlotIndex === "number" ? activeMealSlotIndex : 0;
+}
+
+function resolveDiaryDateKey(dateValue) {
+  if (dateValue) return String(dateValue);
+  if (typeof selectedDate === "string" && selectedDate) return selectedDate;
+  return (
+    window.currentDate ||
+    window.activeDate ||
+    window.selectedDate ||
+    new Date().toISOString().slice(0, 10)
+  );
+}
+
+async function safeDeleteStockBatchFromFirestore(batchId) {
+  if (typeof deleteStockBatchFromFirestore !== "function") return;
+  try {
+    await deleteStockBatchFromFirestore(batchId);
+  } catch (err) {
+    console.warn("Firestore batch delete overgeslagen/mislukt:", err);
+  }
+}
+
+async function safeSaveStockBatchToFirestore(batch) {
+  if (typeof saveStockBatchToFirestore !== "function") return;
+  try {
+    await saveStockBatchToFirestore(batch);
+  } catch (err) {
+    console.warn("Firestore batch save overgeslagen/mislukt:", err);
+  }
+}
+
+// optionele delete-helper voor firestore
+async function deleteStockBatchFromFirestore(batchId) {
+  const uid =
+    window.currentUser?.uid ||
+    window.auth?.currentUser?.uid ||
+    window.dbUserId ||
+    null;
+  const db = window.db || window.firestoreDb || null;
+  if (!uid || !db || !batchId) return;
+
+  const deleteDocFn =
+    typeof deleteDoc === "function"
+      ? deleteDoc
+      : window.firestoreDeleteDoc || window.fs?.deleteDoc || null;
+
+  const docFn =
+    typeof doc === "function"
+      ? doc
+      : window.firestoreDoc || window.fs?.doc || null;
+
+  if (typeof deleteDocFn === "function" && typeof docFn === "function") {
+    const ref = docFn(db, "users", uid, "stockBatches", String(batchId));
+    await deleteDocFn(ref);
+    return;
+  }
+
+  // Fallback als je een eigen REST/Firestore-helper of compat-db gebruikt
+  if (typeof db.collection === "function") {
+    await db.collection("users").doc(uid).collection("stockBatches").doc(String(batchId)).delete();
+  }
+}
+
+window.activeStockLocation = window.activeStockLocation || "all";
+
+const STOCK_LOC_META = {
+  fridge: { label: "Koelkast", icon: "🧊" },
+  freezer: { label: "Diepvries", icon: "❄️" },
+  pantry: { label: "Pantry", icon: "🗄️" },
+};
+
+function formatShortDayMonth(isoDate) {
+  if (!isoDate) return "--/--";
+  const parts = String(isoDate).split("-");
+  if (parts.length !== 3) return isoDate;
+  return `${parts[2]}/${parts[1]}`;
+}
+
+window.toggleInventorySearch = function () {
+  const wrap = document.getElementById("inventorySearchWrap");
+  if (!wrap) return;
+  wrap.classList.toggle("hidden");
+  if (!wrap.classList.contains("hidden")) {
+    document.getElementById("inventorySearchInput")?.focus();
+  }
+};
+
+window.setStockLocationFilter = function (loc) {
+  window.activeStockLocation = loc || "all";
+  document.querySelectorAll(".stock-loc-pill").forEach((btn) => {
+    const active = btn.dataset.stockLoc === window.activeStockLocation;
+    btn.className = active
+      ? "stock-loc-pill px-3.5 py-1.5 rounded-full text-xs font-extrabold bg-teal-600 text-white shrink-0"
+      : "stock-loc-pill px-3.5 py-1.5 rounded-full text-xs font-bold bg-slate-100 text-slate-600 shrink-0";
+  });
+  renderInventoryTab();
+  
+};
+
+window.adjustStockBatchPortions = async function (batchId, delta) {
+  const batch = (Array.isArray(window.stockBatches) ? window.stockBatches : [])
+    .find((b) => b && b.id === String(batchId));
+  if (!batch) return;
+
+  if (delta < 0) {
+    // - logt 1 portie naar Diary en trekt die af (FIFO-gedrag bij verbruik)
+    await consumeStockBatchToDiary(batchId, Math.abs(delta));
+    return;
+  }
+
+  // + verhoogt het aantal porties in dezelfde batch (bijv. correctie)
+  batch.portions = Number((Number(batch.portions || 0) + Number(delta)).toFixed(2));
+  if (typeof saveStockBatchToFirestore === "function") {
+    await saveStockBatchToFirestore(batch);
+  }
+  if (typeof persistRecipesAndStockLocal === "function") {
+    persistRecipesAndStockLocal();
+  }
+  renderInventoryTab();
+};
+
+window.deleteStockBatch = async function (batchId) {
+  const idx = (Array.isArray(window.stockBatches) ? window.stockBatches : [])
+    .findIndex((b) => b && b.id === String(batchId));
+  if (idx < 0) return;
+
+  const [removed] = window.stockBatches.splice(idx, 1);
+  if (typeof deleteStockBatchFromFirestore === "function" && removed?.id) {
+    await deleteStockBatchFromFirestore(removed.id);
+  }
+  const ud = typeof getSafeUserData === "function" ? getSafeUserData() : null;
+  if (ud && Array.isArray(ud.stockBatches)) {
+    ud.stockBatches = window.stockBatches.slice();
+  }
+  if (typeof persistRecipesAndStockLocal === "function") {
+    persistRecipesAndStockLocal();
+  }
+  renderInventoryTab();
+};
+// ==================== INVENTORY TAB RENDEREN ====================
+window.renderInventoryTab = function () {
+  const listEl = getInventoryContainerEl();
+  if (!listEl) return;
+
+  const locFilter = window.activeStockLocation || "all";
+  const query = String(document.getElementById("inventorySearchInput")?.value || "")
+    .trim()
+    .toLowerCase();
+
+  const batches = (Array.isArray(window.stockBatches) ? window.stockBatches : [])
+    .filter((b) => b && Number(b.portions) > 0)
+    .filter((b) => locFilter === "all" || b.location === locFilter)
+    .filter((b) => {
+      if (!query) return true;
+      const locLabel = STOCK_LOC_META[b.location]?.label || b.location || "";
+      return `${b.title || ""} ${locLabel}`.toLowerCase().includes(query);
+    })
+    .slice()
+    .sort((a, b) => {
+      const ra = getStockExpiryMeta(a.expiryDate).rank;
+      const rb = getStockExpiryMeta(b.expiryDate).rank;
+      if (ra !== rb) return ra - rb;
+      return String(a.productionDate || "").localeCompare(String(b.productionDate || ""));
+    });
+
+  if (batches.length === 0) {
+    listEl.innerHTML = `
+      <div class="bg-white rounded-2xl p-6 text-center text-xs text-slate-400 border border-slate-200">
+        Geen voorraadbatches in deze locatie.
+      </div>`;
+    return;
+  }
+
+  listEl.innerHTML = batches.map((b) => {
+    const meta = STOCK_LOC_META[b.location] || { label: b.location || "Voorraad", icon: "📦" };
+    const exp = getStockExpiryMeta(b.expiryDate);
+    const prodShort = formatShortDayMonth(b.productionDate);
+    const expShort = b.expiryDate ? formatShortDayMonth(b.expiryDate) : "--/--";
+    const batchIdEsc = escapeHtml(String(b.id));
+
+    return `
+      <article class="bg-white rounded-2xl px-4 py-3 border border-slate-200 space-y-2.5">
+        <div class="flex items-start justify-between gap-3">
+          <h3 class="text-sm font-bold text-slate-900 leading-snug min-w-0">${escapeHtml(b.title || "Batch")}</h3>
+          <button
+            type="button"
+            onclick="window.openConsumeStockModal('${batchIdEsc}')"
+            title="Verbruik 1 portie en log in Diary"
+            class="px-2.5 py-1 rounded-xl bg-teal-600 text-white text-[11px] font-extrabold hover:bg-teal-700 transition shrink-0"
+          >
+            + Diary
+          </button>
+        </div>
+
+        <div class="flex items-center justify-between gap-3 flex-wrap sm:flex-nowrap">
+          <div class="flex items-center gap-2 text-xs text-slate-500 tabular-nums shrink-0 whitespace-nowrap">
+            <span title="${escapeHtml(meta.label)}">${meta.icon}</span>
+            <span>·</span>
+            <span>📅 ${escapeHtml(prodShort)}</span>
+            <span>·</span>
+            <span class="${exp.rank < 0 ? "text-rose-600 font-bold" : exp.rank <= 2 ? "text-amber-700 font-bold" : ""}">
+              ⏳ ${escapeHtml(expShort)}
+            </span>
+          </div>
+
+          <div class="flex items-center gap-1.5 shrink-0 ml-auto">
+            <div class="inline-flex items-center rounded-xl border border-slate-200 bg-white overflow-hidden tabular-nums">
+              <button type="button" onclick="adjustStockBatchPortions('${batchIdEsc}', -1)"
+                title="1 portie verminderen"
+                class="w-8 h-8 text-slate-700 hover:bg-slate-50 font-bold">−</button>
+              <span class="min-w-[2.5rem] text-center text-xs font-extrabold text-slate-900 px-1.5">
+                ${Number(b.portions)}
+              </span>
+              <button type="button" onclick="adjustStockBatchPortions('${batchIdEsc}', 1)"
+                title="1 portie toevoegen"
+                class="w-8 h-8 text-slate-700 hover:bg-slate-50 font-bold">+</button>
+            </div>
+            <button type="button" onclick="openEditStockBatchModal('${batchIdEsc}')"
+              title="Batch bewerken"
+              class="w-9 h-9 rounded-xl border border-slate-200 text-slate-500 hover:text-teal-700 hover:border-teal-200 flex items-center justify-center">
+              ✏️
+            </button>
+            <button type="button" onclick="deleteStockBatch('${batchIdEsc}')"
+              title="Batch verwijderen"
+              class="w-9 h-9 rounded-xl border border-slate-200 text-slate-500 hover:text-rose-600 hover:border-rose-200 flex items-center justify-center">
+              🗑️
+            </button>
+          </div>
+        </div>
+      </article>
+    `;
+  }).join("");
+};
+window._addStockSource = "recipe";
+
+function getAvailableRecipesForStock() {
+  if (typeof getRecipesList === "function") return getRecipesList() || [];
+  if (Array.isArray(window.recipes)) return window.recipes;
+  const ud = typeof getSafeUserData === "function" ? getSafeUserData() : null;
+  return Array.isArray(ud?.recipes) ? ud.recipes : [];
+}
+
+function getAvailableProductsForStock() {
+  if (Array.isArray(window.sharedProducts) && window.sharedProducts.length) return window.sharedProducts;
+  if (Array.isArray(window.products)) return window.products;
+  const ud = typeof getSafeUserData === "function" ? getSafeUserData() : null;
+  return Array.isArray(ud?.products) ? ud.products : [];
+}
+
+function todayIsoDate() {
+  return new Date().toISOString().slice(0, 10);
+}
+
+window.setAddStockSource = function (source) {
+  window._addStockSource = source === "product" ? "product" : "recipe";
+  const isRecipe = window._addStockSource === "recipe";
+
+  document.getElementById("addStockRecipeWrap")?.classList.toggle("hidden", !isRecipe);
+  document.getElementById("addStockProductWrap")?.classList.toggle("hidden", isRecipe);
+
+  const recBtn = document.getElementById("stockSourceRecipeBtn");
+  const prodBtn = document.getElementById("stockSourceProductBtn");
+  if (recBtn) {
+    recBtn.className = isRecipe
+      ? "py-1.5 rounded-xl text-xs font-extrabold bg-white text-slate-900 shadow-sm"
+      : "py-1.5 rounded-xl text-xs font-bold text-slate-600";
+  }
+  if (prodBtn) {
+    prodBtn.className = !isRecipe
+      ? "py-1.5 rounded-xl text-xs font-extrabold bg-white text-slate-900 shadow-sm"
+      : "py-1.5 rounded-xl text-xs font-bold text-slate-600";
+  }
+
+  const qtyLabel = document.getElementById("addStockPortionsLabel");
+  if (qtyLabel) qtyLabel.textContent = isRecipe ? "Porties" : "Aantal / porties";
+
+  syncAddStockDefaults();
+};
+
+window.syncAddStockDefaults = function () {
+  if (window._addStockSource !== "product") return;
+  const prodSel = document.getElementById("addStockProductSelect");
+  const selectedVal = String(prodSel?.value || "");
+
+  const catalog = typeof window.getCatalogProductsForStock === "function"
+    ? window.getCatalogProductsForStock()
+    : { all: [] };
+
+  const chosen =
+    catalog.all.find((p) => p.key === selectedVal || String(p.id) === selectedVal) ||
+    (typeof getAvailableProductsForStock === "function"
+      ? getAvailableProductsForStock().find((p, i) => String(p.id ?? i) === selectedVal)
+      : null);
+
+  if (!chosen) return;
+
+  const setNum = (id, v) => {
+    const el = document.getElementById(id);
+    if (el) el.value = Number(v) || 0;
+  };
+  setNum("addStockKcal", chosen.kcal ?? chosen.calories ?? 0);
+  setNum("addStockProtein", chosen.protein ?? chosen.proteins ?? 0);
+  setNum("addStockCarbs", chosen.carbs ?? chosen.carbohydrates ?? 0);
+  setNum("addStockFat", chosen.fat ?? chosen.fats ?? 0);
+
+  const hintEl = document.getElementById("addStockProductServingHint");
+  const qtyLabel = document.getElementById("addStockPortionsLabel");
+  const servingLabel = chosen.servingLabel || "1 portie";
+
+  if (hintEl) {
+    const scopeLabel = chosen.scope === "personal" ? "Persoonlijk" : "Globaal / catalogus";
+    hintEl.textContent = `${scopeLabel} · Standaard portie: ${servingLabel}`;
+  }
+  if (qtyLabel) {
+    qtyLabel.textContent = `Aantal (${servingLabel})`;
+  }
+};
+
+window.openAddStockModal = function () {
+  const recipes = typeof getAvailableRecipesForStock === "function"
+    ? getAvailableRecipesForStock()
+    : [];
+
+  const catalog = typeof window.getCatalogProductsForStock === "function"
+    ? window.getCatalogProductsForStock()
+    : { personal: [], global: [], all: [] };
+
+  const recSel = document.getElementById("addStockRecipeSelect");
+  if (recSel) {
+    recSel.innerHTML = recipes.length
+      ? recipes
+          .map((r) => `<option value="${escapeHtml(String(r.id))}">${escapeHtml(r.title || r.name || "Recept")}</option>`)
+          .join("")
+      : `<option value="">Geen recepten beschikbaar</option>`;
+  }
+
+  const prodSel = document.getElementById("addStockProductSelect");
+  if (prodSel) {
+    const groups = [];
+    if (catalog.personal.length) {
+      groups.push(
+        `<optgroup label="Mijn producten (${catalog.personal.length})">` +
+          catalog.personal
+            .map(
+              (p) =>
+                `<option value="${escapeHtml(p.key)}">${escapeHtml(p.name)} (${escapeHtml(p.servingLabel)})</option>`
+            )
+            .join("") +
+        `</optgroup>`
+      );
+    }
+    if (catalog.global.length) {
+      groups.push(
+        `<optgroup label="Globaal / catalogus (${catalog.global.length})">` +
+          catalog.global
+            .map(
+              (p) =>
+                `<option value="${escapeHtml(p.key)}">${escapeHtml(p.name)} (${escapeHtml(p.servingLabel)})</option>`
+            )
+            .join("") +
+        `</optgroup>`
+      );
+    }
+    prodSel.innerHTML = groups.length
+      ? groups.join("")
+      : `<option value="">Geen producten beschikbaar</option>`;
+  }
+
+  const defaultLoc =
+    window.activeStockLocation && window.activeStockLocation !== "all"
+      ? window.activeStockLocation
+      : "fridge";
+  const locEl = document.getElementById("addStockLocation");
+  if (locEl) locEl.value = defaultLoc;
+
+  const qtyEl = document.getElementById("addStockPortions");
+  if (qtyEl) {
+    qtyEl.dataset.userEdited = "";
+    qtyEl.value = "1";
+  }
+
+  const prodDateEl = document.getElementById("addStockProdDate");
+  if (prodDateEl) prodDateEl.value = typeof todayIsoDate === "function" ? todayIsoDate() : "";
+
+  const expDateEl = document.getElementById("addStockExpDate");
+  if (expDateEl) expDateEl.value = "";
+
+  window.setAddStockSource(recipes.length ? "recipe" : "product");
+  if (typeof window.syncAddStockDefaults === "function") {
+    window.syncAddStockDefaults();
+  }
+
+  document.getElementById("addStockModal")?.classList.remove("hidden");
+};
+
+window.closeAddStockModal = function () {
+  document.getElementById("addStockModal")?.classList.add("hidden");
+};
+
+window.saveNewStockFromModal = async function (event) {
+  event?.preventDefault();
+  try {
+    const isRecipe = window._addStockSource === "recipe";
+    const location = document.getElementById("addStockLocation")?.value || "fridge";
+    const portions = Math.max(0.25, Number(document.getElementById("addStockPortions")?.value) || 1);
+    const productionDate = document.getElementById("addStockProdDate")?.value || todayIsoDate();
+    const expiryDate = document.getElementById("addStockExpDate")?.value || "";
+
+    let batch;
+    if (isRecipe) {
+      const recId = document.getElementById("addStockRecipeSelect")?.value;
+      const recipe = getAvailableRecipesForStock().find((r) => String(r.id) === String(recId));
+      if (!recipe) return;
+
+      const servings = Number(recipe.servings) || 1;
+      const totals = recipe.totals || recipe.macros || {};
+      const macrosPerServing = recipe.macrosPerServing || {
+        kcal: (Number(totals.kcal) || 0) / servings,
+        protein: (Number(totals.protein) || 0) / servings,
+        carbs: (Number(totals.carbs) || 0) / servings,
+        fat: (Number(totals.fat) || 0) / servings,
+        fiber: (Number(totals.fiber) || 0) / servings,
+      };
+
+      batch = {
+        id: `batch_${Date.now()}_${Math.random().toString(36).slice(2, 6)}`,
+        kind: "recipe",
+        refId: recipe.id,
+        title: recipe.title || recipe.name || "Recept",
+        location,
+        portions,
+        productionDate,
+        expiryDate,
+        macrosPerServing,
+      };
+} else {
+      const prodSel = document.getElementById("addStockProductSelect");
+      const selectedVal = String(prodSel?.value || "");
+
+      const catalog = typeof window.getCatalogProductsForStock === "function"
+        ? window.getCatalogProductsForStock()
+        : { all: [] };
+
+      const chosen =
+        catalog.all.find((p) => p.key === selectedVal || String(p.id) === selectedVal) ||
+        (typeof getAvailableProductsForStock === "function"
+          ? getAvailableProductsForStock().find((p, i) => String(p.id ?? i) === selectedVal)
+          : null);
+
+      const title = chosen?.name || chosen?.title || "Product";
+      const rawAmt = chosen?.servingAmount ?? chosen?.servingSize ?? 1;
+      const rawUnit = chosen?.servingUnit ?? "portie";
+      const normalized = typeof normalizeServingUnitAndAmount === "function"
+        ? normalizeServingUnitAndAmount(rawAmt, rawUnit, chosen?.servingGrams)
+        : {
+            amount: Number(rawAmt) || 1,
+            unit: String(rawUnit || "portie").toLowerCase() === "mg" ? "g" : String(rawUnit || "portie"),
+          };
+
+      const servingUnit = normalized.unit === "mg" ? "g" : normalized.unit;
+      const servingSize = normalized.amount;
+      const servingLabel = chosen?.servingLabel || `${servingSize} ${servingUnit}`;
+
+      batch = {
+        id: `batch_${Date.now()}_${Math.random().toString(36).slice(2, 6)}`,
+        kind: "product",
+        refId: chosen?.id ?? null,
+        productKey: chosen?.key ?? null,
+        title,
+        location,
+        portions,
+        productionDate,
+        expiryDate,
+        servingSize,
+        servingUnit,
+        servingLabel,
+        macrosPerServing: {
+          kcal: Number(document.getElementById("addStockKcal")?.value) || 0,
+          protein: Number(document.getElementById("addStockProtein")?.value) || 0,
+          carbs: Number(document.getElementById("addStockCarbs")?.value) || 0,
+          fat: Number(document.getElementById("addStockFat")?.value) || 0,
+          fiber: Number(chosen?.fiber) || 0,
+        },
+      };
+    }
+
+    if (!Array.isArray(window.stockBatches)) window.stockBatches = [];
+    window.stockBatches.push(batch);
+
+    if (typeof saveStockBatchToFirestore === "function") {
+      await saveStockBatchToFirestore(batch);
+    }
+    const ud = typeof getSafeUserData === "function" ? getSafeUserData() : null;
+    if (ud) {
+      ud.stockBatches = window.stockBatches.slice();
+    }
+    if (typeof persistRecipesAndStockLocal === "function") {
+      persistRecipesAndStockLocal();
+    }
+
+    window.closeAddStockModal();
+    if (typeof setStockLocationFilter === "function") {
+      setStockLocationFilter(location);
+    } else if (typeof renderInventoryTab === "function") {
+      renderInventoryTab();
+    }
+  } catch (err) {
+    console.error("saveNewStockFromModal failed:", err);
+  }
+};
+function readUserV4ProductsFromStorage() {
+  const uid = window.currentUser?.uid || window.auth?.currentUser?.uid || "";
+  const key =
+    (uid && localStorage.getItem(`empulse_v4_${uid}`) ? `empulse_v4_${uid}` : null) ||
+    Object.keys(localStorage).find((k) => k.startsWith("empulse_v4_"));
+
+  if (!key) return { personal: [], global: [] };
+
+  try {
+    const parsed = JSON.parse(localStorage.getItem(key) || "{}");
+    const personal = [
+      ...(Array.isArray(parsed.customProducts) ? parsed.customProducts : []),
+      ...(Array.isArray(parsed.products) ? parsed.products : []),
+      ...(Array.isArray(parsed.personalProducts) ? parsed.personalProducts : []),
+    ];
+    const global = [
+      ...(Array.isArray(parsed.sharedProducts) ? parsed.sharedProducts : []),
+      ...(Array.isArray(parsed.globalProducts) ? parsed.globalProducts : []),
+    ];
+    return { personal, global };
+  } catch (_) {
+    return { personal: [], global: [] };
+  }
+}
 // ==================== 14. SETTINGS MODAL ====================
 window.openSettingsModal = function (focusSection = null) {
   const t = I18N[currentLang];
@@ -2485,6 +5579,17 @@ window.openSettingsModal = function (focusSection = null) {
   if (focusSection === "dashboard") {
     document.getElementById("settingsDashboardSection")?.scrollIntoView({ behavior: "smooth" });
   }
+const _origOpenModal = window.openModal;
+if (typeof _origOpenModal === "function" && !window._mealSlotsOpenModalHooked) {
+  window._mealSlotsOpenModalHooked = true;
+  window.openModal = function (id, ...args) {
+    const res = _origOpenModal.apply(this, [id, ...args]);
+    if (id === "settingsModal" && typeof renderCustomMealSlotsSettings === "function") {
+      renderCustomMealSlotsSettings();
+    }
+    return res;
+  };
+}
 };
 
 function renderSortableDashboardWidgetsList(widgetLabels, checkedMap) {
@@ -2633,14 +5738,14 @@ window.handleSlotDragEnd = function (e) {
 let touchDragIdx = null;
 let touchTargetIdx = null;
 
-window.handleTouchStart = function (e, idx) {
+window.ontouchstart = function (e, idx) {
   touchDragIdx = idx;
   touchTargetIdx = idx;
   const row = e.currentTarget.closest(".slot-drag-row");
   if (row) row.classList.add("dragging-slot");
 };
 
-window.handleTouchMove = function (e) {
+window.ontouchmove = function (e) {
   if (touchDragIdx === null) return;
   e.preventDefault();
   const touch = e.touches[0];
@@ -2682,11 +5787,13 @@ function reorderMealSlotsAndMeals(fromIdx, toIdx) {
   });
 }
 
-window.moveMealSlot = function (idx, dir) {
-  const target = idx + dir;
-  if (target < 0 || target >= userData.mealSlots.length) return;
-  reorderMealSlotsAndMeals(idx, target);
-  renderSortableMealSlots();
+window.moveMealSlot = async function (fromIdx, toIdx) {
+  const slots = getMealSlots();
+  window._dragMealSlotIdx = null;
+  if (fromIdx == null || toIdx < 0 || toIdx >= slots.length || fromIdx === toIdx) return;
+  const [moved] = slots.splice(fromIdx, 1);
+  slots.splice(toIdx, 0, moved);
+  await persistMealSlotsAndRefresh(slots);
 };
 
 window.renameMealSlot = function (idx, val) {
@@ -2747,9 +5854,8 @@ window.processLabelImageWithGemini = async function (event) {
   const file = event.target.files?.[0];
   if (!file) return;
 
-  const apiKey = localStorage.getItem("empulse_gemini_api_key");
-  if (!apiKey) {
-    showToast(I18N[currentLang].toastNoApiKey, "bg-amber-600");
+  if (!currentUser) {
+    showToast(currentLang === "en" ? "Please log in first." : "Log eerst in om te scannen.", "bg-amber-600");
     return;
   }
 
@@ -2757,29 +5863,28 @@ window.processLabelImageWithGemini = async function (event) {
   document.getElementById("scannerResultBox")?.classList.add("hidden");
 
   try {
+    const idToken = await currentUser.getIdToken();
     const base64Data = await fileToBase64(file);
-    const prompt = `Extract the nutrition values PER 100g (or per 100ml) from this food nutrition label.
-Return ONLY valid JSON with these exact keys:
-{"name": "Product Name", "kcal": 0, "protein": 0, "carbs": 0, "fat": 0, "fiber": 0, "salt": 0}`;
 
-    const response = await fetch(`https://generativelanguage.googleapis.com/v1beta/models/gemini-2.5-flash:generateContent?key=${encodeURIComponent(apiKey)}`, {
+    const response = await fetch("/.netlify/functions/scan-label", {
       method: "POST",
-      headers: { "Content-Type": "application/json" },
+      headers: {
+        "Content-Type": "application/json",
+        "Authorization": `Bearer ${idToken}`
+      },
       body: JSON.stringify({
-        contents: [{
-          parts: [
-            { text: prompt },
-            { inline_data: { mime_type: file.type || "image/jpeg", data: base64Data } }
-          ]
-        }]
+        imageBase64: base64Data,
+        mimeType: file.type || "image/jpeg",
+        lang: currentLang || "nl"
       })
     });
 
-    const json = await response.json();
-    const rawText = json?.candidates?.[0]?.content?.parts?.[0]?.text || "{}";
-    const cleaned = rawText.replace(/```json|```/gi, "").trim();
-    const parsed = JSON.parse(cleaned);
+    const json = await response.json().catch(() => ({}));
+    if (!response.ok) {
+      throw new Error(json.error || `Serverfout (${response.status})`);
+    }
 
+    const parsed = json.data || {};
     document.getElementById("scanProdName").value = parsed.name || "Scanned Product";
     document.getElementById("scanKcal").value = Number(parsed.kcal || 0);
     document.getElementById("scanProt").value = Number(parsed.protein || 0);
@@ -2791,9 +5896,12 @@ Return ONLY valid JSON with these exact keys:
     document.getElementById("scannerLoading")?.classList.add("hidden");
     document.getElementById("scannerResultBox")?.classList.remove("hidden");
   } catch (err) {
-    console.error("Gemini scan error:", err);
+    console.error("Label scan error:", err);
     document.getElementById("scannerLoading")?.classList.add("hidden");
     showToast("Scan error: " + err.message, "bg-rose-600");
+  } finally {
+    // Zodat je eventueel meteen dezelfde of een nieuwe foto opnieuw kunt kiezen
+    event.target.value = "";
   }
 };
 
@@ -3615,78 +6723,128 @@ window.onWorkoutChallengeChanged = function (presetValue = null) {
 };
 
 window.openWorkoutModalForChallenge = function (challengeId) {
-  ensureChallengesInitialized();
-  const ch = (userData.challenges || []).find(c => String(c.id) === String(challengeId));
-  window.openWorkoutModal(null, challengeId, ch ? ch.exerciseName : "");
+  if (typeof ensureChallengesInitialized === "function") {
+    ensureChallengesInitialized();
+  }
+  const challenges = Array.isArray(userData?.challenges) ? userData.challenges : [];
+  const ch = challenges.find(c => String(c?.id) === String(challengeId));
+  window.openWorkoutModal(null, challengeId, ch?.exerciseName || "");
 };
 
 window.openWorkoutModal = function (workoutId = null, preselectedChallengeId = "", preselectedExercise = "") {
-  const t = I18N[currentLang];
-  populateExerciseFilterDropdowns();
-  document.getElementById("workoutExSearchInput").value = "";
-  document.getElementById("workoutExCategoryFilter").value = "";
-  populateExerciseSelect("exerciseSelect", "", "");
+  const t = (typeof I18N !== "undefined" && I18N?.[currentLang]) ? I18N[currentLang] : (I18N?.nl || {});
+
+  if (typeof populateExerciseFilterDropdowns === "function") {
+    populateExerciseFilterDropdowns();
+  }
+
+  const searchInput = document.getElementById("workoutExSearchInput");
+  if (searchInput) searchInput.value = "";
+  const catFilter = document.getElementById("workoutExCategoryFilter");
+  if (catFilter) catFilter.value = "";
+
+  if (typeof populateExerciseSelect === "function") {
+    populateExerciseSelect("exerciseSelect", "", "");
+  }
+
+  const ensureOptionExists = (exerciseName) => {
+    const selectEl = document.getElementById("exerciseSelect");
+    if (!selectEl || !exerciseName) return;
+    const exists = Array.from(selectEl.options).some(opt => opt.value === exerciseName);
+    if (!exists) {
+      const opt = document.createElement("option");
+      opt.value = exerciseName;
+      opt.textContent = exerciseName;
+      selectEl.appendChild(opt);
+    }
+    selectEl.value = exerciseName;
+  };
+
+  const setText = (id, val) => {
+    const el = document.getElementById(id);
+    if (el && val !== undefined) el.textContent = String(val);
+  };
+  const setVal = (id, val) => {
+    const el = document.getElementById(id);
+    if (el) el.value = val;
+  };
 
   let initRounds = 0, initWork = 30, initRest = 30;
   let initMins = 30;
   let initChallengeId = preselectedChallengeId || "";
   let initChallengeVal = "";
 
-  if (workoutId) {
-    const w = userData.workouts.find(item => String(item.id) === String(workoutId));
-    if (!w) return;
-    document.getElementById("workoutModalTitle").textContent = t.editWorkoutModalTitle;
-    document.getElementById("editWorkoutId").value = String(w.id);
+  const workouts = Array.isArray(userData?.workouts) ? userData.workouts : [];
+  const challenges = Array.isArray(userData?.challenges) ? userData.challenges : [];
 
-    if (w.exercise && !getAllSortedExercises().includes(w.exercise)) {
-      userData.customExercises.push(w.exercise);
-      populateExerciseSelect("exerciseSelect", "", "");
+  if (workoutId) {
+    const w = workouts.find(item => String(item?.id) === String(workoutId));
+    if (!w) return;
+
+    setText("workoutModalTitle", t.editWorkoutModalTitle || t.workoutModalTitle || "Workout bewerken");
+    setVal("editWorkoutId", String(w.id ?? ""));
+
+    if (w.exercise) {
+      ensureOptionExists(String(w.exercise));
     }
-    document.getElementById("exerciseSelect").value = w.exercise;
-    initMins = Number(w.durationMinutes || w.reps || 30);
+
+    initMins = Number(w.durationMinutes || w.reps || 30) || 30;
     initChallengeId = w.challengeId || "";
     initChallengeVal = w.challengeValue ?? w.steps ?? w.distanceKm ?? "";
 
     if (Array.isArray(w.setsDetail) && w.setsDetail.length > 0) {
-      tempWorkoutSets = w.setsDetail.map(s => ({ reps: Number(s.reps || 0), weight: Number(s.weight || 0) }));
+      tempWorkoutSets = w.setsDetail.map(s => ({
+        reps: Number(s?.reps || 0) || 0,
+        weight: Number(s?.weight || 0) || 0
+      }));
     } else {
-      const cnt = Math.max(1, Number(w.sets || 1));
-      tempWorkoutSets = Array.from({ length: cnt }, () => ({ reps: Number(w.reps || 10), weight: Number(w.weight || 0) }));
+      const cnt = Math.max(1, Number(w.sets || 1) || 1);
+      tempWorkoutSets = Array.from({ length: cnt }, () => ({
+        reps: Number(w.reps || 10) || 10,
+        weight: Number(w.weight || 0) || 0
+      }));
     }
-    initRounds = w.interval?.rounds || 0;
-    initWork = w.interval?.work || 30;
-    initRest = w.interval?.rest || 30;
+
+    initRounds = Number(w.interval?.rounds || 0) || 0;
+    initWork = Number(w.interval?.work || 30) || 30;
+    initRest = Number(w.interval?.rest || 30) || 30;
   } else {
-    document.getElementById("workoutModalTitle").textContent = t.workoutModalTitle;
-    document.getElementById("editWorkoutId").value = "";
+    setText("workoutModalTitle", t.workoutModalTitle || "Nieuwe workout");
+    setVal("editWorkoutId", "");
     initMins = 30;
     tempWorkoutSets = [{ reps: 10, weight: 20 }];
 
     if (preselectedExercise) {
-      if (!getAllSortedExercises().includes(preselectedExercise)) {
-        userData.customExercises.push(preselectedExercise);
-        populateExerciseSelect("exerciseSelect", "", "");
-      }
-      document.getElementById("exerciseSelect").value = preselectedExercise;
+      ensureOptionExists(String(preselectedExercise));
     }
+
     if (initChallengeId) {
-      const ch = (userData.challenges || []).find(c => String(c.id) === String(initChallengeId));
-      if (ch?.targetMinutes) initMins = Number(ch.targetMinutes);
+      const ch = challenges.find(c => String(c?.id) === String(initChallengeId));
+      if (ch?.targetMinutes) initMins = Number(ch.targetMinutes) || 30;
     }
   }
 
-  onWorkoutExerciseSelected();
+  if (typeof onWorkoutExerciseSelected === "function") onWorkoutExerciseSelected();
+
   const minsInput = document.getElementById("cardioMinutesInput");
   if (minsInput) minsInput.value = initMins;
 
-  renderWorkoutChallengeSelector(initChallengeId, initChallengeVal);
+  if (typeof renderWorkoutChallengeSelector === "function") {
+    renderWorkoutChallengeSelector(initChallengeId, initChallengeVal);
+  }
 
   const extraBody = document.getElementById("workoutExtraDetailsBody");
-  if (extraBody) {
+  if (extraBody && typeof renderWorkoutExtraDetailsHtml === "function") {
     extraBody.innerHTML = renderWorkoutExtraDetailsHtml(initRounds, initWork, initRest);
   }
-  toggleWorkoutExtraDetails(initRounds > 0);
-  updateAutoEstimatedKcal();
+
+  if (typeof toggleWorkoutExtraDetails === "function") {
+    toggleWorkoutExtraDetails(initRounds > 0);
+  }
+  if (typeof updateAutoEstimatedKcal === "function") {
+    updateAutoEstimatedKcal();
+  }
+
   document.getElementById("workoutModal")?.classList.remove("hidden");
 };
 
@@ -4507,14 +7665,24 @@ window.saveBodyMeasurement = async function () {
       : null
   };
 
-  if (!entry.weight && !entry.waist && !entry.hips && !entry.chest && !entry.thigh && !entry.arm && !entry.neck) return;
+  const hasAnyValue = [
+    entry.weight, entry.waist, entry.hips, entry.chest, entry.thigh, entry.arm, entry.neck
+  ].some((v) => typeof v === "number" && !Number.isNaN(v));
+  if (!hasAnyValue) return;
 
+  userData.bodyMeasurements = Array.isArray(userData.bodyMeasurements) ? userData.bodyMeasurements : [];
   userData.bodyMeasurements.push(entry);
+
   await saveUserData(true);
   closeModal("bodyMeasurementModal");
-  renderBodyTab();
-  renderProgressTab();
-  renderDashboardTab();
+
+  if (typeof renderAllViews === "function") {
+    renderAllViews();
+  } else {
+    renderBodyTab?.();
+    renderProgressTab?.();
+    renderDashboardTab?.();
+  }
 };
 
 window.deleteBodyMeasurement = async function (id) {
@@ -4674,10 +7842,33 @@ function renderBodyTab() {
 window.handleProgressPhotoUpload = async function (event) {
   const file = event.target.files?.[0];
   if (!file) return;
-  const compressedDataUrl = await compressImageToDataUrl(file, 720, 0.78);
-  userData.photos.push({ id: Date.now().toString(), date: selectedDate, dataUrl: compressedDataUrl });
-  await saveUserData(true);
-  renderBodyTab();
+
+  try {
+    const compressedDataUrl = await compressImageToDataUrl(file, 720, 0.78);
+
+    // Bescherming tegen te grote base64-strings in het Firestore user-document
+    if (typeof compressedDataUrl === "string" && compressedDataUrl.length > 550_000) {
+      showToast(
+        currentLang === "en"
+          ? "Photo is too large to store safely in your profile."
+          : "Foto is te groot om veilig in je profiel op te slaan.",
+        "bg-amber-600"
+      );
+      return;
+    }
+
+    userData.photos = Array.isArray(userData.photos) ? userData.photos : [];
+    userData.photos.push({
+      id: Date.now().toString(),
+      date: selectedDate,
+      dataUrl: compressedDataUrl
+    });
+
+    await saveUserData(true);
+    renderBodyTab();
+  } finally {
+    event.target.value = "";
+  }
 };
 
 window.renderBeforeAfter = function () {
@@ -4704,39 +7895,56 @@ window.updateGoalDateLabel = function () {
 };
 
 window.openGoalModal = function (goalId = null) {
-  const t = I18N[currentLang];
-  populateExerciseSelect("goalExerciseSelect", "", "");
-  if (goalId) {
-    const g = userData.goals.find(item => String(item.id) === String(goalId));
-    if (!g) return;
-    document.getElementById("goalModalTitle").textContent = t.editGoalModalTitle;
-    document.getElementById("editGoalId").value = String(g.id);
-    document.getElementById("goalTypeSelect").value = g.goalType || "habit";
-    document.getElementById("goalTitleInput").value = g.title || "";
-    document.getElementById("goalFreqSelect").value = g.freq || "daily";
-    document.getElementById("goalDateInput").value = g.targetDate || selectedDate;
-    document.getElementById("goalCounterTargetInput").value = g.targetVal || 10;
-    document.getElementById("goalCounterUnitInput").value = g.unit || "";
-    document.getElementById("goalStartValInput").value = g.startVal ?? "";
-    document.getElementById("goalTargetValInput").value = g.targetVal ?? "";
-    if (g.exercise) document.getElementById("goalExerciseSelect").value = g.exercise;
-    document.getElementById("goalExerciseRepsInput").value = g.targetReps ?? 8;
-    document.getElementById("goalExerciseWeightInput").value = g.targetWeight ?? 40;
-  } else {
-    document.getElementById("goalModalTitle").textContent = t.goalModalTitle;
-    document.getElementById("editGoalId").value = "";
-    document.getElementById("goalTypeSelect").value = "habit";
-    document.getElementById("goalTitleInput").value = "";
-    document.getElementById("goalFreqSelect").value = "daily";
-    document.getElementById("goalDateInput").value = selectedDate;
-    document.getElementById("goalCounterTargetInput").value = 10;
-    document.getElementById("goalCounterUnitInput").value = "";
-    document.getElementById("goalStartValInput").value = "";
-    document.getElementById("goalTargetValInput").value = "";
-    document.getElementById("goalExerciseRepsInput").value = 8;
-    document.getElementById("goalExerciseWeightInput").value = 40;
+  const t = (typeof I18N !== "undefined" && I18N?.[currentLang]) ? I18N[currentLang] : (I18N?.nl || {});
+  if (typeof populateExerciseSelect === "function") {
+    populateExerciseSelect("goalExerciseSelect", "", "");
   }
-  toggleGoalTypeFields();
+
+  const goals = Array.isArray(userData?.goals) ? userData.goals : [];
+  const g = goalId ? goals.find(item => String(item?.id) === String(goalId)) : null;
+  if (goalId && !g) return;
+
+  const setVal = (id, val) => {
+    const el = document.getElementById(id);
+    if (el) el.value = val;
+  };
+  const setText = (id, val) => {
+    const el = document.getElementById(id);
+    if (el && val !== undefined) el.textContent = String(val);
+  };
+
+  const fallbackDate = typeof selectedDate === "string" ? selectedDate : "";
+
+  if (g) {
+    setText("goalModalTitle", t.editGoalModalTitle || t.goalModalTitle || "Doel bewerken");
+    setVal("editGoalId", String(g.id ?? ""));
+    setVal("goalTypeSelect", g.goalType || "habit");
+    setVal("goalTitleInput", g.title || "");
+    setVal("goalFreqSelect", g.freq || "daily");
+    setVal("goalDateInput", g.targetDate || fallbackDate);
+    setVal("goalCounterTargetInput", g.targetVal ?? 10);
+    setVal("goalCounterUnitInput", g.unit || "");
+    setVal("goalStartValInput", g.startVal ?? "");
+    setVal("goalTargetValInput", g.targetVal ?? "");
+    if (g.exercise) setVal("goalExerciseSelect", g.exercise);
+    setVal("goalExerciseRepsInput", g.targetReps ?? 8);
+    setVal("goalExerciseWeightInput", g.targetWeight ?? 40);
+  } else {
+    setText("goalModalTitle", t.goalModalTitle || "Nieuw doel");
+    setVal("editGoalId", "");
+    setVal("goalTypeSelect", "habit");
+    setVal("goalTitleInput", "");
+    setVal("goalFreqSelect", "daily");
+    setVal("goalDateInput", fallbackDate);
+    setVal("goalCounterTargetInput", 10);
+    setVal("goalCounterUnitInput", "");
+    setVal("goalStartValInput", "");
+    setVal("goalTargetValInput", "");
+    setVal("goalExerciseRepsInput", 8);
+    setVal("goalExerciseWeightInput", 40);
+  }
+
+  if (typeof toggleGoalTypeFields === "function") toggleGoalTypeFields();
   document.getElementById("goalModal")?.classList.remove("hidden");
 };
 
@@ -4820,29 +8028,41 @@ window.saveGoal = async function () {
 };
 
 function renderSingleGoalCardHtml(g, compact = false) {
-  const t = I18N[currentLang];
-  const sortedMeas = [...userData.bodyMeasurements].sort((a, b) => b.date.localeCompare(a.date));
+  const t = (typeof I18N !== "undefined" && I18N[currentLang]) ? I18N[currentLang] : I18N.nl;
+  const measurements = Array.isArray(userData?.bodyMeasurements) ? userData.bodyMeasurements : [];
+  const sortedMeas = [...measurements].sort((a, b) =>
+    String(b?.date || "").localeCompare(String(a?.date || ""))
+  );
+
+  const safeId = escapeHtml(String(g?.id ?? ""));
+  const safeTitle = escapeHtml(String(g?.title || ""));
+  const safeUnit = escapeHtml(String(g?.unit || ""));
+  const safeFreq = escapeHtml(String(g?.freq || ""));
+  const safeTargetDate = escapeHtml(String(g?.targetDate || ""));
+
   const editDeleteBtns = !compact ? `
     <div class="flex items-center gap-1 shrink-0">
-      <button onclick="openGoalModal('${g.id}')" class="px-2 py-1 rounded-lg bg-white border border-slate-200 hover:border-teal-300 text-slate-700 font-bold text-[11px]">✏️ ${t.editBtn}</button>
-      <button onclick="deleteGoalById('${g.id}')" class="px-2 py-1 rounded-lg bg-rose-50 hover:bg-rose-100 text-rose-600 font-bold text-[11px]">✕</button>
+      <button onclick="openGoalModal('${safeId}')" class="px-2 py-1 rounded-lg bg-white border border-slate-200 hover:border-teal-300 text-slate-700 font-bold text-[11px]">✏️ ${escapeHtml(t.editBtn || "")}</button>
+      <button onclick="deleteGoalById('${safeId}')" class="px-2 py-1 rounded-lg bg-rose-50 hover:bg-rose-100 text-rose-600 font-bold text-[11px]">✕</button>
     </div>
   ` : "";
 
-  if (g.goalType === "exercise") {
-    const prList = computeStrengthPRList();
-    const matchingPr = prList.find(p => p.exercise.toLowerCase() === (g.exercise || "").toLowerCase());
-    const targetWeight = Number(g.targetWeight || 0);
-    const targetReps = Number(g.targetReps || 1);
-    const currentWeight = matchingPr ? matchingPr.weight : 0;
+  if (g?.goalType === "exercise") {
+    const prList = typeof computeStrengthPRList === "function" ? computeStrengthPRList() : [];
+    const safePrList = Array.isArray(prList) ? prList : [];
+    const exerciseKey = String(g?.exercise || "").toLowerCase();
+    const matchingPr = safePrList.find(p => String(p?.exercise || "").toLowerCase() === exerciseKey);
+    const targetWeight = Number(g?.targetWeight || 0);
+    const targetReps = Math.max(1, Number(g?.targetReps || 1));
+    const currentWeight = matchingPr ? Number(matchingPr.weight || 0) : 0;
     const pct = targetWeight > 0
       ? Math.max(0, Math.min(100, Math.round((currentWeight / targetWeight) * 100)))
-      : (matchingPr && matchingPr.reps >= targetReps ? 100 : 0);
+      : (matchingPr && Number(matchingPr.reps || 0) >= targetReps ? 100 : 0);
 
     return `
       <div class="p-3 rounded-2xl bg-indigo-50/60 border border-indigo-200/80 space-y-2 text-xs">
         <div class="flex items-center justify-between gap-2">
-          <div class="font-extrabold text-slate-900">🏋️ ${g.title}</div>
+          <div class="font-extrabold text-slate-900">🏋️ ${safeTitle}</div>
           <div class="flex items-center gap-2">
             <span class="font-black text-indigo-700">${pct}%</span>
             ${editDeleteBtns}
@@ -4852,22 +8072,25 @@ function renderSingleGoalCardHtml(g, compact = false) {
           <div class="h-full bg-indigo-600 rounded-full transition-all" style="width:${pct}%"></div>
         </div>
         <div class="flex flex-wrap justify-between gap-1 text-[11px] font-bold text-slate-600">
-          <span>${g.exercise || ""}</span>
-          <span class="text-indigo-800">${t.goalExerciseRepsLabel}: ${targetReps} • ${targetWeight} kg</span>
-          <span>📅 ${g.targetDate || ""}</span>
+          <span>${escapeHtml(String(g?.exercise || ""))}</span>
+          <span class="text-indigo-800">${escapeHtml(t.goalExerciseRepsLabel || "")}: ${targetReps} • ${targetWeight} kg</span>
+          <span>📅 ${safeTargetDate}</span>
         </div>
       </div>
     `;
   }
 
-  if (g.goalType === "weight" || g.goalType === "waist") {
+  if (g?.goalType === "weight" || g?.goalType === "waist") {
     const unit = g.goalType === "weight" ? "kg" : "cm";
     const latestRec = g.goalType === "weight"
-      ? sortedMeas.find(m => m.weight !== null && m.weight !== undefined)
-      : sortedMeas.find(m => m.waist !== null && m.waist !== undefined);
-    const currentVal = latestRec ? Number(g.goalType === "weight" ? latestRec.weight : latestRec.waist) : Number(g.startVal);
-    const startVal = Number(g.startVal || currentVal);
-    const targetVal = Number(g.targetVal || currentVal);
+      ? sortedMeas.find(m => m?.weight !== null && m?.weight !== undefined)
+      : sortedMeas.find(m => m?.waist !== null && m?.waist !== undefined);
+    const fallbackNum = Number(g?.startVal ?? 0) || 0;
+    const currentVal = latestRec
+      ? Number((g.goalType === "weight" ? latestRec.weight : latestRec.waist) ?? fallbackNum)
+      : fallbackNum;
+    const startVal = Number(g?.startVal ?? currentVal) || 0;
+    const targetVal = Number(g?.targetVal ?? currentVal) || 0;
 
     const totalDiff = Math.abs(targetVal - startVal);
     let pct = 0;
@@ -4881,7 +8104,7 @@ function renderSingleGoalCardHtml(g, compact = false) {
     return `
       <div class="p-3 rounded-2xl bg-teal-50/60 border border-teal-200/80 space-y-2 text-xs">
         <div class="flex items-center justify-between gap-2">
-          <div class="font-extrabold text-slate-900">${g.goalType === "weight" ? "⚖️" : "📏"} ${g.title}</div>
+          <div class="font-extrabold text-slate-900">${g.goalType === "weight" ? "⚖️" : "📏"} ${safeTitle}</div>
           <div class="flex items-center gap-2">
             <span class="font-black text-teal-700">${pct}%</span>
             ${editDeleteBtns}
@@ -4899,21 +8122,22 @@ function renderSingleGoalCardHtml(g, compact = false) {
     `;
   }
 
-  const isDaily = g.freq === "daily";
+  const isDaily = g?.freq === "daily";
   const day = getDayRecord(selectedDate);
-  const dayProg = day.dailyGoalsProgress?.[g.id];
+  const dayProg = day?.dailyGoalsProgress?.[g?.id];
 
-  if (g.goalType === "counter") {
-    const target = Math.max(1, Number(g.targetVal || 1));
-    const current = typeof dayProg === "object" ? Number(dayProg.value || 0) : (dayProg ? target : 0);
+  if (g?.goalType === "counter") {
+    const target = Math.max(1, Number(g?.targetVal || 1));
+    const rawCurrent = typeof dayProg === "object" ? Number(dayProg?.value || 0) : (dayProg ? target : 0);
+    const current = Number.isFinite(rawCurrent) ? Math.max(0, rawCurrent) : 0;
     const pct = Math.min(100, Math.round((current / target) * 100));
     const isDone = current >= target;
     return `
       <div class="p-3 rounded-2xl bg-slate-50 border ${isDone ? "border-emerald-300 bg-emerald-50/40" : "border-slate-200"} space-y-2 text-xs">
         <div class="flex items-center justify-between gap-2">
-          <div class="font-extrabold text-slate-900">🔢 ${g.title}</div>
+          <div class="font-extrabold text-slate-900">🔢 ${safeTitle}</div>
           <div class="flex items-center gap-2">
-            <span class="font-black ${isDone ? "text-emerald-600" : "text-teal-700"}">${current} / ${target} ${g.unit || ""} (${pct}%)</span>
+            <span class="font-black ${isDone ? "text-emerald-600" : "text-teal-700"}">${current} / ${target} ${safeUnit} (${pct}%)</span>
             ${editDeleteBtns}
           </div>
         </div>
@@ -4922,8 +8146,8 @@ function renderSingleGoalCardHtml(g, compact = false) {
         </div>
         ${!compact ? `
           <div class="flex items-center gap-2 pt-0.5">
-            <button onclick="adjustDailyGoalCounterOnDate('${g.id}', -1, ${target})" class="px-2.5 py-1 rounded-lg bg-white border font-extrabold">-1</button>
-            <button onclick="adjustDailyGoalCounterOnDate('${g.id}', 1, ${target})" class="px-3 py-1 rounded-lg bg-teal-600 text-white font-extrabold">+1 ${g.unit || ""}</button>
+            <button onclick="adjustDailyGoalCounterOnDate('${safeId}', -1, ${target})" class="px-2.5 py-1 rounded-lg bg-white border font-extrabold">-1</button>
+            <button onclick="adjustDailyGoalCounterOnDate('${safeId}', 1, ${target})" class="px-3 py-1 rounded-lg bg-teal-600 text-white font-extrabold">+1 ${safeUnit}</button>
           </div>
         ` : ""}
       </div>
@@ -4931,16 +8155,16 @@ function renderSingleGoalCardHtml(g, compact = false) {
   }
 
   const checkedState = isDaily
-    ? (typeof dayProg === "object" ? !!dayProg.done : !!dayProg)
-    : !!g.completed;
+    ? (typeof dayProg === "object" ? !!dayProg?.done : !!dayProg)
+    : !!g?.completed;
 
   return `
     <div class="flex items-center justify-between p-3 rounded-2xl bg-slate-50 border border-slate-100 text-xs gap-2">
       <label class="flex items-center gap-2.5 cursor-pointer min-w-0 flex-1">
-        <input type="checkbox" ${checkedState ? "checked" : ""} onchange="${isDaily ? `toggleDailyGoalDoneOnDate('${g.id}')` : `toggleGoalById('${g.id}')`}" class="rounded text-teal-600 w-4 h-4 shrink-0" />
+        <input type="checkbox" ${checkedState ? "checked" : ""} onchange="${isDaily ? `toggleDailyGoalDoneOnDate('${safeId}')` : `toggleGoalById('${safeId}')`}" class="rounded text-teal-600 w-4 h-4 shrink-0" />
         <div class="min-w-0">
-          <div class="font-bold ${checkedState ? "line-through text-slate-400" : "text-slate-900"} truncate">${g.title}</div>
-          <div class="text-[11px] text-slate-500 uppercase font-semibold">${g.freq} • ${g.targetDate || ""}</div>
+          <div class="font-bold ${checkedState ? "line-through text-slate-400" : "text-slate-900"} truncate">${safeTitle}</div>
+          <div class="text-[11px] text-slate-500 uppercase font-semibold">${safeFreq} • ${safeTargetDate}</div>
         </div>
       </label>
       ${editDeleteBtns}
@@ -4951,7 +8175,8 @@ function renderSingleGoalCardHtml(g, compact = false) {
 function renderProgressTab() {
   const listEl = document.getElementById("goalsList");
   if (!listEl) return;
-  listEl.innerHTML = userData.goals.map(g => renderSingleGoalCardHtml(g, false)).join("");
+  const goals = Array.isArray(userData?.goals) ? userData.goals : [];
+  listEl.innerHTML = goals.map(g => renderSingleGoalCardHtml(g, false)).join("");
 }
 
 window.toggleGoalById = async function (goalId) {
@@ -4982,20 +8207,65 @@ window.exportJsonBackup = function () {
 };
 
 window.importJsonBackup = async function (event) {
-  const file = event.target.files?.[0];
+  const input = event?.target;
+  const file = input?.files?.[0];
   if (!file) return;
-  const text = await file.text();
-  const parsed = JSON.parse(text);
-  if (parsed.userData) {
-    userData = migrateUserData(parsed.userData);
-    await saveUserData(true);
-  }
-  if (Array.isArray(parsed.customProducts)) {
-    for (const p of parsed.customProducts) {
-      await saveProductToSharedCloud({ ...p, category: normalizeCategory(p.category) });
+
+  try {
+    const text = await file.text();
+    const parsed = safeJsonParse(text);
+
+    if (!parsed || typeof parsed !== "object") {
+      throw new Error("Ongeldig JSON-bestand.");
     }
+
+    // 1. UserData importeren & migreren (met window.userData sync)
+    if (parsed.userData && typeof parsed.userData === "object") {
+      applyMigratedUserData(parsed.userData);
+
+      // Taal ook direct mee-synchroniseren indien aanwezig in backup
+      if (userData.lang === "nl" || userData.lang === "en") {
+        currentLang = userData.lang;
+        safeSetStorage("empulse_lang", currentLang);
+        if (typeof applyStaticTranslations === "function") {
+          applyStaticTranslations();
+        }
+      }
+
+      await saveUserData(true);
+    }
+
+    // 2. Custom producten importeren (ondersteunt zowel array als object)
+    const customList = Array.isArray(parsed.customProducts)
+      ? parsed.customProducts
+      : (parsed.customProducts && typeof parsed.customProducts === "object"
+          ? Object.values(parsed.customProducts)
+          : []);
+
+    if (customList.length > 0 && typeof saveProductToSharedCloud === "function") {
+      for (const p of customList) {
+        if (!p || typeof p !== "object") continue;
+        const category = typeof normalizeCategory === "function"
+          ? normalizeCategory(p.category)
+          : p.category;
+        await saveProductToSharedCloud({ ...p, category });
+      }
+    }
+
+    if (typeof renderAllViews === "function") {
+      renderAllViews();
+    }
+  } catch (err) {
+    console.error("JSON-import mislukt:", err);
+    if (typeof showToast === "function") {
+      showToast("Import mislukt: controleer het JSON-bestand.", "error");
+    } else {
+      alert("Import mislukt: controleer of het een geldig JSON-backupbestand is.");
+    }
+  } finally {
+    // Input leegmaken zodat je eventueel hetzelfde bestand opnieuw kunt kiezen
+    if (input) input.value = "";
   }
-  renderAllViews();
 };
 
 window.closeModal = function (id) {
@@ -5601,6 +8871,307 @@ function renderProgressCharts() {
 }
 
 window.renderProgressCharts = renderProgressCharts;
+
+window.openEditStockBatchModal = function (batchId) {
+  const targetId = String(batchId || "");
+  const batches = Array.isArray(window.stockBatches) ? window.stockBatches : [];
+  const batch = batches.find((b) => b && String(b.id) === targetId);
+  if (!batch) return;
+
+  const modal = document.getElementById("editStockBatchModal");
+  if (!modal) return;
+
+  const setVal = (id, val) => {
+    const el = document.getElementById(id);
+    if (el) el.value = val;
+  };
+  const setText = (id, val) => {
+    const el = document.getElementById(id);
+    if (el) el.textContent = val;
+  };
+
+  setVal("editStockBatchId", batch.id);
+  setText("editStockBatchTitle", batch.title || "Voorraadbatch");
+  setVal("editStockBatchLocation", batch.location || "fridge");
+  setVal("editStockBatchPortions", Number(batch.portions) || 0);
+  setVal("editStockBatchProdDate", batch.productionDate || "");
+  setVal("editStockBatchExpDate", batch.expiryDate || "");
+
+  modal.classList.remove("hidden");
+};
+
+window.closeEditStockBatchModal = function () {
+  document.getElementById("editStockBatchModal")?.classList.add("hidden");
+};
+
+window.saveEditedStockBatch = async function (event) {
+  event?.preventDefault();
+  try {
+    const id = document.getElementById("editStockBatchId")?.value;
+    const batches = Array.isArray(window.stockBatches) ? window.stockBatches : [];
+    const idx = batches.findIndex((b) => b && String(b.id) === String(id));
+    if (idx < 0) return;
+
+    const batch = batches[idx];
+    const newPortions = Math.max(0, Number(document.getElementById("editStockBatchPortions")?.value) || 0);
+
+    batch.location = document.getElementById("editStockBatchLocation")?.value || batch.location;
+    batch.portions = newPortions;
+    batch.productionDate = document.getElementById("editStockBatchProdDate")?.value || "";
+    batch.expiryDate = document.getElementById("editStockBatchExpDate")?.value || "";
+
+    if (newPortions <= 0) {
+      batches.splice(idx, 1);
+      if (typeof deleteStockBatchFromFirestore === "function") {
+        await deleteStockBatchFromFirestore(batch.id);
+      }
+    } else if (typeof saveStockBatchToFirestore === "function") {
+      await saveStockBatchToFirestore(batch);
+    }
+
+    const ud = typeof getSafeUserData === "function" ? getSafeUserData() : null;
+    if (ud && Array.isArray(ud.stockBatches)) {
+      ud.stockBatches = batches.slice();
+    }
+
+    if (typeof persistRecipesAndStockLocal === "function") {
+      persistRecipesAndStockLocal();
+    }
+
+    window.closeEditStockBatchModal();
+    if (typeof renderInventoryTab === "function") renderInventoryTab();
+  } catch (err) {
+    console.error("saveEditedStockBatch failed:", err);
+  }
+};
+function normalizeServingUnitAndAmount(rawAmount, rawUnit, fallbackGrams) {
+  const num = Number(rawAmount);
+  let amount = Number.isFinite(num) && num > 0 ? num : (Number(fallbackGrams) || 1);
+  const unitClean = String(rawUnit || (fallbackGrams ? "g" : "portie"))
+    .trim()
+    .toLowerCase();
+
+  if (unitClean === "mg") {
+    return { amount: amount / 1000, unit: "g" };
+  }
+  if (unitClean === "kg") {
+    return { amount: amount * 1000, unit: "g" };
+  }
+  if (unitClean === "gr" || unitClean === "gram" || unitClean === "grams" || unitClean === "g") {
+    return { amount, unit: "g" };
+  }
+  if (unitClean === "l" || unitClean === "liter" || unitClean === "litre") {
+    return { amount: amount * 1000, unit: "ml" };
+  }
+  if (unitClean === "ml") {
+    return { amount, unit: "ml" };
+  }
+
+  return { amount, unit: rawUnit ? String(rawUnit).trim() : "portie" };
+}
+
+window.getCatalogProductsForStock = function () {
+  const ud = typeof getSafeUserData === "function" ? getSafeUserData() : null;
+
+  let v4Custom = [];
+  try {
+    const uid = window.currentUser?.uid || window.auth?.currentUser?.uid || "";
+    const key =
+      (uid && localStorage.getItem(`empulse_v4_${uid}`) ? `empulse_v4_${uid}` : null) ||
+      Object.keys(localStorage).find((k) => k.startsWith("empulse_v4_"));
+    if (key) {
+      const parsed = JSON.parse(localStorage.getItem(key) || "{}");
+      if (Array.isArray(parsed.customProducts)) {
+        v4Custom = parsed.customProducts;
+      } else if (parsed.customProducts && typeof parsed.customProducts === "object") {
+        v4Custom = Object.values(parsed.customProducts);
+      }
+    }
+  } catch (_) {}
+
+  const mapItems = window.productsMap ? Array.from(window.productsMap.values()) : [];
+
+  const personalRaw = [
+    ...mapItems.filter((p) => p?.scope === "private" || p?.scope === "personal"),
+    ...(Array.isArray(window.personalProducts) ? window.personalProducts : []),
+    ...(Array.isArray(ud?.customProducts) ? ud.customProducts : []),
+    ...v4Custom,
+  ];
+
+  const globalRaw = [
+    ...mapItems.filter((p) => p?.scope !== "private" && p?.scope !== "personal"),
+    ...(Array.isArray(window.sharedProducts) ? window.sharedProducts : []),
+    ...(Array.isArray(window.globalProducts) ? window.globalProducts : []),
+  ];
+
+  const seen = new Set();
+  const normalize = (item, scope, idx) => {
+    if (!item || typeof item !== "object") return null;
+    const name = String(item.name || item.title || item.label || item.productName || "").trim();
+    if (!name) return null;
+
+    const rawId = item.id ?? item.productId ?? item.code ?? `${name}_${idx}`;
+    const key = `${scope}:${String(rawId)}`;
+    if (seen.has(key)) return null;
+    seen.add(key);
+
+    const rawAmt =
+      item.servingSize ?? item.servingAmount ?? item.portionSize ?? item.servingGrams ?? 1;
+    const rawUnit =
+      item.servingUnit ?? item.portionUnit ?? item.unit ?? (item.servingGrams ? "g" : "portie");
+    const { amount: servingAmount, unit: servingUnit } = normalizeServingUnitAndAmount(
+      rawAmt,
+      rawUnit,
+      item.servingGrams
+    );
+
+    const formattedAmt = Number.isInteger(servingAmount)
+      ? String(servingAmount)
+      : String(Number(servingAmount.toFixed(2)));
+    const servingLabel = String(
+      item.servingLabel ?? item.portionLabel ?? `${formattedAmt} ${servingUnit}`
+    ).trim();
+
+    return {
+      key,
+      id: item.id ?? rawId,
+      scope,
+      name,
+      kcal: Number(item.kcal ?? item.calories ?? item.servingKcal ?? 0) || 0,
+      protein: Number(item.protein ?? item.proteins ?? item.servingProtein ?? 0) || 0,
+      carbs: Number(item.carbs ?? item.carbohydrates ?? item.servingCarbs ?? 0) || 0,
+      fat: Number(item.fat ?? item.fats ?? item.servingFat ?? 0) || 0,
+      fiber: Number(item.fiber ?? item.fibers ?? item.servingFiber ?? 0) || 0,
+      servingAmount,
+      servingUnit,
+      servingLabel,
+    };
+  };
+
+  const byName = (a, b) => a.name.localeCompare(b.name, "nl");
+  const personal = personalRaw.map((p, i) => normalize(p, "personal", i)).filter(Boolean).sort(byName);
+  const global = globalRaw.map((p, i) => normalize(p, "global", i)).filter(Boolean).sort(byName);
+
+  return { personal, global, all: [...personal, ...global] };
+};
+
+window.getCatalogProductsForStock = function () {
+  const ud = typeof getSafeUserData === "function" ? getSafeUserData() : null;
+
+  let v4Custom = [];
+  try {
+    const uid = window.currentUser?.uid || window.auth?.currentUser?.uid || "";
+    const key =
+      (uid && localStorage.getItem(`empulse_v4_${uid}`) ? `empulse_v4_${uid}` : null) ||
+      Object.keys(localStorage).find((k) => k.startsWith("empulse_v4_"));
+    if (key) {
+      const parsed = JSON.parse(localStorage.getItem(key) || "{}");
+      if (Array.isArray(parsed.customProducts)) {
+        v4Custom = parsed.customProducts;
+      } else if (parsed.customProducts && typeof parsed.customProducts === "object") {
+        v4Custom = Object.values(parsed.customProducts);
+      }
+    }
+  } catch (_) {}
+
+  const mapItems = window.productsMap ? Array.from(window.productsMap.values()) : [];
+
+  const personalRaw = [
+    ...mapItems.filter((p) => p?.scope === "private" || p?.scope === "personal"),
+    ...(Array.isArray(window.personalProducts) ? window.personalProducts : []),
+    ...(Array.isArray(ud?.customProducts) ? ud.customProducts : []),
+    ...v4Custom,
+  ];
+
+  const globalRaw = [
+    ...mapItems.filter((p) => p?.scope !== "private" && p?.scope !== "personal"),
+    ...(Array.isArray(window.sharedProducts) ? window.sharedProducts : []),
+    ...(Array.isArray(window.globalProducts) ? window.globalProducts : []),
+  ];
+
+  const seen = new Set();
+  const normalize = (item, scope, idx) => {
+    if (!item || typeof item !== "object") return null;
+    const name = String(item.name || item.title || item.label || item.productName || "").trim();
+    if (!name) return null;
+
+    const rawId = item.id ?? item.productId ?? item.code ?? `${name}_${idx}`;
+    const key = `${scope}:${String(rawId)}`;
+    if (seen.has(key)) return null;
+    seen.add(key);
+
+    const servingAmount =
+      Number(item.servingSize ?? item.servingAmount ?? item.portionSize ?? item.servingGrams ?? 1) || 1;
+    const servingUnit = String(
+      item.servingUnit ?? item.portionUnit ?? item.unit ?? (item.servingGrams ? "g" : "portie")
+    ).trim();
+    const servingLabel = String(
+      item.servingLabel ?? item.portionLabel ?? `${servingAmount} ${servingUnit}`
+    ).trim();
+
+    return {
+      key,
+      id: item.id ?? rawId,
+      scope,
+      name,
+      kcal: Number(item.kcal ?? item.calories ?? item.servingKcal ?? 0) || 0,
+      protein: Number(item.protein ?? item.proteins ?? item.servingProtein ?? 0) || 0,
+      carbs: Number(item.carbs ?? item.carbohydrates ?? item.servingCarbs ?? 0) || 0,
+      fat: Number(item.fat ?? item.fats ?? item.servingFat ?? 0) || 0,
+      fiber: Number(item.fiber ?? item.fibers ?? item.servingFiber ?? 0) || 0,
+      servingAmount,
+      servingUnit,
+      servingLabel,
+    };
+  };
+
+  const byName = (a, b) => a.name.localeCompare(b.name, "nl");
+  const personal = personalRaw.map((p, i) => normalize(p, "personal", i)).filter(Boolean).sort(byName);
+  const global = globalRaw.map((p, i) => normalize(p, "global", i)).filter(Boolean).sort(byName);
+
+  return { personal, global, all: [...personal, ...global] };
+};
+
+window.populateProductStockDropdown = function () {
+  const prodSel = document.getElementById("addStockProductSelect");
+  if (!prodSel) return;
+
+  const { personal, global } = window.getCatalogProductsForStock();
+  const groups = [];
+
+  if (personal.length) {
+    groups.push(
+      `<optgroup label="Mijn producten">` +
+        personal
+          .map(
+            (p) =>
+              `<option value="${escapeHtml(p.key)}">${escapeHtml(p.name)} (${escapeHtml(p.servingLabel)})</option>`
+          )
+          .join("") +
+        `</optgroup>`
+    );
+  }
+  if (global.length) {
+    groups.push(
+      `<optgroup label="Globaal / gedeeld">` +
+        global
+          .map(
+            (p) =>
+              `<option value="${escapeHtml(p.key)}">${escapeHtml(p.name)} (${escapeHtml(p.servingLabel)})</option>`
+          )
+          .join("") +
+        `</optgroup>`
+    );
+  }
+
+  prodSel.innerHTML = groups.length
+    ? groups.join("")
+    : `<option value="">Geen producten beschikbaar</option>`;
+
+  if (typeof window.syncAddStockDefaults === "function") {
+    window.syncAddStockDefaults();
+  }
+};
 
 // Start app
 initApp();

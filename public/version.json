@@ -1,0 +1,13 @@
+{
+  "app": "EMpulse",
+  "version": "5.2.0-test.1",
+  "channel": "empulse-test",
+  "updatedAt": "2026-12-26",
+  "features": {
+    "v2027Shell": true,
+    "serverAiScanner": false,
+    "factsWeightSync": false,
+    "friendsChallenges": true,
+    "adminModule": false
+  }
+}

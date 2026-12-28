@@ -1,4 +1,62 @@
-import { normalizeCategory } from "./i18n.js";
+export const PRODUCT_CATEGORIES_2027 = [
+  { id: "zuivel-eieren", label: "Zuivel & eieren" },
+  { id: "vlees", label: "Vlees" },
+  { id: "vis", label: "Vis" },
+  { id: "groenten", label: "Groenten" },
+  { id: "fruit", label: "Fruit" },
+  { id: "brood-granen", label: "Brood & granen" },
+  { id: "vetten-noten-sauzen", label: "Vetten, noten & sauzen" },
+  { id: "dranken", label: "Dranken" },
+  { id: "snacks-zoet", label: "Snacks & zoet" },
+  { id: "overig", label: "Overig" },
+];
+
+export const CATEGORY_ALIAS_MAP = {
+  "zuivel": "zuivel-eieren",
+  "zuivel & alternatieven": "zuivel-eieren",
+  "zuivel & eieren": "zuivel-eieren",
+  "eieren": "zuivel-eieren",
+  "eiwitbronnen": "vlees",
+  "vlees & vis": "vlees",
+  "vlees": "vlees",
+  "vis": "vis",
+  "groenten & fruit": "groenten",
+  "aardappelen & knollen": "groenten",
+  "groenten": "groenten",
+  "fruit": "fruit",
+  "brood": "brood-granen",
+  "granen": "brood-granen",
+  "granen & brood": "brood-granen",
+  "brood & granen": "brood-granen",
+  "vetten, oliën & noten": "vetten-noten-sauzen",
+  "sauzen, dressings & kruiden": "vetten-noten-sauzen",
+  "vetten, noten & sauzen": "vetten-noten-sauzen",
+  "drank": "dranken",
+  "dranken": "dranken",
+  "snacks": "snacks-zoet",
+  "snacks & zoet": "snacks-zoet",
+  "sportvoeding & supplementen": "overig",
+  "kant-en-klaar & diepvries": "overig",
+  "bakken & basis": "overig",
+  "overig": "overig",
+};
+
+export function normalizeCategory(rawCategory = "") {
+  const key = String(rawCategory || "").trim().toLowerCase();
+  if (!key) return "overig";
+
+  const direct = PRODUCT_CATEGORIES_2027.find(
+    (c) => c.id === key || c.label.toLowerCase() === key
+  );
+  if (direct) return direct.id;
+
+  return CATEGORY_ALIAS_MAP[key] || "overig";
+}
+
+export function getCategoryLabel(categoryOrId = "") {
+  const id = normalizeCategory(categoryOrId);
+  return PRODUCT_CATEGORIES_2027.find((c) => c.id === id)?.label || "Overig";
+}
 
 export const EXCEL_PRODUCTS_286 = [
   ["Iglo | Veggie Love | Worteltjes | Honing en Tijm 450 gr", "Groenten", 66.0, 0.6, 7.4, 3.2, 2.6, 0.66],

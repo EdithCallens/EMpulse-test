@@ -1,1 +1,3 @@
 node_modules/
+tmp-admin-key.json
+set-admin.mjs
