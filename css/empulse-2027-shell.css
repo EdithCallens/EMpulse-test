@@ -1,6 +1,9 @@
 /* ==================== 2027 SHELL & TOKENS ==================== */
 :root {
   --emp-topbar-h: 52px;
+  --emp-topbar-sticky-offset: calc(var(--emp-topbar-h) + env(safe-area-inset-top, 0px));
+  --emp-fuel-sticky-offset: calc(var(--emp-topbar-sticky-offset) + 69px);
+  --emp-fitness-panel-sticky-offset: calc(var(--emp-topbar-sticky-offset) + 60px);
   --emp-bottomnav-h: 60px;
   --emp-bg: #f8fafc;
   --emp-surface: #ffffff;
@@ -463,6 +466,83 @@ body.emp-v2027-shell-active {
   color: var(--emp-surface);
 }
 
+.emp-fit-history-actions {
+  gap: 5px;
+}
+
+.emp-fit-history-actions .emp-fit-btn,
+.emp-fit-history-actions .emp-fit-icon-danger {
+  width: 30px;
+  height: 30px;
+  flex: 0 0 30px;
+  justify-content: center;
+  padding: 0;
+  border-radius: 8px;
+}
+
+.emp-fit-icon-button {
+  display: inline-flex;
+  width: 36px;
+  height: 36px;
+  flex: 0 0 36px;
+  align-items: center;
+  justify-content: center;
+  padding: 0;
+  border: 1px solid #cbd5e1;
+  border-radius: 10px;
+  background: var(--emp-surface);
+  color: var(--emp-text);
+  font-size: 16px;
+  line-height: 1;
+  cursor: pointer;
+}
+
+.emp-fit-icon-button svg {
+  width: 18px;
+  height: 18px;
+}
+
+.emp-fit-icon-button.is-active {
+  border-color: var(--emp-accent);
+  background: var(--emp-accent);
+  color: var(--emp-surface);
+}
+
+.emp-fit-icon-button.is-pinned {
+  border-color: #fecaca;
+  color: #dc2626;
+}
+
+.emp-fit-icon-button.is-unpinned {
+  color: #94a3b8;
+}
+
+.emp-fit-icon-button.is-shared {
+  border-color: #99f6e4;
+  background: #ccfbf1;
+  color: #0f766e;
+}
+
+.emp-fit-icon-button.is-unshared {
+  color: #94a3b8;
+}
+
+.emp-fit-shared-list-badge {
+  display: inline-flex;
+  width: 24px;
+  height: 24px;
+  align-items: center;
+  justify-content: center;
+  border-radius: 9999px;
+  background: #ccfbf1;
+  color: #0f766e;
+}
+
+.emp-fit-shared-list-badge svg {
+  width: 15px;
+  height: 15px;
+}
+
 .emp-fit-btn--full {
   justify-content: center;
   width: 100%;
@@ -640,6 +720,28 @@ body.emp-v2027-shell-active {
   min-width: 0;
 }
 
+.emp-fit-tpl-badges {
+  display: flex;
+  flex: 0 0 auto;
+  align-items: center;
+  gap: 4px;
+}
+
+.emp-fit-tpl-badges .emp-fit-icon-button,
+.emp-fit-tpl-actions .emp-fit-icon-button {
+  width: 30px;
+  height: 30px;
+  flex-basis: 30px;
+  border-radius: 8px;
+  font-size: 14px;
+}
+
+.emp-fit-tpl-actions .emp-fit-btn {
+  padding: 6px 9px;
+  border-radius: 9px;
+  font-size: 12px;
+}
+
 .emp-fit-tpl-meta {
   color: var(--emp-muted);
   font-size: 12px;
@@ -650,6 +752,24 @@ body.emp-v2027-shell-active {
   flex-wrap: wrap;
   align-items: center;
   gap: 6px;
+}
+
+.emp-fit-tpl-actions [data-tpl-edit] {
+  margin-left: auto;
+}
+
+.emp-stock-stepper-btn {
+  width: 28px;
+  height: 28px;
+  padding: 0;
+  line-height: 1;
+}
+
+.emp-stock-batch-icon-btn {
+  width: 30px;
+  height: 30px;
+  flex: 0 0 30px;
+  border-radius: 9px;
 }
 
 /* RPE flames */
@@ -904,6 +1024,174 @@ body.emp-v2027-shell-active {
   .emp-fit-tpl-card {
     border-radius: 16px;
     padding: 14px;
+  }
+}
+
+.fuel-subtabs {
+  display: flex;
+  align-items: center;
+  gap: 4px;
+  padding: 4px;
+  border: 1px solid rgba(226, 232, 240, 0.7);
+  border-radius: 16px;
+  background: #f1f5f9;
+  flex: 0 0 auto;
+}
+
+.sr-only {
+  position: absolute;
+  width: 1px;
+  height: 1px;
+  padding: 0;
+  margin: -1px;
+  overflow: hidden;
+  clip: rect(0, 0, 0, 0);
+  white-space: nowrap;
+  border-width: 0;
+}
+
+#fuelSubnav > div:first-child {
+  flex: 0 0 auto;
+}
+
+#fuelSubnav {
+  top: var(--emp-topbar-sticky-offset);
+  z-index: 35;
+}
+
+.fuel-tab-sticky {
+  position: sticky;
+  top: var(--emp-fuel-sticky-offset);
+  z-index: 30;
+  padding: 8px 0;
+  background: var(--emp-bg);
+}
+
+.fuel-subtab-btn {
+  display: inline-flex;
+  width: 38px;
+  height: 38px;
+  flex: 0 0 38px;
+  align-items: center;
+  justify-content: center;
+  padding: 0;
+  border: 0;
+  border-radius: 12px;
+  background: transparent;
+  color: #475569;
+  cursor: pointer;
+  transition: background-color 0.15s ease, color 0.15s ease, box-shadow 0.15s ease;
+}
+
+.fuel-subtab-btn svg {
+  width: 18px;
+  height: 18px;
+}
+
+.fuel-subtab-btn:hover {
+  color: #0f172a;
+}
+
+.fuel-subtab-btn.is-active {
+  background: #0d9488;
+  color: #ffffff;
+  box-shadow: 0 2px 6px rgba(15, 118, 110, 0.22);
+}
+
+.fuel-macro-heading {
+  flex: 1 1 auto;
+}
+
+#fuelHeaderProfileWrap select {
+  max-width: 155px;
+}
+
+#empFitnessView .emp-fit-header {
+  margin-bottom: 14px;
+  position: sticky;
+  top: var(--emp-topbar-sticky-offset);
+  z-index: 35;
+  padding: 6px 0;
+  background: var(--emp-bg);
+}
+
+.emp-fit-panel-sticky {
+  position: sticky;
+  top: var(--emp-fitness-panel-sticky-offset);
+  z-index: 30;
+  padding: 8px 0;
+  background: var(--emp-bg);
+}
+
+#empFitnessView .emp-fit-subtabs {
+  display: flex;
+  flex: 0 0 auto;
+  align-items: center;
+  gap: 4px;
+  padding: 4px;
+  margin: 0;
+  overflow: visible;
+}
+
+#empFitnessView .emp-fit-subtab {
+  width: 36px;
+  height: 36px;
+  flex: 0 0 36px;
+  padding: 0;
+  font-size: 0;
+}
+
+#empFitnessView .emp-fit-subtab svg {
+  width: 18px;
+  height: 18px;
+  flex: 0 0 auto;
+}
+
+@media (max-width: 360px) {
+  #empFitnessView .emp-fit-header {
+    gap: 4px;
+  }
+
+  #empFitnessView .emp-fit-subtabs {
+    gap: 2px;
+    padding: 3px;
+  }
+
+  #empFitnessView .emp-fit-subtab {
+    width: 30px;
+    height: 32px;
+    flex-basis: 30px;
+  }
+
+}
+
+@media (max-width: 639px) {
+  .fuel-macro-header {
+    display: grid;
+    grid-template-columns: minmax(0, 1fr) auto;
+    align-items: start;
+    row-gap: 8px;
+  }
+
+  .fuel-macro-heading {
+    flex-wrap: wrap;
+    row-gap: 6px;
+  }
+
+  #fuelHeaderProfileWrap select {
+    max-width: 135px;
+  }
+}
+
+@media (min-width: 640px) {
+  #fuelHeaderProfileWrap select {
+    max-width: 210px;
+  }
+}
+
+@media (max-width: 360px) {
+  #fuelHeaderProfileWrap select {
+    max-width: 129px;
   }
 }
 .emp-fit-sport-icon {
