@@ -6,6 +6,7 @@ import {
 } from "./config/firebase.js";
 
 import { I18N, CATEGORY_TRANSLATIONS } from "./data/i18n.js";
+import { renderFactsPage as renderFactsModule } from "./facts.js";
 
 import {
   EXCEL_PRODUCTS_286,
@@ -430,6 +431,13 @@ let userData = {
 };
 window.userData = userData;
 window.getSafeUserData = () => userData;
+window.renderFactsPage = () => renderFactsModule({
+  date: selectedDate,
+  lang: currentLang,
+  userId: currentUser?.uid || null,
+  userData,
+  showToast
+});
 
 // 1. In je standaard userData-object:
 const DEFAULT_CHALLENGES = [
@@ -1124,6 +1132,8 @@ function migrateUserData(raw) {
   }
   if (!Array.isArray(merged.mealPreps)) merged.mealPreps = [];
   if (!Array.isArray(merged.favoriteMeals)) merged.favoriteMeals = [];
+  if (!Array.isArray(merged.favoriteProductIds)) merged.favoriteProductIds = [];
+  if (!Array.isArray(merged.favoriteRecipeIds)) merged.favoriteRecipeIds = [];
   if (!Array.isArray(merged.recipes)) merged.recipes = [];
 
   // Voorraad / fridge + batches
@@ -1514,10 +1524,11 @@ const placeholders = {
 // ==================== 8. NAVIGATION & DATE HELPERS ====================
 window.switchTab = function (tab) {
   activeTab = tab;
+  const shellFactsActive = document.body.classList.contains("emp-v2027-shell-active");
   const allTabs = ["dashboard", "diary", "products", "fridge", "recipes", "sport", "body", "progress", "friends"];
   allTabs.forEach(k => {
     const panel = document.getElementById("tab" + k.charAt(0).toUpperCase() + k.slice(1));
-    if (panel) panel.classList.toggle("hidden", k !== tab);
+    if (panel) panel.classList.toggle("hidden", k !== tab || (k === "body" && shellFactsActive));
     const navBtn = document.getElementById("nav" + k.charAt(0).toUpperCase() + k.slice(1));
     if (navBtn) {
       navBtn.className = k === tab
@@ -1525,6 +1536,7 @@ window.switchTab = function (tab) {
         : "flex flex-col items-center py-1 rounded-xl text-slate-500 font-semibold text-[10px]";
     }
   });
+  document.getElementById("empFactsView")?.classList.toggle("hidden", !(shellFactsActive && tab === "body"));
 
   const showDateBar = (tab === "dashboard" || tab === "diary" || tab === "sport");
   document.getElementById("dateProfileBar")?.classList.toggle("hidden", !showDateBar);
@@ -1601,6 +1613,7 @@ function renderAllViews() {
   renderSportTab();
   renderBodyTab();
   renderProgressTab();
+  window.renderFactsPage?.();
 }
 
 // ==================== 9. CUSTOMIZABLE FRONT DASHBOARD ====================
@@ -2363,14 +2376,14 @@ function renderDiaryTab() {
       ? `<p class="text-xs text-slate-400 italic py-2 border-t border-slate-100">${escapeHtml(t.emptySlot || "Nog niets gepland")}</p>`
       : items.map((item, itemIdx) => {
           const isPlanned = item?.status === "planned";
-          const qtyText = item?.isMealPrep
+          const qtyText = item?.isMealPrep || item?.isRecipe
             ? `${fmtInt(item.portions || 1)} ${escapeHtml(String(t.portionsUnit || "port."))}`
             : `${fmtInt(item?.grams || 0)}g`;
 
           const statusBtn = isPlanned
             ? `<button type="button" onclick="markMealItemConsumed(${idx}, ${itemIdx})"
                  style="width: 24px; height: 24px; min-width: 24px; min-height: 24px; display: inline-flex; align-items: center; justify-content: center; border-radius: 9999px; border: 2px solid #cbd5e1; background: #f8fafc; color: #64748b; cursor: pointer; flex-shrink: 0; transition: all 0.15s ease;"
-                 onmouseover="this.style.borderColor='#0d9488'; this.style.color='#0d9488'; this.style.background='#f0fdfa';"
+                 onmouseover="this.style.borderColor='#ea580c'; this.style.color='#ea580c'; this.style.background='#fff7ed';"
                  onmouseout="this.style.borderColor='#cbd5e1'; this.style.color='#64748b'; this.style.background='#f8fafc';"
                  title="${escapeHtml(t.markConsumedBtn || "Markeer als verbruikt")}"
                  aria-label="${escapeHtml(t.markConsumedBtn || "Markeer als verbruikt")}">
@@ -2380,7 +2393,7 @@ function renderDiaryTab() {
                  </svg>
                </button>`
             : `<span
-                 style="width: 24px; height: 24px; min-width: 24px; min-height: 24px; display: inline-flex; align-items: center; justify-content: center; border-radius: 9999px; background: #0d9488; color: #ffffff; flex-shrink: 0;"
+                 style="width: 24px; height: 24px; min-width: 24px; min-height: 24px; display: inline-flex; align-items: center; justify-content: center; border-radius: 9999px; background: #ea580c; color: #ffffff; flex-shrink: 0;"
                  title="${escapeHtml(t.consumedLabel || "Verbruikt")}"
                  aria-label="${escapeHtml(t.consumedLabel || "Verbruikt")}">
                  <svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="3" stroke-linecap="round" stroke-linejoin="round">
@@ -2419,7 +2432,7 @@ function renderDiaryTab() {
           <div class="flex items-center gap-1.5 shrink-0">
             <button type="button" onclick="saveMealSlotAsFavorite(${idx})"
               class="w-7 h-7 rounded-lg border border-slate-200 hover:bg-amber-50 hover:border-amber-200 text-slate-500 hover:text-amber-600 flex items-center justify-center text-xs transition"
-              title="${escapeHtml(t.saveAsFavoriteBtn || "Favoriet")}" aria-label="Favoriet">♡</button>
+              title="${escapeHtml(t.saveAsFavoriteBtn || "Favoriet")}" aria-label="${escapeHtml(t.saveAsFavoriteBtn || "Favoriet")}">☆</button>
             <button type="button" onclick="openAddFoodModal(${idx})"
               class="w-7 h-7 rounded-lg border border-slate-200 hover:bg-teal-50 hover:border-teal-200 text-slate-700 hover:text-teal-700 flex items-center justify-center text-sm font-bold transition"
               title="${escapeHtml(t.addFoodBtn || "Toevoegen")}" aria-label="Toevoegen">+</button>
@@ -2869,6 +2882,11 @@ window.selectProductForMeal = function (prodId) {
   if (!p) return;
   selectedFoodForMeal = { kind: "product", data: p };
   document.getElementById("selectedFoodBox")?.classList.remove("hidden");
+  const stockCheckbox = document.getElementById("deductFromFridgeCheck");
+  if (stockCheckbox) {
+    stockCheckbox.disabled = false;
+    stockCheckbox.closest("label")?.classList.remove("hidden");
+  }
   document.getElementById("selectedFoodName").textContent = p.name;
   document.getElementById("lblGramsInput").textContent = I18N[currentLang].gramsLabel;
   const qtyInput = document.getElementById("foodGramsInput");
@@ -2883,12 +2901,41 @@ window.selectMealPrepForDiary = function (prepId) {
   if (!mp) return;
   selectedFoodForMeal = { kind: "mealprep", data: mp };
   document.getElementById("selectedFoodBox")?.classList.remove("hidden");
+  const stockCheckbox = document.getElementById("deductFromFridgeCheck");
+  if (stockCheckbox) {
+    stockCheckbox.disabled = false;
+    stockCheckbox.closest("label")?.classList.remove("hidden");
+  }
   document.getElementById("selectedFoodName").textContent = `🍱 ${mp.name}`;
   document.getElementById("lblGramsInput").textContent = I18N[currentLang].portionsLabel;
   const qtyInput = document.getElementById("foodGramsInput");
   qtyInput.value = 1;
   qtyInput.step = "0.5";
   populateStockLocationDropdown(true, prepId);
+  updateSelectedFoodPreview();
+};
+
+window.selectRecipeForDiary = function (recipeId) {
+  const recipe = getRecipesList().find(item => item.id === String(recipeId));
+  if (!recipe) return;
+
+  const { perServing } = computeRecipeMacros(recipe);
+  selectedFoodForMeal = { kind: "recipe", data: recipe, perServing };
+  document.getElementById("selectedFoodBox")?.classList.remove("hidden");
+  document.getElementById("selectedFoodName").textContent = `🍽️ ${recipe.title}`;
+  document.getElementById("lblGramsInput").textContent = I18N[currentLang].portionsLabel;
+
+  const qtyInput = document.getElementById("foodGramsInput");
+  qtyInput.value = 1;
+  qtyInput.step = "0.5";
+
+  const stockCheckbox = document.getElementById("deductFromFridgeCheck");
+  if (stockCheckbox) {
+    stockCheckbox.checked = false;
+    stockCheckbox.disabled = true;
+    stockCheckbox.closest("label")?.classList.add("hidden");
+  }
+  document.getElementById("stockSourceSelectorRow")?.classList.add("hidden");
   updateSelectedFoodPreview();
 };
 
@@ -2899,6 +2946,10 @@ window.updateSelectedFoodPreview = function () {
     const mp = selectedFoodForMeal.data;
     document.getElementById("selectedFoodPreviewMacros").textContent =
       `${Math.round(mp.kcal * qty)} kcal • P ${(mp.protein * qty).toFixed(1)}g`;
+  } else if (selectedFoodForMeal.kind === "recipe") {
+    const macros = selectedFoodForMeal.perServing;
+    document.getElementById("selectedFoodPreviewMacros").textContent =
+      `${Math.round(macros.kcal * qty)} kcal • P ${(macros.protein * qty).toFixed(1)}g`;
   } else {
     const factor = qty / 100;
     const p = selectedFoodForMeal.data;
@@ -2910,7 +2961,7 @@ window.updateSelectedFoodPreview = function () {
 window.confirmAddFoodToMeal = async function () {
   if (!selectedFoodForMeal) return;
   const qty = Math.max(0.1, Number(document.getElementById("foodGramsInput")?.value || 1));
-  const deductStock = !!document.getElementById("deductFromFridgeCheck")?.checked;
+  const deductStock = selectedFoodForMeal.kind !== "recipe" && !!document.getElementById("deductFromFridgeCheck")?.checked;
   const chosenLocation = document.getElementById("deductFromLocationSelect")?.value || "fridge";
   const status = document.getElementById("mealConsumptionStatus")?.value || "consumed";
   const slotSelVal = document.getElementById("addFoodMealSlotSelect")?.value;
@@ -2950,6 +3001,24 @@ window.confirmAddFoodToMeal = async function () {
       carbs: Number((mp.carbs * qty).toFixed(1)),
       fat: Number((mp.fat * qty).toFixed(1)),
       fiber: Number(((mp.fiber || 0) * qty).toFixed(1))
+    });
+  } else if (selectedFoodForMeal.kind === "recipe") {
+    const recipe = selectedFoodForMeal.data;
+    const macros = selectedFoodForMeal.perServing;
+    day.meals[slotKey].push({
+      isMealPrep: false,
+      isRecipe: true,
+      recipeId: recipe.id,
+      name: recipe.title,
+      portions: qty,
+      status,
+      deductedFromStock: false,
+      deductedLocation: null,
+      kcal: Number((macros.kcal * qty).toFixed(1)),
+      protein: Number((macros.protein * qty).toFixed(1)),
+      carbs: Number((macros.carbs * qty).toFixed(1)),
+      fat: Number((macros.fat * qty).toFixed(1)),
+      fiber: Number((macros.fiber * qty).toFixed(1))
     });
   } else {
     const p = selectedFoodForMeal.data;
@@ -3349,6 +3418,7 @@ function renderFridgeTab() {
         </div>
       `;
     }).join("");
+
   };
 
   renderLocationBlock("fridge", "fridgeOnlyList", t.emptyFridgeOnly);
@@ -3579,6 +3649,10 @@ window.renderProductsTab = function () {
     const scopeBadge = p.scope === "private"
       ? `<span class="px-2 py-0.5 rounded-full bg-slate-100 text-slate-700 text-[10px] font-bold shrink-0">🔒 Privé</span>`
       : `<span class="px-2 py-0.5 rounded-full bg-teal-50 text-teal-700 text-[10px] font-bold shrink-0">🌐 Algemeen</span>`;
+    const isFavorite = Array.isArray(userData?.favoriteProductIds) && userData.favoriteProductIds.includes(p.id);
+    const favoriteLabel = isFavorite
+      ? (currentLang === "en" ? "Remove from favorites" : "Verwijder uit favorieten")
+      : (currentLang === "en" ? "Add to favorites" : "Toevoegen aan favorieten");
 
     const catLabel = getProductCategoryLabel(p.category);
     const metaParts = [
@@ -3599,7 +3673,14 @@ window.renderProductsTab = function () {
             <h3 class="text-sm font-extrabold text-slate-900 truncate">${escapeHtml(p.name)}</h3>
             <p class="text-[11px] text-slate-500 truncate">${metaParts}${unitHint}</p>
           </div>
-          ${scopeBadge}
+          <div class="flex items-center gap-1 shrink-0">
+            <button type="button" class="fuel-favorite-toggle ${isFavorite ? "is-favorite" : ""}"
+              data-product-favorite="${escapeHtml(p.id)}"
+              title="${favoriteLabel}" aria-label="${favoriteLabel}" aria-pressed="${isFavorite}">
+              ${isFavorite ? "★" : "☆"}
+            </button>
+            ${scopeBadge}
+          </div>
         </div>
         <div class="text-[11px] font-semibold text-slate-700 tabular-nums">
           ${formatFuelMacrosLine(p.macros, "label")}
@@ -3607,6 +3688,14 @@ window.renderProductsTab = function () {
       </article>
     `;
   }).join("");
+
+  listEl.querySelectorAll("[data-product-favorite]").forEach(button => {
+    button.addEventListener("click", event => {
+      event.preventDefault();
+      event.stopPropagation();
+      window.toggleProductFavorite(button.dataset.productFavorite);
+    });
+  });
 };
 
 window.openProductEditorModal = function (productId = null) {
@@ -4241,13 +4330,24 @@ window.renderRecipesTab = function () {
   const cardsHtml = recipes.map(r => {
     const { perServing } = computeRecipeMacros(r);
     const idEsc = escapeHtml(r.id);
+    const isFavorite = Array.isArray(userData?.favoriteRecipeIds) && userData.favoriteRecipeIds.includes(r.id);
+    const favoriteLabel = isFavorite
+      ? (currentLang === "en" ? "Remove from favorites" : "Verwijder uit favorieten")
+      : (currentLang === "en" ? "Add to favorites" : "Toevoegen aan favorieten");
 
     return `
       <article class="bg-white rounded-2xl p-3 border border-slate-100 card-shadow flex items-start justify-between gap-2.5">
         <div class="flex items-start gap-3 min-w-0 flex-1 cursor-pointer" onclick="openRecipeEditorModal('${idEsc}')">
           ${renderRecipeThumbnail(r.imageUrl, r.title)}
           <div class="min-w-0 flex-1">
-            <h3 class="text-sm font-extrabold text-slate-900 truncate">${escapeHtml(r.title)}</h3>
+            <div class="flex items-center gap-1 min-w-0">
+              <h3 class="text-sm font-extrabold text-slate-900 truncate flex-1">${escapeHtml(r.title)}</h3>
+              <button type="button" class="fuel-favorite-toggle ${isFavorite ? "is-favorite" : ""}"
+                data-recipe-favorite="${escapeHtml(r.id)}"
+                title="${favoriteLabel}" aria-label="${favoriteLabel}" aria-pressed="${isFavorite}">
+                ${isFavorite ? "★" : "☆"}
+              </button>
+            </div>
             <div class="flex items-center gap-1.5 flex-wrap mt-0.5">
               <span class="text-[10px] font-bold px-2 py-0.5 rounded-full bg-slate-100 text-slate-600">
                 ${r.servings} ${r.servings === 1 ? "portie" : "porties"}
@@ -4282,6 +4382,11 @@ window.renderRecipesTab = function () {
   }).join("");
 
   listEl.innerHTML = `<div class="space-y-2.5">${cardsHtml}</div>`;
+  listEl.querySelectorAll("[data-recipe-favorite]").forEach(button => {
+    button.addEventListener("click", event => {
+      window.toggleRecipeFavorite(button.dataset.recipeFavorite, event);
+    });
+  });
 };
 
 function buildProductOptionsHtml(selectedId = "") {
@@ -8525,6 +8630,37 @@ function ensureFavoritesArray() {
   if (!Array.isArray(userData.favoriteMeals)) {
     userData.favoriteMeals = [];
   }
+  if (!Array.isArray(userData.favoriteProductIds)) {
+    userData.favoriteProductIds = [];
+  }
+  if (!Array.isArray(userData.favoriteRecipeIds)) {
+    userData.favoriteRecipeIds = [];
+  }
+}
+
+async function toggleFuelFavoriteId(field, id) {
+  ensureFavoritesArray();
+  const favoriteId = String(id || "").trim();
+  if (!favoriteId) return;
+
+  const favorites = userData[field];
+  const index = favorites.indexOf(favoriteId);
+  if (index === -1) favorites.push(favoriteId);
+  else favorites.splice(index, 1);
+
+  await saveUserData(false);
+}
+
+window.toggleProductFavorite = async function (productId, event) {
+  event?.stopPropagation();
+  await toggleFuelFavoriteId("favoriteProductIds", productId);
+  if (typeof renderProductsTab === "function") renderProductsTab();
+};
+
+window.toggleRecipeFavorite = async function (recipeId, event) {
+  event?.stopPropagation();
+  await toggleFuelFavoriteId("favoriteRecipeIds", recipeId);
+  if (typeof renderRecipesTab === "function") renderRecipesTab();
 }
 
 window.saveMealSlotAsFavorite = async function (slotIdx) {
@@ -8550,7 +8686,9 @@ window.saveMealSlotAsFavorite = async function (slotIdx) {
     items: items.map(item => ({
       productId: item.productId || null,
       mealPrepId: item.mealPrepId || null,
+      recipeId: item.recipeId || null,
       isMealPrep: Boolean(item.isMealPrep),
+      isRecipe: Boolean(item.isRecipe),
       name: item.name,
       grams: item.grams != null ? Number(item.grams) : null,
       portions: item.portions != null ? Number(item.portions) : null,
@@ -8611,22 +8749,38 @@ function renderFavoritesPickerList() {
   const listEl = document.getElementById("mealFoodPickerList");
   if (!listEl) return;
   const t = (typeof I18N !== "undefined" && I18N[currentLang]) ? I18N[currentLang] : I18N.nl;
+  const favoriteProductIds = new Set(userData.favoriteProductIds.map(String));
+  const favoriteRecipeIds = new Set(userData.favoriteRecipeIds.map(String));
+  const favoriteProducts = Array.from(productsMap.values())
+    .map(product => normalizeProductRecord(product))
+    .filter(product => favoriteProductIds.has(String(product.id)));
+  const favoriteRecipes = getRecipesList()
+    .filter(recipe => favoriteRecipeIds.has(String(recipe.id)));
 
-  if (!userData.favoriteMeals.length) {
+  if (!userData.favoriteMeals.length && !favoriteProducts.length && !favoriteRecipes.length) {
     listEl.innerHTML = `<p class="text-xs text-slate-400 italic text-center py-6">${t.emptyFavorites}</p>`;
     return;
   }
 
-  listEl.innerHTML = userData.favoriteMeals.map(fav => {
+  const sectionHeader = (label, count) => `
+    <h4 class="px-1 text-[11px] font-extrabold uppercase tracking-wide text-slate-500">${label} (${count})</h4>
+  `;
+
+  const mealsHtml = userData.favoriteMeals.length ? `
+    <section class="space-y-2">
+      ${sectionHeader(currentLang === "en" ? "Meals" : "Maaltijden", userData.favoriteMeals.length)}
+      ${userData.favoriteMeals.map(fav => {
     const items = fav.items || [];
     const totKcal = Math.round(items.reduce((s, x) => s + Number(x.kcal || 0), 0));
     const totProt = items.reduce((s, x) => s + Number(x.protein || 0), 0).toFixed(1);
-    const detailNames = items.map(i => `${escapeHtml(i.name)} (${i.isMealPrep ? `${i.portions || 1} ${t.portionsUnit}` : `${i.grams}g`})`).join(" • ");
+    const detailNames = items.map(i => `${escapeHtml(i.name)} (${i.isMealPrep || i.isRecipe
+      ? `${i.portions || 1} ${escapeHtml(t.portionsUnit)}`
+      : `${i.grams || 0}g`})`).join(" • ");
 
     return `
       <div class="rounded-2xl bg-slate-50 border border-slate-200 p-3 flex items-start justify-between gap-2">
         <div class="min-w-0 flex-1">
-          <div class="font-extrabold text-xs text-slate-900 truncate">⭐ ${fav.name}</div>
+          <div class="font-extrabold text-xs text-slate-900 truncate">⭐ ${escapeHtml(fav.name)}</div>
           <div class="text-[11px] font-bold text-teal-700 mt-0.5">
             ${t.favoriteItemsSummary.replace("{0}", items.length).replace("{1}", totKcal).replace("{2}", totProt)}
           </div>
@@ -8640,7 +8794,52 @@ function renderFavoritesPickerList() {
         </div>
       </div>
     `;
-  }).join("");
+      }).join("")}
+    </section>
+  ` : "";
+
+  const productsHtml = favoriteProducts.length ? `
+    <section class="space-y-2">
+      ${sectionHeader(currentLang === "en" ? "Products" : "Producten", favoriteProducts.length)}
+      ${favoriteProducts.map(product => `
+        <button type="button" data-favorite-product-select="${escapeHtml(product.id)}"
+          class="w-full text-left p-3 rounded-2xl border border-amber-200/80 hover:border-amber-400 bg-amber-50/50 transition flex items-center justify-between gap-2">
+          <span class="min-w-0">
+            <span class="block font-extrabold text-xs text-slate-900 truncate">⭐ ${escapeHtml(product.name)}</span>
+            <span class="block text-[11px] text-slate-600">${escapeHtml(getProductCategoryLabel(product.category))} · ${formatFuelMacrosLine(product.macros, "label")}</span>
+          </span>
+          <span class="shrink-0 text-xs font-extrabold text-amber-700">+</span>
+        </button>
+      `).join("")}
+    </section>
+  ` : "";
+
+  const recipesHtml = favoriteRecipes.length ? `
+    <section class="space-y-2">
+      ${sectionHeader(currentLang === "en" ? "Recipes" : "Recepten", favoriteRecipes.length)}
+      ${favoriteRecipes.map(recipe => {
+        const { perServing } = computeRecipeMacros(recipe);
+        return `
+          <button type="button" data-favorite-recipe-select="${escapeHtml(recipe.id)}"
+            class="w-full text-left p-3 rounded-2xl border border-amber-200/80 hover:border-amber-400 bg-amber-50/50 transition flex items-center justify-between gap-2">
+            <span class="min-w-0">
+              <span class="block font-extrabold text-xs text-slate-900 truncate">⭐ ${escapeHtml(recipe.title)}</span>
+              <span class="block text-[11px] text-slate-600">${recipe.servings} ${recipe.servings === 1 ? (currentLang === "en" ? "serving" : "portie") : (currentLang === "en" ? "servings" : "porties")} · ${formatRecipeIconMacros(perServing)}</span>
+            </span>
+            <span class="shrink-0 text-xs font-extrabold text-amber-700">+</span>
+          </button>
+        `;
+      }).join("")}
+    </section>
+  ` : "";
+
+  listEl.innerHTML = `<div class="space-y-3">${mealsHtml}${productsHtml}${recipesHtml}</div>`;
+  listEl.querySelectorAll("[data-favorite-product-select]").forEach(button => {
+    button.addEventListener("click", () => window.selectProductForMeal(button.dataset.favoriteProductSelect));
+  });
+  listEl.querySelectorAll("[data-favorite-recipe-select]").forEach(button => {
+    button.addEventListener("click", () => window.selectRecipeForDiary(button.dataset.favoriteRecipeSelect));
+  });
 }
 let activeChartTab = "weight";
 const chartInstances = {

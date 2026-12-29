@@ -701,7 +701,7 @@ function renderExercisesPanel() {
       </div>
 
       <div class="emp-fit-card" style="margin-bottom:12px;">
-        <div style="display:grid;grid-template-columns:1fr 180px auto;gap:8px;margin-bottom:10px;">
+        <div class="emp-fit-exercise-filter-grid">
           <input type="search" class="emp-fit-input" id="empFitExSearch"
             placeholder="${lang === "en" ? "Search exercise, muscle, equipment..." : "Zoek oefening, spiergroep, materiaal..."}"
             value="${escapeAttr(exerciseSearch)}" />
@@ -721,7 +721,7 @@ function renderExercisesPanel() {
           </button>
         </div>
 
-        <div style="display:grid;grid-template-columns:1fr 165px 150px auto;gap:8px;padding-top:10px;border-top:1px solid #eef2f6;">
+        <div class="emp-fit-exercise-add-grid">
           <input type="text" class="emp-fit-input" id="empFitNewExName"
             placeholder="${lang === "en" ? "New exercise name..." : "Nieuwe oefening..."}" />
           <select class="emp-fit-input" id="empFitNewExMuscle">
@@ -2224,17 +2224,20 @@ function renderPrsPanel() {
         : goals.filter((g) => !q || `${g.label} ${g.sportId} ${g.metric}`.toLowerCase().includes(q));
 
     panel.innerHTML = `
-      <div class="emp-fit-row-head">
+      <div class="emp-fit-row-head emp-fit-pr-heading">
         <h2 class="emp-fit-section-title">${lang === "en" ? "Personal Records & Goals" : "PR's & Sportdoelen"}</h2>
         <div class="emp-fit-actions-inline">
-          <button type="button" class="emp-fit-btn" data-pr-toggle-baseline="1">
-            ${showManualPrBox ? (lang === "en" ? "Hide baseline" : "Verberg startwaarde") : (lang === "en" ? "+ Start value" : "+ Startwaarde")}
+          <button type="button" class="emp-fit-icon-button emp-fit-pr-baseline-toggle" data-pr-toggle-baseline="1"
+            title="${showManualPrBox ? (lang === "en" ? "Hide baseline" : "Verberg startwaarde") : (lang === "en" ? "Add baseline" : "Startwaarde toevoegen")}"
+            aria-label="${showManualPrBox ? (lang === "en" ? "Hide baseline" : "Verberg startwaarde") : (lang === "en" ? "Add baseline" : "Startwaarde toevoegen")}"
+            aria-expanded="${showManualPrBox}">
+            ${showManualPrBox ? "−" : "+"}
           </button>
         </div>
       </div>
 
       <div class="emp-fit-card" style="margin-bottom:12px;">
-        <div style="display:grid;grid-template-columns:1fr auto auto auto;gap:8px;">
+        <div class="emp-fit-pr-filter-grid">
           <input type="search" class="emp-fit-input" id="empFitPrSearch" value="${escapeAttr(prSearch)}"
             placeholder="${lang === "en" ? "Filter exercise or sport goal..." : "Filter oefening of sportdoel..."}" />
           <button type="button" class="emp-fit-btn ${prFilterMode === "all" ? "emp-fit-btn--primary" : ""}" data-pr-filter="all">${lang === "en" ? "All" : "Alles"}</button>
@@ -2245,16 +2248,18 @@ function renderPrsPanel() {
         ${
           showManualPrBox
             ? `
-              <div style="display:grid;grid-template-columns:1.4fr 100px 90px auto;gap:8px;margin-top:10px;padding-top:10px;border-top:1px solid #eef2f6;">
-                <input type="text" class="emp-fit-input" id="empFitBaseExercise" list="empFitPrCatalogList"
+              <div class="emp-fit-pr-baseline-grid">
+                <input type="text" class="emp-fit-input emp-fit-pr-baseline-exercise" id="empFitBaseExercise" list="empFitPrCatalogList"
                   placeholder="${lang === "en" ? "Exercise (1 active PR)" : "Oefening (1 actief PR)"}" />
                 <datalist id="empFitPrCatalogList">
                   ${catalog.map((ex) => `<option value="${escapeAttr(ex.name)}"></option>`).join("")}
                 </datalist>
-                <input type="number" step="0.5" class="emp-fit-input" id="empFitBaseWeight" placeholder="kg" />
-                <input type="number" step="1" class="emp-fit-input" id="empFitBaseReps" placeholder="reps" />
-                <button type="button" class="emp-fit-btn emp-fit-btn--primary" data-pr-save-baseline="1">
-                  ${lang === "en" ? "Save" : "Vastleggen"}
+                <input type="number" step="0.5" class="emp-fit-input emp-fit-pr-baseline-weight" id="empFitBaseWeight" placeholder="kg" />
+                <input type="number" step="1" class="emp-fit-input emp-fit-pr-baseline-reps" id="empFitBaseReps" placeholder="reps" />
+                <button type="button" class="emp-fit-icon-button emp-fit-btn--primary emp-fit-form-icon-button" data-pr-save-baseline="1"
+                  title="${lang === "en" ? "Save baseline" : "Startwaarde vastleggen"}"
+                  aria-label="${lang === "en" ? "Save baseline" : "Startwaarde vastleggen"}">
+                  ✓
                 </button>
               </div>
             `
@@ -2300,18 +2305,23 @@ function renderPrsPanel() {
             <h3 class="emp-fit-section-title" style="margin-bottom:8px;">
               ${lang === "en" ? "Sport Goal PRs" : "Sportdoel-PR's"}
             </h3>
-            <div class="emp-fit-card" style="margin-bottom:10px;">
-              <div style="display:grid;grid-template-columns:120px 1.2fr 130px 100px auto;gap:8px;">
-                <input type="text" class="emp-fit-input" id="empFitGoalSport" placeholder="running" />
-                <input type="text" class="emp-fit-input" id="empFitGoalLabel" placeholder="${lang === "en" ? "Goal label" : "Doel (bijv. 5 km < 28m)"}" />
+            <div class="emp-fit-card emp-fit-goal-card" style="margin-bottom:10px;">
+              <div class="emp-fit-goal-grid">
+                <input type="text" class="emp-fit-input emp-fit-goal-sport" id="empFitGoalSport"
+                  placeholder="${lang === "en" ? "Sport" : "Sport"}" />
+                <input type="text" class="emp-fit-input emp-fit-goal-label" id="empFitGoalLabel"
+                  placeholder="${lang === "en" ? "Goal name" : "Naam van doel"}" />
                 <select class="emp-fit-input" id="empFitGoalMetric">
-                  <option value="distance_km">distance_km</option>
-                  <option value="duration_min">duration_min</option>
-                  <option value="pace_min_km">pace_min_km</option>
-                  <option value="steps">steps</option>
+                  <option value="distance_km">${lang === "en" ? "Distance (km)" : "Afstand (km)"}</option>
+                  <option value="duration_min">${lang === "en" ? "Duration (min)" : "Duur (min)"}</option>
+                  <option value="pace_min_km">${lang === "en" ? "Pace (min/km)" : "Tempo (min/km)"}</option>
+                  <option value="steps">${lang === "en" ? "Steps" : "Stappen"}</option>
                 </select>
-                <input type="number" step="0.1" class="emp-fit-input" id="empFitGoalTarget" placeholder="${lang === "en" ? "Target" : "Doel"}" />
-                <button type="button" class="emp-fit-btn emp-fit-btn--primary" data-goal-add="1">+ ${lang === "en" ? "Goal" : "Doel"}</button>
+                <input type="number" step="0.1" class="emp-fit-input emp-fit-goal-target" id="empFitGoalTarget"
+                  placeholder="${lang === "en" ? "Target" : "Doelwaarde"}" />
+                <button type="button" class="emp-fit-icon-button emp-fit-btn--primary emp-fit-form-icon-button" data-goal-add="1"
+                  title="${lang === "en" ? "Add goal" : "Doel toevoegen"}"
+                  aria-label="${lang === "en" ? "Add goal" : "Doel toevoegen"}">+</button>
               </div>
             </div>
             <div class="emp-fit-tpl-grid">

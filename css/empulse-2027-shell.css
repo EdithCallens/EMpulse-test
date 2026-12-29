@@ -2,8 +2,8 @@
 :root {
   --emp-topbar-h: 52px;
   --emp-topbar-sticky-offset: calc(var(--emp-topbar-h) + env(safe-area-inset-top, 0px));
-  --emp-fuel-sticky-offset: calc(var(--emp-topbar-sticky-offset) + 69px);
-  --emp-fitness-panel-sticky-offset: calc(var(--emp-topbar-sticky-offset) + 60px);
+  --emp-fuel-sticky-offset: calc(var(--emp-topbar-sticky-offset) + 44px);
+  --emp-fitness-panel-sticky-offset: calc(var(--emp-topbar-sticky-offset) + 44px);
   --emp-bottomnav-h: 60px;
   --emp-bg: #f8fafc;
   --emp-surface: #ffffff;
@@ -1183,6 +1183,175 @@ body.emp-v2027-shell-active {
   }
 }
 
+.emp-fit-exercise-filter-grid,
+.emp-fit-exercise-add-grid,
+.emp-fit-pr-filter-grid,
+.emp-fit-pr-baseline-grid,
+.emp-fit-goal-grid {
+  display: grid;
+  align-items: center;
+  gap: 8px;
+}
+
+.emp-fit-exercise-filter-grid {
+  grid-template-columns: minmax(0, 1fr) 180px 36px;
+  margin-bottom: 10px;
+}
+
+.emp-fit-exercise-add-grid {
+  grid-template-columns: minmax(0, 1fr) 165px 150px 36px;
+  padding-top: 10px;
+  border-top: 1px solid #eef2f6;
+}
+
+.emp-fit-pr-heading .emp-fit-section-title {
+  font-size: 15px;
+}
+
+.emp-fit-pr-baseline-toggle {
+  width: 30px;
+  height: 30px;
+  flex-basis: 30px;
+}
+
+.emp-fit-pr-filter-grid {
+  grid-template-columns: minmax(0, 1fr) auto auto auto;
+}
+
+.emp-fit-pr-baseline-grid {
+  grid-template-columns: minmax(0, 1.4fr) 100px 90px 36px;
+  margin-top: 10px;
+  padding-top: 10px;
+  border-top: 1px solid #eef2f6;
+}
+
+.emp-fit-goal-grid {
+  grid-template-columns: minmax(0, 120px) minmax(0, 1.2fr) minmax(0, 130px) minmax(0, 100px) 36px;
+}
+
+.emp-fit-exercise-filter-grid > *,
+.emp-fit-exercise-add-grid > *,
+.emp-fit-pr-filter-grid > *,
+.emp-fit-pr-baseline-grid > *,
+.emp-fit-goal-grid > * {
+  min-width: 0;
+  max-width: 100%;
+}
+
+.emp-fit-form-icon-button {
+  font-size: 16px;
+}
+
+.fuel-favorite-toggle {
+  display: inline-flex;
+  width: 28px;
+  height: 28px;
+  flex: 0 0 28px;
+  align-items: center;
+  justify-content: center;
+  padding: 0;
+  border: 1px solid #e2e8f0;
+  border-radius: 8px;
+  background: #fff;
+  color: #94a3b8;
+  font-size: 18px;
+  line-height: 1;
+  cursor: pointer;
+}
+
+.fuel-favorite-toggle:hover {
+  background: #fffbeb;
+  border-color: #fde68a;
+}
+
+.fuel-favorite-toggle.is-favorite {
+  border-color: #fde68a;
+  background: #fef3c7;
+  color: #eab308;
+}
+
+@media (max-width: 640px) {
+  #empFitnessView .emp-fit-card,
+  #empFitnessView .emp-fit-tpl-card {
+    padding: 10px;
+  }
+
+  .emp-fit-exercise-filter-grid {
+    grid-template-columns: minmax(0, 1fr) 36px;
+  }
+
+  .emp-fit-exercise-filter-grid #empFitExSearch {
+    grid-column: 1 / -1;
+  }
+
+  .emp-fit-exercise-add-grid {
+    grid-template-columns: minmax(0, 1fr) 36px;
+  }
+
+  .emp-fit-exercise-add-grid #empFitNewExName,
+  .emp-fit-exercise-add-grid #empFitNewExMuscle {
+    grid-column: 1 / -1;
+  }
+
+  .emp-fit-pr-filter-grid {
+    grid-template-columns: repeat(3, minmax(0, 1fr));
+  }
+
+  .emp-fit-pr-filter-grid #empFitPrSearch {
+    grid-column: 1 / -1;
+  }
+
+  .emp-fit-pr-filter-grid .emp-fit-btn {
+    justify-content: center;
+    padding: 6px 7px;
+    font-size: 11px;
+  }
+
+  .emp-fit-pr-baseline-grid {
+    grid-template-columns: minmax(0, 1fr) minmax(0, 0.75fr) 36px;
+  }
+
+  .emp-fit-pr-baseline-exercise {
+    grid-column: 1 / -1;
+  }
+
+  .emp-fit-pr-baseline-weight {
+    grid-column: 1;
+  }
+
+  .emp-fit-pr-baseline-reps {
+    grid-column: 2;
+  }
+
+  .emp-fit-pr-baseline-grid [data-pr-save-baseline] {
+    grid-column: 3;
+  }
+
+  .emp-fit-goal-grid {
+    grid-template-columns: minmax(0, 1.1fr) minmax(0, 1fr) 36px;
+  }
+
+  .emp-fit-goal-sport {
+    grid-column: 1;
+  }
+
+  .emp-fit-goal-label {
+    grid-column: 2 / -1;
+  }
+
+  #empFitGoalMetric {
+    grid-column: 1;
+  }
+
+  .emp-fit-goal-target {
+    grid-column: 2;
+  }
+
+  .emp-fit-goal-grid [data-goal-add] {
+    grid-column: 3;
+  }
+}
+
 @media (min-width: 640px) {
   #fuelHeaderProfileWrap select {
     max-width: 210px;
@@ -1209,4 +1378,1875 @@ body.emp-v2027-shell-active {
   width: 18px;
   height: 18px;
   display: block;
+}
+
+/* Facts */
+#empFactsView {
+  margin-top: -16px;
+  padding-bottom: 14px;
+  color: var(--emp-text);
+}
+
+.emp-facts-header {
+  position: sticky;
+  top: var(--emp-topbar-sticky-offset);
+  z-index: 30;
+  padding: 5px 0 7px;
+  background: var(--emp-bg);
+}
+
+.emp-facts-title-row,
+.emp-facts-title,
+.emp-facts-card-heading,
+.emp-facts-detail-top,
+.emp-facts-detail-title,
+.emp-facts-dialog-heading,
+.emp-facts-section-heading,
+.emp-facts-reading-heading,
+.emp-facts-heading-actions {
+  display: flex;
+  align-items: center;
+}
+
+.emp-facts-title-row,
+.emp-facts-card-heading,
+.emp-facts-detail-top,
+.emp-facts-dialog-heading,
+.emp-facts-section-heading,
+.emp-facts-reading-heading {
+  justify-content: space-between;
+}
+
+.emp-facts-title-row {
+  min-height: 38px;
+  gap: 8px;
+}
+
+.emp-facts-title {
+  min-width: 0;
+  flex: 0 0 auto;
+  gap: 8px;
+}
+
+.emp-facts-title h1,
+.emp-facts-detail-title h2 {
+  margin: 0;
+  font-size: 17px;
+  font-weight: 800;
+  line-height: 1.15;
+}
+
+.emp-facts-badge {
+  display: inline-flex;
+  width: 29px;
+  height: 29px;
+  flex: 0 0 29px;
+  align-items: center;
+  justify-content: center;
+  border-radius: 9px;
+  background: #ede9fe;
+  color: #7c3aed;
+  font-size: 21px;
+  font-weight: 800;
+}
+
+.emp-facts-icon-btn,
+.emp-facts-small-action,
+.emp-facts-heading-actions button,
+.emp-facts-detail-title > button,
+.emp-facts-dialog-heading > button {
+  display: inline-flex;
+  width: 30px;
+  height: 30px;
+  flex: 0 0 30px;
+  align-items: center;
+  justify-content: center;
+  padding: 0;
+  border: 1px solid var(--emp-border);
+  border-radius: 9px;
+  background: var(--emp-surface);
+  color: #64748b;
+  font-size: 15px;
+  font-weight: 700;
+  cursor: pointer;
+}
+
+.emp-facts-icon-btn {
+  border-color: transparent;
+  background: transparent;
+  color: #475569;
+  font-size: 19px;
+}
+
+.emp-facts-subnav {
+  display: flex;
+  min-width: 0;
+  flex: 1 1 auto;
+  gap: 2px;
+  margin-top: 0;
+  padding: 3px;
+  overflow-x: auto;
+  border-radius: 11px;
+  background: #f1f5f9;
+  scrollbar-width: none;
+}
+
+.emp-facts-subnav::-webkit-scrollbar {
+  display: none;
+}
+
+.emp-facts-subtab {
+  display: inline-flex;
+  min-width: 28px;
+  min-height: 30px;
+  flex: 1 0 28px;
+  align-items: center;
+  justify-content: center;
+  padding: 4px;
+  border: 0;
+  border-radius: 8px;
+  background: transparent;
+  color: #64748b;
+  font-size: 10px;
+  font-weight: 700;
+  white-space: nowrap;
+  cursor: pointer;
+}
+
+.emp-facts-subtab > span:first-child {
+  font-size: 14px;
+}
+
+.emp-facts-subtab.is-active {
+  background: #7c3aed;
+  color: white;
+  box-shadow: 0 1px 3px rgba(76, 29, 149, 0.2);
+}
+
+.emp-facts-content {
+  display: grid;
+  gap: 9px;
+  padding-top: 2px;
+}
+
+.emp-facts-card {
+  min-width: 0;
+  padding: 11px;
+  border: 1px solid #e2e8f0;
+  border-radius: 15px;
+  background: var(--emp-surface);
+  box-shadow: 0 2px 8px rgba(15, 23, 42, 0.045);
+}
+
+.emp-facts-card-heading {
+  min-height: 26px;
+  gap: 8px;
+  margin-bottom: 7px;
+}
+
+.emp-facts-card-heading h2,
+.emp-facts-card-heading h3,
+.emp-facts-section-heading h2,
+.emp-facts-reading-heading h3,
+.emp-facts-chart-card h3,
+.emp-facts-goal-card h3 {
+  margin: 0;
+  color: #1e293b;
+  font-size: 12px;
+  font-weight: 800;
+}
+
+.emp-facts-card-heading h3 {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+}
+
+.emp-facts-calendar-card {
+  padding: 10px 11px 8px;
+}
+
+.emp-facts-heading-actions {
+  gap: 4px;
+}
+
+.emp-facts-heading-actions button {
+  width: 26px;
+  height: 26px;
+  flex-basis: 26px;
+  border: 0;
+  background: transparent;
+  font-size: 20px;
+}
+
+.emp-facts-calendar-grid {
+  display: grid;
+  grid-template-columns: repeat(7, minmax(0, 1fr));
+  gap: 2px;
+}
+
+.emp-facts-weekdays {
+  margin-bottom: 3px;
+}
+
+.emp-facts-weekdays span {
+  padding: 2px 0;
+  color: #94a3b8;
+  font-size: 9px;
+  font-weight: 700;
+  text-align: center;
+}
+
+.emp-facts-day {
+  display: flex;
+  min-width: 0;
+  min-height: 33px;
+  flex-direction: column;
+  align-items: center;
+  justify-content: center;
+  gap: 1px;
+  padding: 2px;
+  border: 1px solid transparent;
+  border-radius: 8px;
+  background: transparent;
+  color: #334155;
+  font-size: 10px;
+  line-height: 1;
+  cursor: pointer;
+}
+
+.emp-facts-day.is-outside {
+  color: #cbd5e1;
+}
+
+.emp-facts-day.is-today {
+  border-color: #8b5cf6;
+}
+
+.emp-facts-day.is-selected {
+  background: #7c3aed;
+  color: white;
+}
+
+.emp-facts-day.is-cycle-menstrual,
+.emp-facts-legend-swatch.is-cycle-menstrual {
+  background: repeating-linear-gradient(135deg, #ffe4e6, #ffe4e6 3px, #fff1f2 3px, #fff1f2 6px);
+}
+
+.emp-facts-day.is-cycle-follicular,
+.emp-facts-legend-swatch.is-cycle-follicular {
+  background: #e0f2fe;
+}
+
+.emp-facts-day.is-cycle-ovulation,
+.emp-facts-legend-swatch.is-cycle-ovulation {
+  background: #fef3c7;
+}
+
+.emp-facts-day.is-cycle-luteal,
+.emp-facts-legend-swatch.is-cycle-luteal {
+  background: #ede9fe;
+}
+
+.emp-facts-day.is-selected.is-cycle-menstrual,
+.emp-facts-day.is-selected.is-cycle-follicular,
+.emp-facts-day.is-selected.is-cycle-ovulation,
+.emp-facts-day.is-selected.is-cycle-luteal {
+  border-color: #6d28d9;
+  background: #7c3aed;
+  color: white;
+}
+
+.emp-facts-markers {
+  display: flex;
+  min-height: 4px;
+  align-items: center;
+  gap: 2px;
+}
+
+.emp-facts-dot {
+  display: inline-block;
+  width: 4px;
+  height: 4px;
+  border-radius: 50%;
+  background: #94a3b8;
+}
+
+.emp-facts-dot.is-energy {
+  background: #7c3aed;
+}
+
+.emp-facts-dot.is-pain {
+  background: #f97316;
+}
+
+.emp-facts-calendar-legend {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 5px 9px;
+  margin-top: 7px;
+  color: #64748b;
+  font-size: 9px;
+}
+
+.emp-facts-calendar-legend span {
+  display: inline-flex;
+  align-items: center;
+  gap: 3px;
+}
+
+.emp-facts-legend-swatch {
+  display: inline-block;
+  width: 9px;
+  height: 9px;
+  border: 1px solid #cbd5e1;
+  border-radius: 3px;
+}
+
+.emp-facts-hint,
+.emp-facts-subline,
+.emp-facts-muted {
+  margin: 5px 0 0;
+  color: #64748b;
+  font-size: 10px;
+}
+
+.emp-facts-section-heading {
+  margin: 1px 1px 5px;
+}
+
+.emp-facts-section-heading h2 {
+  font-size: 13px;
+}
+
+.emp-facts-tracker-grid {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr);
+  gap: 7px;
+}
+
+.emp-facts-tracker-card {
+  padding: 9px;
+}
+
+.emp-facts-tracker-card .emp-facts-card-heading {
+  margin-bottom: 4px;
+}
+
+.emp-facts-tracker-card .emp-facts-card-heading h3 {
+  min-width: 0;
+  font-size: 11px;
+}
+
+.emp-facts-small-action {
+  width: 25px;
+  height: 25px;
+  flex-basis: 25px;
+  font-size: 12px;
+}
+
+.emp-facts-tracker-value {
+  min-height: 20px;
+  color: #1e293b;
+  font-size: 11px;
+  font-weight: 700;
+}
+
+.emp-facts-inline-input {
+  display: flex;
+  align-items: center;
+  gap: 4px;
+  margin-top: 5px;
+}
+
+.emp-facts-inline-input input,
+.emp-facts-inline-input select,
+.emp-facts-day-quick input,
+.emp-facts-dialog input,
+.emp-facts-dialog select,
+.emp-facts-compare-selectors select,
+.emp-facts-metric-select select {
+  min-width: 0;
+  min-height: 30px;
+  padding: 5px 7px;
+  border: 1px solid #dbe2ea;
+  border-radius: 8px;
+  background: white;
+  color: #334155;
+  font-size: 11px;
+}
+
+.emp-facts-inline-input input {
+  width: 76px;
+}
+
+.emp-facts-inline-input select {
+  flex: 1;
+}
+
+.emp-facts-plus-btn {
+  display: inline-flex;
+  width: 29px;
+  height: 29px;
+  flex: 0 0 29px;
+  align-items: center;
+  justify-content: center;
+  padding: 0;
+  border: 0;
+  border-radius: 9px;
+  background: #7c3aed;
+  color: white;
+  font-size: 19px;
+  line-height: 1;
+  cursor: pointer;
+}
+
+.emp-facts-text-action,
+.emp-facts-goal-summary button {
+  margin-top: 5px;
+  padding: 2px 0;
+  border: 0;
+  background: transparent;
+  color: #6d28d9;
+  font-size: 10px;
+  font-weight: 700;
+  cursor: pointer;
+}
+
+.emp-facts-goal-action {
+  display: inline-block;
+  margin-top: 3px;
+  padding: 0;
+  border: 0;
+  background: transparent;
+  color: #15803d;
+  font-size: 9px;
+  font-weight: 700;
+  text-align: left;
+  cursor: pointer;
+}
+
+.emp-facts-goal-summary {
+  display: grid;
+  grid-template-columns: 1fr auto;
+  align-items: center;
+  gap: 3px 6px;
+  margin-top: 5px;
+  color: #64748b;
+  font-size: 9px;
+}
+
+.emp-facts-progress {
+  grid-column: 1 / -1;
+  height: 4px;
+  overflow: hidden;
+  border-radius: 999px;
+  background: #e2e8f0;
+}
+
+.emp-facts-progress i {
+  display: block;
+  height: 100%;
+  border-radius: inherit;
+  background: #16a34a;
+}
+
+.emp-facts-energy-scale {
+  display: flex;
+  align-items: center;
+  gap: 3px;
+}
+
+.emp-facts-energy-scale button {
+  width: 20px;
+  height: 20px;
+  padding: 0;
+  border: 1px solid #ddd6fe;
+  border-radius: 50%;
+  background: #f8fafc;
+  color: #64748b;
+  font-size: 9px;
+  font-weight: 700;
+  cursor: pointer;
+}
+
+.emp-facts-energy-scale button.is-filled {
+  border-color: #7c3aed;
+  background: #ede9fe;
+  color: #6d28d9;
+}
+
+.emp-facts-energy-scale button.is-current {
+  background: #7c3aed;
+  color: white;
+}
+
+.emp-facts-energy-scale > span {
+  margin-left: auto;
+  color: #64748b;
+  font-size: 10px;
+  font-weight: 700;
+}
+
+.emp-facts-flow-picker {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 3px;
+}
+
+.emp-facts-flow-picker button,
+.emp-facts-angle-picker button {
+  padding: 4px 6px;
+  border: 1px solid #e2e8f0;
+  border-radius: 7px;
+  background: white;
+  color: #475569;
+  font-size: 9px;
+  font-weight: 700;
+  cursor: pointer;
+}
+
+.emp-facts-flow-picker button.is-selected,
+.emp-facts-angle-picker button.is-active {
+  border-color: #7c3aed;
+  background: #7c3aed;
+  color: white;
+}
+
+.emp-facts-pain-tags {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 4px;
+  min-height: 18px;
+}
+
+.emp-facts-tag {
+  display: inline-flex;
+  align-items: center;
+  gap: 3px;
+  padding: 3px 5px;
+  border-radius: 6px;
+  background: #fff7ed;
+  color: #9a3412;
+  font-size: 9px;
+  font-weight: 600;
+}
+
+.emp-facts-tag button {
+  padding: 0 1px;
+  border: 0;
+  background: transparent;
+  color: #c2410c;
+  font-weight: 800;
+  cursor: pointer;
+}
+
+.emp-facts-measurement-values {
+  display: grid;
+  grid-template-columns: repeat(3, minmax(0, 1fr));
+  gap: 4px;
+}
+
+.emp-facts-measurement-values label {
+  display: grid;
+  gap: 2px;
+  color: #64748b;
+  font-size: 9px;
+}
+
+.emp-facts-measurement-values label span {
+  color: #334155;
+  font-size: 10px;
+  font-weight: 800;
+}
+
+.emp-facts-measurement-values input {
+  width: 100%;
+  min-width: 0;
+  height: 26px;
+  padding: 3px 5px;
+  border: 1px solid #e2e8f0;
+  border-radius: 6px;
+  font-size: 10px;
+}
+
+.emp-facts-photo-slots {
+  display: grid;
+  grid-template-columns: repeat(3, minmax(0, 1fr));
+  gap: 5px;
+}
+
+.emp-facts-photo-slot {
+  position: relative;
+  display: flex;
+  min-width: 0;
+  min-height: 55px;
+  flex-direction: column;
+  align-items: center;
+  justify-content: center;
+  gap: 2px;
+  overflow: hidden;
+  border: 1px dashed #cbd5e1;
+  border-radius: 9px;
+  background: #f8fafc;
+  color: #64748b;
+}
+
+.emp-facts-photo-slot img {
+  position: absolute;
+  inset: 0;
+  width: 100%;
+  height: 100%;
+  object-fit: cover;
+}
+
+.emp-facts-photo-slot > span {
+  font-size: 15px;
+}
+
+.emp-facts-photo-slot > button {
+  position: relative;
+  z-index: 1;
+  width: 23px;
+  height: 23px;
+  border: 1px solid #ddd6fe;
+  border-radius: 7px;
+  background: rgba(255, 255, 255, 0.92);
+  color: #6d28d9;
+  font-weight: 800;
+  cursor: pointer;
+}
+
+.emp-facts-photo-slot small {
+  position: relative;
+  z-index: 1;
+  padding: 1px 3px;
+  border-radius: 4px;
+  background: rgba(255, 255, 255, 0.88);
+  font-size: 8px;
+}
+
+.emp-facts-photo-slot input,
+.emp-facts-photo-compare-card input {
+  display: none;
+}
+
+.emp-facts-detail-card {
+  display: grid;
+  gap: 9px;
+}
+
+.emp-facts-detail-top {
+  gap: 8px;
+}
+
+.emp-facts-detail-title {
+  min-width: 0;
+  gap: 7px;
+}
+
+.emp-facts-detail-title > span {
+  color: #7c3aed;
+  font-size: 17px;
+}
+
+.emp-facts-detail-title > button {
+  border: 0;
+  background: transparent;
+  font-size: 23px;
+}
+
+.emp-facts-period-picker {
+  display: flex;
+  gap: 3px;
+  padding: 3px;
+  overflow-x: auto;
+  border-radius: 9px;
+  background: #f1f5f9;
+}
+
+.emp-facts-period-picker button {
+  min-height: 27px;
+  flex: 1 0 auto;
+  padding: 4px 8px;
+  border: 0;
+  border-radius: 7px;
+  background: transparent;
+  color: #64748b;
+  font-size: 10px;
+  font-weight: 700;
+  white-space: nowrap;
+  cursor: pointer;
+}
+
+.emp-facts-period-picker button.is-active {
+  background: #7c3aed;
+  color: white;
+}
+
+.emp-facts-detail-summary {
+  display: flex;
+  align-items: baseline;
+  justify-content: space-between;
+  gap: 8px;
+  color: #64748b;
+  font-size: 10px;
+}
+
+.emp-facts-detail-summary strong {
+  color: #1e293b;
+  font-size: 18px;
+  font-weight: 800;
+}
+
+.emp-facts-chart-card {
+  padding: 9px;
+}
+
+.emp-facts-chart-card h3 {
+  margin-bottom: 4px;
+}
+
+.emp-facts-chart {
+  display: block;
+  width: 100%;
+  height: auto;
+  min-height: 155px;
+  overflow: visible;
+}
+
+.emp-facts-chart-axis {
+  stroke: #cbd5e1;
+  stroke-width: 1;
+}
+
+.emp-facts-chart-grid {
+  stroke: #e2e8f0;
+  stroke-dasharray: 3 4;
+  stroke-width: 1;
+}
+
+.emp-facts-chart-line {
+  fill: none;
+  stroke: #7c3aed;
+  stroke-linecap: round;
+  stroke-linejoin: round;
+  stroke-width: 3;
+}
+
+.emp-facts-chart-point {
+  fill: #7c3aed;
+  stroke: white;
+  stroke-width: 2;
+  cursor: help;
+}
+
+.emp-facts-chart-label {
+  fill: #64748b;
+  font-size: 10px;
+}
+
+.emp-facts-chart-empty,
+.emp-facts-empty {
+  padding: 14px 6px;
+  color: #94a3b8;
+  font-size: 11px;
+  text-align: center;
+}
+
+.emp-facts-reading-list {
+  display: grid;
+  gap: 4px;
+}
+
+.emp-facts-reading-heading {
+  padding: 0 2px 3px;
+}
+
+.emp-facts-reading-heading span {
+  color: #94a3b8;
+  font-size: 9px;
+}
+
+.emp-facts-reading-row,
+.emp-facts-history-row {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  min-height: 33px;
+  padding: 4px 6px;
+  border-radius: 8px;
+  background: #f8fafc;
+}
+
+.emp-facts-reading-main,
+.emp-facts-history-row > button:first-child {
+  display: flex;
+  min-width: 0;
+  flex: 1;
+  align-items: center;
+  justify-content: space-between;
+  gap: 6px;
+  padding: 0;
+  border: 0;
+  background: transparent;
+  color: #334155;
+  font-size: 10px;
+  text-align: left;
+  cursor: pointer;
+}
+
+.emp-facts-reading-main strong {
+  white-space: nowrap;
+}
+
+.emp-facts-reading-delta {
+  color: #64748b;
+  font-size: 9px;
+  white-space: nowrap;
+}
+
+.emp-facts-edit-btn {
+  width: 23px;
+  height: 23px;
+  flex: 0 0 23px;
+  border: 1px solid #ddd6fe;
+  border-radius: 7px;
+  background: #faf5ff;
+  color: #7c3aed;
+  font-size: 11px;
+  cursor: pointer;
+}
+
+.emp-facts-delete-btn,
+.emp-facts-history-row > button:last-child {
+  width: 23px;
+  height: 23px;
+  flex: 0 0 23px;
+  border: 1px solid #fecaca;
+  border-radius: 7px;
+  background: #fff7f7;
+  color: #dc2626;
+  font-weight: 700;
+  cursor: pointer;
+}
+
+.emp-facts-metric-select,
+.emp-facts-compare-selectors label,
+.emp-facts-dialog label,
+.emp-facts-day-quick label {
+  display: grid;
+  gap: 4px;
+  color: #64748b;
+  font-size: 10px;
+  font-weight: 700;
+}
+
+.emp-facts-metric-select select {
+  justify-self: start;
+  min-width: 150px;
+}
+
+.emp-facts-goal-card {
+  display: grid;
+  gap: 5px;
+  font-size: 10px;
+}
+
+.emp-facts-goal-card p {
+  margin: 0;
+  color: #64748b;
+}
+
+.emp-facts-goal-history {
+  display: grid;
+  gap: 3px;
+  margin-top: 6px;
+  padding-top: 6px;
+  border-top: 1px solid #e2e8f0;
+}
+
+.emp-facts-goal-history h4 {
+  margin: 0;
+  color: #475569;
+  font-size: 9px;
+}
+
+.emp-facts-goal-history p {
+  font-size: 9px;
+}
+
+.emp-facts-primary-btn,
+.emp-facts-secondary-btn {
+  min-height: 32px;
+  padding: 6px 11px;
+  border: 1px solid #7c3aed;
+  border-radius: 9px;
+  background: #7c3aed;
+  color: white;
+  font-size: 11px;
+  font-weight: 700;
+  cursor: pointer;
+}
+
+.emp-facts-secondary-btn {
+  border-color: #e2e8f0;
+  background: white;
+  color: #475569;
+}
+
+.emp-facts-angle-picker {
+  display: grid;
+  grid-template-columns: repeat(3, 1fr);
+  gap: 3px;
+  padding: 3px;
+  border-radius: 9px;
+  background: #f1f5f9;
+}
+
+.emp-facts-angle-picker button {
+  border-color: transparent;
+}
+
+.emp-facts-compare-selectors {
+  display: flex;
+  align-items: end;
+  justify-content: space-between;
+  gap: 5px;
+}
+
+.emp-facts-compare-selectors label {
+  flex: 1;
+}
+
+.emp-facts-compare-selectors select {
+  width: 100%;
+}
+
+.emp-facts-compare-selectors > span {
+  padding-bottom: 8px;
+  color: #94a3b8;
+  font-size: 10px;
+}
+
+.emp-facts-compare-selectors > button {
+  width: 29px;
+  height: 29px;
+  flex: 0 0 29px;
+  border: 1px solid #e2e8f0;
+  border-radius: 8px;
+  background: white;
+  color: #475569;
+  cursor: pointer;
+}
+
+.emp-facts-photo-comparison {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 7px;
+}
+
+.emp-facts-photo-compare-card {
+  min-width: 0;
+  padding: 7px;
+  border: 1px solid #e2e8f0;
+  border-radius: 11px;
+  text-align: center;
+}
+
+.emp-facts-photo-compare-card h3 {
+  margin: 0;
+  font-size: 10px;
+  font-weight: 800;
+}
+
+.emp-facts-photo-compare-card p {
+  min-height: 12px;
+  margin: 2px 0 5px;
+  color: #64748b;
+  font-size: 8px;
+}
+
+.emp-facts-photo-compare-card > img,
+.emp-facts-photo-placeholder {
+  display: flex;
+  width: 100%;
+  height: 185px;
+  align-items: center;
+  justify-content: center;
+  overflow: hidden;
+  border-radius: 8px;
+  background: #f1f5f9;
+  object-fit: cover;
+}
+
+.emp-facts-photo-placeholder {
+  flex-direction: column;
+  gap: 7px;
+  border: 1px dashed #cbd5e1;
+  color: #94a3b8;
+  font-size: 10px;
+}
+
+.emp-facts-photo-placeholder button {
+  padding: 5px 7px;
+  border: 1px solid #ddd6fe;
+  border-radius: 7px;
+  background: white;
+  color: #6d28d9;
+  font-size: 9px;
+  font-weight: 700;
+  cursor: pointer;
+}
+
+.emp-facts-photo-placeholder button:disabled {
+  opacity: 0.5;
+  cursor: not-allowed;
+}
+
+.emp-facts-photo-delta {
+  padding: 6px;
+  border-radius: 8px;
+  background: #ecfdf5;
+  color: #15803d;
+  font-size: 9px;
+  font-weight: 700;
+  text-align: center;
+}
+
+.emp-facts-photo-timeline {
+  display: flex;
+  gap: 6px;
+  overflow-x: auto;
+  padding: 2px 0 5px;
+}
+
+.emp-facts-photo-timeline > button {
+  display: grid;
+  min-width: 55px;
+  justify-items: center;
+  gap: 2px;
+  padding: 3px;
+  border: 1px solid transparent;
+  border-radius: 8px;
+  background: transparent;
+  color: #475569;
+  font-size: 8px;
+  cursor: pointer;
+}
+
+.emp-facts-photo-timeline > button:hover {
+  border-color: #c4b5fd;
+  background: #f5f3ff;
+}
+
+.emp-facts-timeline-thumb {
+  display: flex;
+  width: 43px;
+  height: 45px;
+  align-items: center;
+  justify-content: center;
+  overflow: hidden;
+  border-radius: 7px;
+  background: #f1f5f9;
+  font-size: 17px;
+}
+
+.emp-facts-timeline-thumb img {
+  width: 100%;
+  height: 100%;
+  object-fit: cover;
+}
+
+.emp-facts-photo-timeline small {
+  color: #64748b;
+  font-size: 7px;
+}
+
+.emp-facts-photo-timeline .emp-facts-timeline-add {
+  min-width: 66px;
+  border: 1px dashed #c4b5fd;
+  color: #6d28d9;
+  font-size: 18px;
+}
+
+.emp-facts-photo-timeline .emp-facts-timeline-add small {
+  font-size: 8px;
+}
+
+.emp-facts-history-list {
+  display: grid;
+  gap: 4px;
+}
+
+.emp-facts-history-row > button:first-child {
+  display: grid;
+  justify-content: start;
+  gap: 2px;
+  padding: 3px;
+}
+
+.emp-facts-history-row time {
+  font-weight: 800;
+}
+
+.emp-facts-history-row span {
+  overflow: hidden;
+  color: #64748b;
+  font-size: 9px;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.emp-facts-overlay {
+  position: fixed;
+  inset: 0;
+  z-index: 60;
+  display: flex;
+  align-items: flex-end;
+  justify-content: center;
+  padding: 12px;
+  background: rgba(15, 23, 42, 0.45);
+}
+
+.emp-facts-dialog {
+  display: grid;
+  width: min(100%, 470px);
+  max-height: min(86vh, 760px);
+  gap: 12px;
+  overflow-y: auto;
+  padding: 15px;
+  border: 1px solid #e2e8f0;
+  border-radius: 17px;
+  background: white;
+  box-shadow: 0 16px 50px rgba(15, 23, 42, 0.2);
+}
+
+.emp-facts-dialog-heading {
+  gap: 8px;
+}
+
+.emp-facts-dialog-heading h2 {
+  margin: 0;
+  color: #1e293b;
+  font-size: 15px;
+  font-weight: 800;
+}
+
+.emp-facts-dialog-heading p {
+  margin: 3px 0 0;
+}
+
+.emp-facts-settings-list,
+.emp-facts-settings-subsection {
+  display: grid;
+  gap: 5px;
+}
+
+.emp-facts-settings-overlay {
+  align-items: center;
+  background: rgba(15, 23, 42, 0.52);
+  backdrop-filter: blur(4px);
+}
+
+.emp-facts-settings-dialog {
+  display: flex;
+  width: min(100%, 560px);
+  max-height: min(88vh, 820px);
+  min-height: 0;
+  flex-direction: column;
+  gap: 0;
+  overflow: hidden;
+  padding: 0;
+  border-color: #e8e4f4;
+  border-radius: 20px;
+  box-shadow: 0 24px 70px rgba(15, 23, 42, 0.24);
+}
+
+.emp-facts-settings-dialog .emp-facts-dialog-heading {
+  flex: 0 0 auto;
+  gap: 12px;
+  padding: 16px 18px;
+  border-bottom: 1px solid #f1eff7;
+}
+
+.emp-facts-settings-heading-copy {
+  display: flex;
+  align-items: center;
+  gap: 12px;
+  min-width: 0;
+}
+
+.emp-facts-settings-heading-icon {
+  display: inline-flex;
+  width: 40px;
+  height: 40px;
+  flex: 0 0 40px;
+  align-items: center;
+  justify-content: center;
+  border-radius: 13px;
+  background: #f3e8ff;
+  color: #7c3aed;
+  font-size: 19px;
+}
+
+.emp-facts-settings-dialog .emp-facts-dialog-heading h2 {
+  font-size: 16px;
+}
+
+.emp-facts-settings-dialog .emp-facts-dialog-heading p {
+  margin-top: 4px;
+  font-size: 11px;
+  line-height: 1.4;
+}
+
+.emp-facts-settings-dialog .emp-facts-dialog-heading > button {
+  width: 34px;
+  height: 34px;
+  flex-basis: 34px;
+  border-radius: 11px;
+  font-size: 19px;
+}
+
+.emp-facts-settings-dialog .emp-facts-dialog-heading > button:hover {
+  border-color: #ddd6fe;
+  background: #f5f3ff;
+  color: #6d28d9;
+}
+
+.emp-facts-settings-content {
+  display: grid;
+  min-height: 0;
+  flex: 1 1 auto;
+  align-content: start;
+  gap: 18px;
+  overflow-y: auto;
+  overflow-x: hidden;
+  overscroll-behavior: contain;
+  padding: 17px 18px 20px;
+  scrollbar-gutter: stable;
+}
+
+.emp-facts-settings-section {
+  display: grid;
+  gap: 9px;
+}
+
+.emp-facts-settings-section-heading {
+  display: grid;
+  gap: 3px;
+}
+
+.emp-facts-settings-section-heading h3 {
+  margin: 0;
+  color: #334155;
+  font-size: 12px;
+  font-weight: 800;
+}
+
+.emp-facts-settings-section-heading > span {
+  color: #64748b;
+  font-size: 10px;
+  line-height: 1.4;
+}
+
+.emp-facts-settings-list {
+  gap: 7px;
+}
+
+.emp-facts-settings-dialog .emp-facts-setting-row {
+  display: flex;
+  width: 100%;
+  min-height: 52px;
+  align-items: center;
+  gap: 10px;
+  padding: 7px 10px;
+  border: 1px solid #e8eaf2;
+  border-radius: 12px;
+  background: linear-gradient(110deg, #fbfaff, #f8fafc);
+  color: #334155;
+  cursor: pointer;
+  transition: border-color 150ms ease, background-color 150ms ease, box-shadow 150ms ease;
+}
+
+.emp-facts-settings-dialog .emp-facts-setting-row:hover {
+  border-color: #c4b5fd;
+  background: #faf8ff;
+  box-shadow: 0 3px 10px rgba(109, 40, 217, 0.06);
+}
+
+.emp-facts-settings-dialog .emp-facts-setting-row > input[type="checkbox"] {
+  width: 18px;
+  height: 18px;
+  min-width: 18px;
+  min-height: 18px;
+  flex: 0 0 18px;
+  margin: 0;
+  padding: 0;
+  accent-color: #7c3aed;
+  cursor: pointer;
+}
+
+.emp-facts-settings-dialog .emp-facts-setting-copy {
+  display: flex;
+  min-width: 0;
+  flex: 1 1 auto;
+  align-items: center;
+  gap: 9px;
+  color: #334155;
+  font-size: 12px;
+  font-weight: 700;
+}
+
+.emp-facts-setting-icon {
+  display: inline-flex;
+  width: 32px;
+  height: 32px;
+  flex: 0 0 32px;
+  align-items: center;
+  justify-content: center;
+  border-radius: 10px;
+  background: #ede9fe;
+  font-size: 16px;
+}
+
+.emp-facts-settings-dialog .emp-facts-setting-row select {
+  width: 48px;
+  min-width: 48px;
+  min-height: 34px;
+  flex: 0 0 48px;
+  padding: 3px;
+  border-color: #e2e8f0;
+  border-radius: 10px;
+  color: #475569;
+  cursor: pointer;
+  font-size: 16px;
+  text-align: center;
+}
+
+.emp-facts-measurement-settings {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 7px;
+}
+
+.emp-facts-settings-dialog .emp-facts-measurement-setting {
+  min-height: 44px;
+  padding: 7px 9px;
+  background: #fff;
+  font-size: 11px;
+  font-weight: 700;
+}
+
+.emp-facts-cycle-settings-grid {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 9px;
+}
+
+.emp-facts-cycle-settings-grid > label {
+  display: grid;
+  gap: 7px;
+  padding: 10px;
+  border: 1px solid #e8eaf2;
+  border-radius: 12px;
+  background: #f8fafc;
+  color: #475569;
+  font-size: 10px;
+  font-weight: 700;
+}
+
+.emp-facts-cycle-setting-value {
+  display: flex;
+  align-items: center;
+  gap: 7px;
+}
+
+.emp-facts-settings-dialog .emp-facts-cycle-setting-value input {
+  width: 100%;
+  min-height: 35px;
+  font-size: 12px;
+}
+
+.emp-facts-cycle-setting-value small {
+  flex: 0 0 auto;
+  color: #64748b;
+  font-size: 10px;
+}
+
+.emp-facts-dialog-actions {
+  display: flex;
+  justify-content: flex-end;
+  gap: 6px;
+}
+
+.emp-facts-settings-dialog .emp-facts-dialog-actions {
+  flex: 0 0 auto;
+  padding: 12px 18px;
+  border-top: 1px solid #f1eff7;
+  background: #fff;
+}
+
+.emp-facts-settings-dialog .emp-facts-dialog-actions > button {
+  min-width: 112px;
+  min-height: 38px;
+  border-radius: 11px;
+  font-size: 12px;
+}
+
+.emp-facts-settings-dialog :focus-visible {
+  outline: 3px solid rgba(124, 58, 237, 0.32);
+  outline-offset: 2px;
+}
+
+.emp-facts-detail-line {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  margin: 0;
+  padding: 6px 8px;
+  border-radius: 8px;
+  background: #f8fafc;
+  color: #334155;
+  font-size: 11px;
+}
+
+.emp-facts-detail-line button {
+  width: 24px;
+  height: 24px;
+  border: 1px solid #fecaca;
+  border-radius: 7px;
+  background: white;
+  color: #dc2626;
+  cursor: pointer;
+}
+
+.emp-facts-day-quick {
+  display: grid;
+  gap: 8px;
+  padding-top: 5px;
+}
+
+.emp-facts-day-tracker {
+  display: grid;
+  gap: 4px;
+}
+
+.emp-facts-day-tracker > strong {
+  color: #475569;
+  font-size: 10px;
+}
+
+.emp-facts-day-tracker .emp-facts-measurement-values input {
+  height: 29px;
+}
+
+.emp-facts-day-tracker .emp-facts-photo-slot {
+  min-height: 75px;
+}
+
+.emp-facts-day-quick label {
+  grid-template-columns: 1fr 100px auto;
+  align-items: center;
+}
+
+.emp-facts-day-quick label button,
+.emp-facts-day-quick > button {
+  min-height: 29px;
+  padding: 5px 9px;
+  border: 0;
+  border-radius: 8px;
+  background: #7c3aed;
+  color: white;
+  font-size: 10px;
+  font-weight: 700;
+}
+
+.emp-facts-day-energy {
+  display: flex;
+  align-items: center;
+  gap: 4px;
+  color: #64748b;
+  font-size: 10px;
+}
+
+.emp-facts-day-energy > span {
+  margin-right: auto;
+}
+
+.emp-facts-day-energy button {
+  width: 24px;
+  height: 24px;
+  border: 1px solid #ddd6fe;
+  border-radius: 50%;
+  background: white;
+  color: #6d28d9;
+  font-size: 9px;
+  cursor: pointer;
+}
+
+.emp-facts-day-energy button.is-selected {
+  background: #7c3aed;
+  color: white;
+}
+
+@media (max-width: 370px) {
+  .emp-facts-subtab {
+    min-width: 25px;
+    flex-basis: 25px;
+    padding-inline: 2px;
+  }
+
+  .emp-facts-tracker-grid {
+    gap: 5px;
+  }
+
+  .emp-facts-tracker-card {
+    padding: 8px;
+  }
+
+  .emp-facts-measurement-values {
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+  }
+}
+
+@media (min-width: 640px) {
+  .emp-facts-content {
+    gap: 12px;
+  }
+
+  .emp-facts-card {
+    padding: 14px;
+  }
+
+  .emp-facts-tracker-grid {
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+  }
+
+  .emp-facts-photo-compare-card > img,
+  .emp-facts-photo-placeholder {
+    height: 300px;
+  }
+
+  .emp-facts-overlay {
+    align-items: center;
+  }
+}
+
+/* Compact, color-coded module headers and content */
+#empFitnessView {
+  --emp-accent: #0f766e;
+  margin-top: -16px;
+  padding: 5px 12px 72px;
+}
+
+#empFitnessView .emp-fit-header {
+  min-height: 36px;
+  gap: 8px;
+  margin: 0 0 6px;
+  padding: 4px 0;
+}
+
+#empFitnessView .emp-fit-title-wrap {
+  flex: 0 0 auto;
+  gap: 8px;
+}
+
+#empFitnessView .emp-fit-badge {
+  width: 29px;
+  height: 29px;
+  border-radius: 9px;
+  box-shadow: none;
+}
+
+#empFitnessView .emp-fit-badge svg {
+  width: 17px;
+  height: 17px;
+}
+
+#empFitnessView .emp-fit-title {
+  font-size: 17px;
+  font-weight: 800;
+}
+
+#empFitnessView .emp-fit-subtabs {
+  display: flex;
+  min-width: 0;
+  flex: 1 1 auto;
+  align-items: center;
+  gap: 2px;
+  margin: 0;
+  padding: 3px;
+  overflow: hidden;
+  border: 0;
+  border-radius: 11px;
+  background: #f1f5f9;
+}
+
+#empFitnessView .emp-fit-subtab {
+  width: auto;
+  height: 30px;
+  min-width: 25px;
+  flex: 1 1 0;
+  padding: 3px;
+  border-radius: 8px;
+}
+
+#empFitnessView .emp-fit-panel-sticky {
+  padding: 4px 0;
+}
+
+#empFitnessView .emp-fit-row-head {
+  gap: 8px;
+  margin: 4px 0 6px;
+}
+
+#empFitnessView .emp-fit-card,
+#empFitnessView .emp-fit-tpl-card {
+  padding: 12px;
+  border-radius: 14px;
+  box-shadow: 0 1px 3px rgba(15, 23, 42, 0.04);
+}
+
+#empFitnessView .emp-fit-title-input {
+  margin-bottom: 6px;
+  padding-bottom: 6px;
+  font-size: 15px;
+}
+
+#empFitnessView .emp-fit-meta-row {
+  gap: 6px;
+  margin-bottom: 8px;
+  font-size: 11px;
+}
+
+#empFitnessView .emp-fit-exercise {
+  margin-top: 8px;
+  padding-top: 8px;
+}
+
+#empFitnessView .emp-fit-sport-pill {
+  width: 38px;
+  height: 38px;
+  flex-basis: 38px;
+}
+
+#empFitnessView .emp-fit-btn--full {
+  min-height: 38px;
+  padding: 9px 12px;
+  border-radius: 11px;
+}
+
+#fuelSubnav,
+#tabDiary,
+#tabProducts,
+#fuelRecipesTab,
+#fuelInventoryTab {
+  --emp-fuel-accent: #ea580c;
+  --emp-fuel-accent-hover: #c2410c;
+  --emp-fuel-accent-soft: #fff7ed;
+  --emp-fuel-accent-border: #fed7aa;
+}
+
+#fuelSubnav:not(.hidden) {
+  min-height: 36px;
+  gap: 8px;
+  margin-top: -16px;
+  padding: 4px 16px 6px;
+  border: 0;
+  background: var(--emp-bg);
+}
+
+#fuelSubnav .fuel-title-wrap {
+  display: flex;
+  min-width: 0;
+  flex: 0 0 auto;
+  align-items: center;
+  gap: 8px;
+}
+
+#fuelSubnav .fuel-badge {
+  display: inline-flex;
+  width: 29px;
+  height: 29px;
+  flex: 0 0 29px;
+  align-items: center;
+  justify-content: center;
+  border-radius: 9px;
+  background: var(--emp-fuel-accent);
+  color: #fff;
+  font-size: 15px;
+}
+
+#fuelSubnav .fuel-title {
+  margin: 0;
+  color: var(--emp-text);
+  font-size: 17px;
+  font-weight: 800;
+  letter-spacing: -0.02em;
+}
+
+#fuelSubnav .fuel-subtabs {
+  min-width: 0;
+  flex: 1 1 auto;
+  gap: 2px;
+  padding: 3px;
+  border: 0;
+  border-radius: 11px;
+  background: #f1f5f9;
+}
+
+#fuelSubnav .fuel-subtab-btn {
+  width: auto;
+  height: 30px;
+  min-width: 25px;
+  flex: 1 1 0;
+  border-radius: 8px;
+  color: #64748b;
+}
+
+#fuelSubnav .fuel-subtab-btn:hover {
+  color: var(--emp-fuel-accent-hover);
+}
+
+#fuelSubnav .fuel-subtab-btn.is-active {
+  background: var(--emp-fuel-accent);
+  color: #fff;
+  box-shadow: 0 1px 3px rgba(154, 52, 18, 0.2);
+}
+
+#tabDiary.space-y-3 > :not([hidden]) ~ :not([hidden]),
+#tabProducts.space-y-3 > :not([hidden]) ~ :not([hidden]),
+#fuelRecipesTab.space-y-3 > :not([hidden]) ~ :not([hidden]),
+#fuelInventoryTab.space-y-3 > :not([hidden]) ~ :not([hidden]),
+#mealSlotsContainer.space-y-3 > :not([hidden]) ~ :not([hidden]) {
+  margin-top: 8px;
+}
+
+#tabDiary > section,
+#tabDiary #mealSlotsContainer > section,
+#tabProducts .fuel-tab-sticky > section {
+  padding: 12px;
+  border-radius: 18px;
+}
+
+.fuel-tab-sticky {
+  padding: 5px 0;
+}
+
+#tabProducts .fuel-tab-sticky button.w-9.h-9,
+#fuelInventoryTab .fuel-tab-sticky button.w-9.h-9 {
+  width: 32px;
+  height: 32px;
+}
+
+#productsDbList article,
+#recipesList article,
+#stockBatchesList article {
+  padding: 10px 12px;
+  border-radius: 15px;
+}
+
+#fuelInventoryTab .stock-loc-pill {
+  padding: 4px 10px;
+}
+
+#tabDiary .bg-teal-600,
+#tabProducts .bg-teal-600,
+#fuelRecipesTab .bg-teal-600,
+#fuelInventoryTab .bg-teal-600 {
+  background-color: var(--emp-fuel-accent);
+}
+
+#tabDiary .bg-teal-200,
+#tabProducts .bg-teal-200,
+#fuelRecipesTab .bg-teal-200,
+#fuelInventoryTab .bg-teal-200 {
+  background-color: #fdba74;
+}
+
+#tabDiary .bg-teal-50,
+#tabProducts .bg-teal-50,
+#fuelRecipesTab .bg-teal-50,
+#fuelInventoryTab .bg-teal-50 {
+  background-color: var(--emp-fuel-accent-soft);
+}
+
+#tabDiary .text-teal-800,
+#tabDiary .text-teal-700,
+#tabProducts .text-teal-800,
+#tabProducts .text-teal-700,
+#fuelRecipesTab .text-teal-800,
+#fuelRecipesTab .text-teal-700,
+#fuelInventoryTab .text-teal-800,
+#fuelInventoryTab .text-teal-700 {
+  color: #9a3412;
+}
+
+#tabDiary .border-teal-200,
+#tabProducts .border-teal-200,
+#fuelRecipesTab .border-teal-200,
+#fuelInventoryTab .border-teal-200 {
+  border-color: var(--emp-fuel-accent-border);
+}
+
+#tabDiary .hover\:bg-teal-700:hover,
+#tabProducts .hover\:bg-teal-700:hover,
+#fuelRecipesTab .hover\:bg-teal-700:hover,
+#fuelInventoryTab .hover\:bg-teal-700:hover {
+  background-color: var(--emp-fuel-accent-hover);
+}
+
+#tabDiary .hover\:border-teal-200:hover,
+#tabProducts .hover\:border-teal-200:hover,
+#fuelRecipesTab .hover\:border-teal-200:hover,
+#fuelInventoryTab .hover\:border-teal-200:hover {
+  border-color: var(--emp-fuel-accent-border);
+}
+
+#tabDiary .focus\:ring-teal-500:focus,
+#tabProducts .focus\:ring-teal-500:focus,
+#fuelRecipesTab .focus\:ring-teal-500:focus,
+#fuelInventoryTab .focus\:ring-teal-500:focus {
+  --tw-ring-color: #fb923c;
+}
+
+.emp-nav-tab[data-emp-tab="fuel"][aria-selected="true"] {
+  color: #ea580c;
+}
+
+.emp-nav-tab[data-emp-tab="fitness"][aria-selected="true"] {
+  color: #0f766e;
+}
+
+@media (max-width: 360px) {
+  #empFitnessView .emp-fit-header {
+    gap: 5px;
+  }
+
+  #empFitnessView .emp-fit-subtabs {
+    gap: 1px;
+    padding: 2px;
+  }
+
+  #empFitnessView .emp-fit-subtab {
+    min-width: 22px;
+    height: 29px;
+  }
+
+  #fuelSubnav:not(.hidden) {
+    gap: 5px;
+    padding-inline: 16px;
+  }
+
+  #fuelSubnav .fuel-subtabs {
+    gap: 1px;
+    padding: 2px;
+  }
+
+  #fuelSubnav .fuel-subtab-btn {
+    min-width: 22px;
+    height: 29px;
+  }
 }

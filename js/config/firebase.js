@@ -16,6 +16,7 @@ import {
   doc,
   getDoc,
   setDoc,
+  deleteDoc,
   collection,
   getDocs
 } from "https://www.gstatic.com/firebasejs/10.12.2/firebase-firestore.js";
@@ -51,6 +52,7 @@ export {
   doc,
   getDoc,
   setDoc,
+  deleteDoc,
   collection,
   getDocs
 };
