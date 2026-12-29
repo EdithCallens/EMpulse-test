@@ -643,6 +643,10 @@ function getMuscleLabel(code, lang) {
   return lang === "en" ? found.en : found.nl;
 }
 
+function renderSharedListIconSvg() {
+  return '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M16 21v-2a4 4 0 0 0-4-4H8a4 4 0 0 0-4 4v2M10 11a4 4 0 1 0 0-8 4 4 0 0 0 0 8M20 8v6M23 11h-6"/></svg>';
+}
+
 function renderExercisesPanel() {
   const panel = document.getElementById("empFitPanelExercises");
   if (!panel) return;
@@ -686,9 +690,10 @@ function renderExercisesPanel() {
       );
 
     panel.innerHTML = `
+      <div class="emp-fit-panel-sticky">
       <div class="emp-fit-row-head">
         <h2 class="emp-fit-section-title">${lang === "en" ? "Exercises" : "Oefeningen"}</h2>
-        <div class="emp-fit-actions-inline">
+        <div class="emp-fit-actions-inline emp-fit-history-actions">
           <span class="emp-fit-tpl-meta">
             ${isAdmin ? "🛡️ Admin" : "👤"} · ${filtered.length} ${lang === "en" ? "exercises" : "oefeningen"}
           </span>
@@ -710,8 +715,9 @@ function renderExercisesPanel() {
               `
             ).join("")}
           </select>
-          <button type="button" class="emp-fit-btn ${exerciseBaseOnly ? "emp-fit-btn--primary" : ""}" data-ex-toggle-base-filter="1">
-            ★ ${lang === "en" ? "Base only" : "Basissen"}
+          <button type="button" class="emp-fit-icon-button ${exerciseBaseOnly ? "is-active" : ""}" data-ex-toggle-base-filter="1"
+            title="Shared list" aria-label="Shared list" aria-pressed="${exerciseBaseOnly}">
+            ${renderSharedListIconSvg()}
           </button>
         </div>
 
@@ -725,10 +731,14 @@ function renderExercisesPanel() {
           </select>
           <input type="text" class="emp-fit-input" id="empFitNewExEquip"
             placeholder="${lang === "en" ? "barbell / cable" : "halter / kabel"}" />
-          <button type="button" class="emp-fit-btn emp-fit-btn--primary" data-ex-add="1">
-            + ${lang === "en" ? "Add" : "Toevoegen"}
+          <button type="button" class="emp-fit-icon-button emp-fit-btn--primary" data-ex-add="1"
+            title="${lang === "en" ? "Add exercise" : "Oefening toevoegen"}"
+            aria-label="${lang === "en" ? "Add exercise" : "Oefening toevoegen"}">
+            +
           </button>
         </div>
+      </div>
+
       </div>
 
       <div class="emp-fit-tpl-grid">
@@ -756,11 +766,14 @@ function renderExercisesPanel() {
                         <div class="emp-fit-actions-inline">
                           ${
                             isAdmin
-                              ? `<button type="button" class="emp-fit-btn ${ex.isBase ? "emp-fit-btn--primary" : ""}" data-ex-toggle-base="${escapeAttr(ex.id)}">
-                                  ${ex.isBase ? "★ Basis" : "☆ Maak basis"}
+                              ? `<button type="button" class="emp-fit-icon-button ${ex.isBase ? "is-shared" : "is-unshared"}" data-ex-toggle-base="${escapeAttr(ex.id)}"
+                                  title="${ex.isBase ? (lang === "en" ? "Remove from shared list" : "Verwijderen uit gedeelde lijst") : (lang === "en" ? "Add to shared list" : "Toevoegen aan gedeelde lijst")}"
+                                  aria-label="${ex.isBase ? (lang === "en" ? "Remove from shared list" : "Verwijderen uit gedeelde lijst") : (lang === "en" ? "Add to shared list" : "Toevoegen aan gedeelde lijst")}"
+                                  aria-pressed="${Boolean(ex.isBase)}">
+                                  ${renderSharedListIconSvg()}
                                 </button>`
                               : ex.isBase
-                                ? `<span class="emp-fit-pr-badge">★ Basis</span>`
+                                ? `<span class="emp-fit-shared-list-badge" title="Shared list" aria-label="Shared list">${renderSharedListIconSvg()}</span>`
                                 : ""
                           }
                           ${
@@ -1094,6 +1107,7 @@ function renderHistoryPanel() {
   const totalKcal = filtered.reduce((s, w) => s + (Number(w?.caloriesBurned) || 0), 0);
 
   panel.innerHTML = `
+    <div class="emp-fit-panel-sticky">
     <div class="emp-fit-row-head">
       <h2 class="emp-fit-section-title">${lang === "en" ? "History" : "Historiek"}</h2>
       <span class="emp-fit-tpl-meta">
@@ -1122,6 +1136,7 @@ function renderHistoryPanel() {
           })
           .join("")}
       </select>
+    </div>
     </div>
 
     ${
@@ -1334,6 +1349,7 @@ function renderLogPanel() {
   const dayWorkouts = getWorkoutsForDate(targetDate);
 
   panel.innerHTML = `
+    <div class="emp-fit-panel-sticky">
     <div class="emp-fit-row-head">
       <h2 class="emp-fit-section-title">
         ${
@@ -1343,11 +1359,15 @@ function renderLogPanel() {
         }
       </h2>
       <div class="emp-fit-actions-inline">
-        <button type="button" class="emp-fit-btn emp-fit-btn--primary" data-fit-action="new-workout">
-          + ${lang === "en" ? "Workout" : "Training"}
+        <button type="button" class="emp-fit-icon-button emp-fit-btn--primary" data-fit-action="new-workout"
+          title="${lang === "en" ? "New workout" : "Nieuwe training"}"
+          aria-label="${lang === "en" ? "New workout" : "Nieuwe training"}">
+          +
         </button>
-        <button type="button" class="emp-fit-btn" data-fit-action="open-templates">
-          ${lang === "en" ? "From template" : "Kies uit schema"}
+        <button type="button" class="emp-fit-icon-button" data-fit-action="open-templates"
+          title="${lang === "en" ? "Choose a template" : "Kies uit schema"}"
+          aria-label="${lang === "en" ? "Choose a template" : "Kies uit schema"}">
+          <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M8 6h13M8 12h13M8 18h13M3 6h.01M3 12h.01M3 18h.01"/></svg>
         </button>
       </div>
     </div>
@@ -1372,6 +1392,7 @@ function renderLogPanel() {
         + ›
       </button>
     </div>
+    </div>
 
     <div class="emp-fit-card">
       <input type="text" class="emp-fit-title-input" id="empFitWorkoutTitle"
@@ -1380,8 +1401,11 @@ function renderLogPanel() {
 
       <div class="emp-fit-meta-row">
         <span>${activeWorkout.date} · ${activeWorkout.startTime}</span>
-        <button type="button" class="emp-fit-btn" data-fit-action="toggle-visibility">
-          ${activeWorkout.visibility === "friends" ? "👥 Vrienden" : "🔒 Privé"}
+        <button type="button" class="emp-fit-icon-button" data-fit-action="toggle-visibility"
+          title="${activeWorkout.visibility === "friends" ? (lang === "en" ? "Visibility: friends" : "Zichtbaarheid: vrienden") : (lang === "en" ? "Visibility: private" : "Zichtbaarheid: privé")}"
+          aria-label="${activeWorkout.visibility === "friends" ? (lang === "en" ? "Visibility: friends" : "Zichtbaarheid: vrienden") : (lang === "en" ? "Visibility: private" : "Zichtbaarheid: privé")}"
+          aria-pressed="${activeWorkout.visibility === "friends"}">
+          ${activeWorkout.visibility === "friends" ? "👥" : "🔒"}
         </button>
       </div>
 
@@ -2471,6 +2495,7 @@ function renderTemplatesPanel() {
       .sort((a, b) => Number(Boolean(b.isPinned)) - Number(Boolean(a.isPinned)));
 
     panel.innerHTML = `
+      <div class="emp-fit-panel-sticky">
       <div class="emp-fit-row-head">
         <h2 class="emp-fit-section-title">${lang === "en" ? "Templates" : "Schema's"}</h2>
         <button type="button" class="emp-fit-btn emp-fit-btn--primary" data-tpl-action="create">
@@ -2489,6 +2514,7 @@ function renderTemplatesPanel() {
           ).join("")}
         </select>
       </div>
+      </div>
 
       <div class="emp-fit-tpl-grid">
         ${
@@ -2497,6 +2523,10 @@ function renderTemplatesPanel() {
                 .map((t) => {
                   const exCount = t.exercises?.length || 0;
                   const segCount = t.segments?.length || 0;
+                  const visibilityLabel =
+                    t.visibility === "friends"
+                      ? (lang === "en" ? "Visibility: friends" : "Zichtbaarheid: vrienden")
+                      : (lang === "en" ? "Visibility: private" : "Zichtbaarheid: privé");
                   const summary =
                     exCount > 0
                       ? `${exCount} ${lang === "en" ? "exercises" : "oefeningen"}`
@@ -2512,24 +2542,32 @@ function renderTemplatesPanel() {
                             ${getSportLabel(t.sportType, lang)} · ${summary}
                           </div>
                         </div>
-                        <span style="font-size:12px;color:#475569;">
-                          ${t.isPinned ? "📌 " : ""}${t.visibility === "friends" ? "👥" : "🔒"}
-                        </span>
+                        <div class="emp-fit-tpl-badges">
+                          <button type="button" class="emp-fit-icon-button ${t.isPinned ? "is-pinned" : "is-unpinned"}"
+                            data-tpl-pin="${escapeAttr(t.id)}"
+                            title="${t.isPinned ? (lang === "en" ? "Unpin template" : "Schema losmaken") : (lang === "en" ? "Pin template" : "Schema vastzetten")}"
+                            aria-label="${t.isPinned ? (lang === "en" ? "Unpin template" : "Schema losmaken") : (lang === "en" ? "Pin template" : "Schema vastzetten")}"
+                            aria-pressed="${Boolean(t.isPinned)}">
+                            <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="m16 3 5 5-4 1-4 5-1 5-2-2-2-2-2-2 5-1 5-4zM7 17l-4 4"/></svg>
+                          </button>
+                          <button type="button" class="emp-fit-icon-button" data-tpl-vis="${escapeAttr(t.id)}"
+                            title="${visibilityLabel}" aria-label="${visibilityLabel}" aria-pressed="${t.visibility === "friends"}">
+                            ${t.visibility === "friends" ? "👥" : "🔒"}
+                          </button>
+                        </div>
                       </div>
                       <div class="emp-fit-tpl-actions">
                         <button type="button" class="emp-fit-btn emp-fit-btn--primary" data-tpl-start="${t.id}">
                           ▶ ${lang === "en" ? "Start" : "Starten"}
                         </button>
-                        <button type="button" class="emp-fit-btn" data-tpl-pin="${t.id}">
-                          ${t.isPinned ? "Unpin" : "Pin"}
+                        <button type="button" class="emp-fit-icon-button" data-tpl-edit="${escapeAttr(t.id)}"
+                          title="${lang === "en" ? "Edit" : "Bewerken"}"
+                          aria-label="${lang === "en" ? "Edit" : "Bewerken"}">
+                          <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="m16 4 4 4M4 20l4-.8L19 8a2.8 2.8 0 0 0-4-4L4 15z"/></svg>
                         </button>
-                        <button type="button" class="emp-fit-btn" data-tpl-vis="${t.id}">
-                          ${t.visibility === "friends" ? "🔒 Privé" : "👥 Vrienden"}
-                        </button>
-                        <button type="button" class="emp-fit-btn" data-tpl-edit="${t.id}">
-                          ${lang === "en" ? "Edit" : "Bewerken"}
-                        </button>
-                        <button type="button" class="emp-fit-icon-danger" data-tpl-delete="${t.id}">
+                        <button type="button" class="emp-fit-icon-button emp-fit-icon-danger" data-tpl-delete="${escapeAttr(t.id)}"
+                          title="${lang === "en" ? "Delete" : "Verwijderen"}"
+                          aria-label="${lang === "en" ? "Delete" : "Verwijderen"}">
                           ✕
                         </button>
                       </div>

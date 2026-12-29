@@ -1531,6 +1531,10 @@ window.switchTab = function (tab) {
 
   const isFuel = (tab === "diary" || tab === "products" || tab === "fridge" || tab === "recipes");
   document.getElementById("fuelSubnav")?.classList.toggle("hidden", !isFuel);
+  if (!isFuel) {
+    document.getElementById("fuelRecipesTab")?.classList.add("hidden");
+    document.getElementById("fuelInventoryTab")?.classList.add("hidden");
+  }
 
   renderAllViews();
 
@@ -2251,12 +2255,11 @@ window.switchFuelSubtab = function (subtab) {
 
   document.querySelectorAll(".fuel-subtab-btn").forEach((btn) => {
     const isActive = btn.dataset.fuelSubtab === activeFuelSubtab;
-    btn.className = isActive
-      ? "fuel-subtab-btn py-1.5 rounded-xl text-xs font-extrabold transition bg-teal-600 text-white shadow-sm"
-      : "fuel-subtab-btn py-1.5 rounded-xl text-xs font-bold transition text-slate-600 hover:text-slate-900";
+    btn.className = `fuel-subtab-btn${isActive ? " is-active" : ""}`;
+    btn.setAttribute("aria-selected", String(isActive));
   });
 
-  // Alleen profiel-dropdown tonen op Diary
+  // Toon het macroprofiel alleen op Diary.
   const profWrap = document.getElementById("fuelHeaderProfileWrap");
   if (profWrap) profWrap.classList.toggle("hidden", activeFuelSubtab !== "diary");
 
@@ -2287,7 +2290,7 @@ function renderDiaryTab() {
   const macroProfiles = Array.isArray(userData?.macroProfiles) ? userData.macroProfiles : [];
   const mealSlots = Array.isArray(userData?.mealSlots) ? userData.mealSlots : [];
 
-  // Macroprofiel-dropdown in #fuelSubnav vullen
+  // Vul het macroprofiel in de dagelijkse macrokaart.
   const profSel = document.getElementById("activeProfileSelect");
   if (profSel && Array.isArray(macroProfiles)) {
     const activeProfileId = day?.profileId || "";
@@ -4224,10 +4227,11 @@ window.renderRecipesTab = function () {
   });
 
   const filterBarHtml = renderRecipeCategoryFilterBar();
+  const categoryFilterEl = document.getElementById("recipeCategoryFilterBar");
+  if (categoryFilterEl) categoryFilterEl.innerHTML = filterBarHtml;
 
   if (recipes.length === 0) {
     listEl.innerHTML = `
-      ${filterBarHtml}
       <div class="bg-white rounded-3xl p-6 text-center text-xs text-slate-400 border border-slate-100">
         Geen recepten gevonden voor deze filter.
       </div>`;
@@ -4277,7 +4281,7 @@ window.renderRecipesTab = function () {
     `;
   }).join("");
 
-  listEl.innerHTML = `${filterBarHtml}<div class="space-y-2.5">${cardsHtml}</div>`;
+  listEl.innerHTML = `<div class="space-y-2.5">${cardsHtml}</div>`;
 };
 
 function buildProductOptionsHtml(selectedId = "") {
@@ -5336,26 +5340,26 @@ window.renderInventoryTab = function () {
             </span>
           </div>
 
-          <div class="flex items-center gap-1.5 shrink-0 ml-auto">
-            <div class="inline-flex items-center rounded-xl border border-slate-200 bg-white overflow-hidden tabular-nums">
+          <div class="emp-stock-batch-actions flex items-center gap-1.5 shrink-0 ml-auto">
+            <div class="emp-stock-portion-stepper inline-flex items-center rounded-xl border border-slate-200 bg-white overflow-hidden tabular-nums">
               <button type="button" onclick="adjustStockBatchPortions('${batchIdEsc}', -1)"
                 title="1 portie verminderen"
-                class="w-8 h-8 text-slate-700 hover:bg-slate-50 font-bold">−</button>
+                class="emp-stock-stepper-btn text-slate-700 hover:bg-slate-50 font-bold">−</button>
               <span class="min-w-[2.5rem] text-center text-xs font-extrabold text-slate-900 px-1.5">
                 ${Number(b.portions)}
               </span>
               <button type="button" onclick="adjustStockBatchPortions('${batchIdEsc}', 1)"
                 title="1 portie toevoegen"
-                class="w-8 h-8 text-slate-700 hover:bg-slate-50 font-bold">+</button>
+                class="emp-stock-stepper-btn text-slate-700 hover:bg-slate-50 font-bold">+</button>
             </div>
             <button type="button" onclick="openEditStockBatchModal('${batchIdEsc}')"
               title="Batch bewerken"
-              class="w-9 h-9 rounded-xl border border-slate-200 text-slate-500 hover:text-teal-700 hover:border-teal-200 flex items-center justify-center">
+              class="emp-stock-batch-icon-btn rounded-xl border border-slate-200 text-slate-500 hover:text-teal-700 hover:border-teal-200 flex items-center justify-center">
               ✏️
             </button>
             <button type="button" onclick="deleteStockBatch('${batchIdEsc}')"
               title="Batch verwijderen"
-              class="w-9 h-9 rounded-xl border border-slate-200 text-slate-500 hover:text-rose-600 hover:border-rose-200 flex items-center justify-center">
+              class="emp-stock-batch-icon-btn rounded-xl border border-slate-200 text-slate-500 hover:text-rose-600 hover:border-rose-200 flex items-center justify-center">
               🗑️
             </button>
           </div>

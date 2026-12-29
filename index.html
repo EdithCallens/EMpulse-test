@@ -139,32 +139,35 @@
 <main class="max-w-3xl mx-auto px-4 pt-4 space-y-4">
 
 <!-- FUEL SUBTABS (2027) -->
-<section id="fuelSubnav"  class="hidden sticky top-[56px] sm:top-[60px] z-30 -mx-4 px-4 py-2.5 bg-slate-50/95 backdrop-blur border-b border-slate-200/80 space-y-2.5">
+<section id="fuelSubnav"  class="hidden sticky top-[56px] sm:top-[60px] z-30 -mx-4 px-4 py-2.5 bg-slate-50/95 backdrop-blur border-b border-slate-200/80 flex items-center justify-between gap-3">
     <div class="flex items-center justify-between gap-2">
       <div class="flex items-center gap-2 min-w-0">
         <span class="w-8 h-8 rounded-xl bg-teal-600 text-white flex items-center justify-center text-base shadow-sm shrink-0">🥗</span>
         <h1 class="text-lg font-black text-slate-900 tracking-tight">Fuel</h1>
       </div>
-
-      <div id="fuelHeaderProfileWrap" class="flex items-center gap-1.5 min-w-0">
-        <select id="activeProfileSelect" onchange="changeDayMacroProfile(this.value)"
-          class="max-w-[155px] sm:max-w-[210px] px-2.5 py-1.5 rounded-xl bg-white border border-slate-200 text-xs font-bold text-slate-800 truncate focus:outline-none focus:ring-2 focus:ring-teal-500">
-        </select>
-        <button type="button" onclick="openMacroProfilesModal()"
-          class="w-8 h-8 rounded-xl bg-white border border-slate-200 hover:bg-slate-50 flex items-center justify-center text-sm shrink-0"
-          title="Profiles & Schedule" aria-label="Profiles & Schedule">⚙️</button>
-      </div>
     </div>
 
-    <div class="grid grid-cols-4 gap-1 p-1 rounded-2xl bg-slate-100 border border-slate-200/70" role="tablist" aria-label="Fuel subtabs">
+    <div class="fuel-subtabs" role="tablist" aria-label="Fuel onderdelen">
       <button type="button" data-fuel-subtab="diary" onclick="switchFuelSubtab('diary')"
-        class="fuel-subtab-btn py-1.5 rounded-xl text-xs font-extrabold transition">Diary</button>
+        class="fuel-subtab-btn" role="tab" aria-selected="true" aria-label="Dagboek" title="Dagboek">
+        <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M5 4.5A2.5 2.5 0 0 1 7.5 2H20v18H7.5A2.5 2.5 0 0 1 5 17.5z"/><path d="M5 17.5A2.5 2.5 0 0 1 7.5 15H20M9 6h7M9 10h7"/></svg>
+        <span class="sr-only">Dagboek</span>
+      </button>
       <button type="button" data-fuel-subtab="products" onclick="switchFuelSubtab('products')"
-        class="fuel-subtab-btn py-1.5 rounded-xl text-xs font-extrabold transition">Producten</button>
+        class="fuel-subtab-btn" role="tab" aria-selected="false" aria-label="Producten" title="Producten">
+        <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="m12 3 9 4.5v9L12 21l-9-4.5v-9z"/><path d="m3.5 7.5 8.5 4 8.5-4M12 12v9M7.5 5.2l9 4.4"/></svg>
+        <span class="sr-only">Producten</span>
+      </button>
       <button type="button" data-fuel-subtab="recipes" onclick="switchFuelSubtab('recipes')"
-        class="fuel-subtab-btn py-1.5 rounded-xl text-xs font-extrabold transition">Receptenboek</button>
+        class="fuel-subtab-btn" role="tab" aria-selected="false" aria-label="Receptenboek" title="Receptenboek">
+        <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M4 5.5A2.5 2.5 0 0 1 6.5 3H20v17H6.5A2.5 2.5 0 0 1 4 17.5z"/><path d="M4 17.5A2.5 2.5 0 0 1 6.5 15H20M8 7h8M8 11h6"/></svg>
+        <span class="sr-only">Receptenboek</span>
+      </button>
       <button type="button" data-fuel-subtab="inventory" onclick="switchFuelSubtab('inventory')"
-        class="fuel-subtab-btn py-1.5 rounded-xl text-xs font-extrabold transition">Voorraad</button>
+        class="fuel-subtab-btn" role="tab" aria-selected="false" aria-label="Voorraad" title="Voorraad">
+        <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M3 7h18v13H3zM3 7l2-4h14l2 4M8 11h8M8 15h5"/></svg>
+        <span class="sr-only">Voorraad</span>
+      </button>
     </div>
   </section>
   
@@ -198,8 +201,18 @@
 
   <!-- Compacte kaart: Dagelijkse macro's (geen water, geen AI-scanner) -->
   <section class="bg-white rounded-3xl p-4 card-shadow border border-slate-100 space-y-3">
-    <div class="flex items-baseline justify-between gap-2">
-      <h2 id="lblDailyMacros" class="text-sm font-extrabold text-slate-900">Dagelijkse macro's</h2>
+    <div class="fuel-macro-header flex items-center justify-between gap-2">
+      <div class="fuel-macro-heading flex items-center gap-2 min-w-0">
+        <h2 id="lblDailyMacros" class="text-sm font-extrabold text-slate-900 shrink-0">Dagelijkse macro's</h2>
+        <div id="fuelHeaderProfileWrap" class="flex items-center gap-1.5 min-w-0">
+          <select id="activeProfileSelect" aria-label="Macroprofiel voor deze dag" onchange="changeDayMacroProfile(this.value)"
+            class="max-w-[155px] sm:max-w-[210px] px-2.5 py-1.5 rounded-xl bg-white border border-slate-200 text-xs font-bold text-slate-800 truncate focus:outline-none focus:ring-2 focus:ring-teal-500">
+          </select>
+          <button type="button" onclick="openMacroProfilesModal()"
+            class="w-8 h-8 rounded-xl bg-white border border-slate-200 hover:bg-slate-50 flex items-center justify-center text-sm shrink-0"
+            title="Profielen en weekplan" aria-label="Profielen en weekplan">⚙️</button>
+        </div>
+      </div>
       <div class="text-right tabular-nums">
         <span id="kcalConsumedText" class="text-sm font-black text-slate-900">0</span>
         <span id="kcalTargetText" class="text-xs font-semibold text-slate-400"> / 2000 kcal</span>
@@ -267,7 +280,8 @@
 
     <!-- TAB 2: PRODUCTS DATABASE (2027) -->
 <div id="tabProducts" class="hidden space-y-3">
-  <section class="bg-white rounded-3xl p-4 card-shadow border border-slate-100 space-y-3">
+      <div class="fuel-tab-sticky">
+      <section class="bg-white rounded-3xl p-4 card-shadow border border-slate-100 space-y-3">
     <div class="flex items-center gap-2">
       <input type="text" id="productDbSearch" oninput="renderProductsTab()"
         placeholder="Zoek product..."
@@ -291,8 +305,69 @@
       </select>
     </div>
   </section>
+  </div>
 
   <div id="productsDbList" class="space-y-2"></div>
+</div>
+
+<!-- Receptenboek tab -->
+<div id="fuelRecipesTab" class="hidden space-y-3">
+  <div class="fuel-tab-sticky">
+  <div class="flex items-center justify-between gap-2">
+    <input id="recipeSearchInput" type="search" oninput="renderRecipesTab()" placeholder="Zoek op recept..."
+      class="w-full px-3.5 py-2 rounded-2xl bg-white border border-slate-200 text-sm focus:outline-none focus:ring-2 focus:ring-teal-500" />
+    <button type="button" onclick="openRecipeEditorModal()"
+      class="px-3.5 py-2 rounded-2xl bg-teal-600 text-white text-xs font-extrabold shrink-0">
+      + Recept
+    </button>
+  </div>
+  <div id="recipeCategoryFilterBar"></div>
+  </div>
+  <div id="recipesList" class="space-y-2.5"></div>
+</div>
+
+<!-- Voorraad tab -->
+<div id="fuelInventoryTab" class="hidden space-y-3">
+  <div class="fuel-tab-sticky">
+  <div class="flex items-center justify-between gap-2">
+    <h2 class="text-base font-extrabold text-slate-900">Mijn voorraad</h2>
+    <div class="flex items-center gap-1.5">
+      <button type="button" onclick="openAddStockModal()" aria-label="Voorraad toevoegen"
+        class="w-9 h-9 rounded-xl bg-white border border-slate-200 text-slate-700 font-bold flex items-center justify-center hover:bg-slate-50">
+        +
+      </button>
+      <button type="button" onclick="toggleInventorySearch()" aria-label="Zoeken in voorraad"
+        class="w-9 h-9 rounded-xl bg-white border border-slate-200 text-slate-700 flex items-center justify-center hover:bg-slate-50">
+        🔍
+      </button>
+    </div>
+  </div>
+
+  <div id="inventorySearchWrap" class="hidden">
+    <input id="inventorySearchInput" type="search" oninput="renderInventoryTab()"
+      placeholder="Zoek op gerecht of locatie..."
+      class="w-full px-3.5 py-2 rounded-2xl bg-white border border-slate-200 text-sm focus:outline-none focus:ring-2 focus:ring-teal-500" />
+  </div>
+  <div class="flex items-center gap-1.5 overflow-x-auto pb-0.5">
+    <button type="button" data-stock-loc="fridge" onclick="setStockLocationFilter('fridge')"
+      class="stock-loc-pill px-3.5 py-1.5 rounded-full text-xs font-bold bg-slate-100 text-slate-600 shrink-0">
+      Koelkast
+    </button>
+    <button type="button" data-stock-loc="freezer" onclick="setStockLocationFilter('freezer')"
+      class="stock-loc-pill px-3.5 py-1.5 rounded-full text-xs font-bold bg-slate-100 text-slate-600 shrink-0">
+      Diepvries
+    </button>
+    <button type="button" data-stock-loc="pantry" onclick="setStockLocationFilter('pantry')"
+      class="stock-loc-pill px-3.5 py-1.5 rounded-full text-xs font-bold bg-slate-100 text-slate-600 shrink-0">
+      Pantry
+    </button>
+    <button type="button" data-stock-loc="all" onclick="setStockLocationFilter('all')"
+      class="stock-loc-pill px-3.5 py-1.5 rounded-full text-xs font-extrabold bg-teal-600 text-white shrink-0">
+      Alles
+    </button>
+  </div>
+  </div>
+  <div id="stockBatchesList" class="space-y-2.5"></div>
 </div>
 
  <!-- TAB 5: BODY -->
@@ -532,15 +607,24 @@
       </span>
       <h1 class="emp-fit-title" data-i18n="fitTitle">Fitness</h1>
     </div>
-  </div>
 
-  <!-- Gesegmenteerde subtabs: Loggen · Schema's · Oefeningen · PR's · Historiek -->
-  <div class="emp-fit-subtabs" role="tablist" aria-label="Fitness secties">
-    <button type="button" class="emp-fit-subtab is-active" data-fit-tab="log" role="tab" aria-selected="true" data-i18n="fitTabLog">Loggen</button>
-    <button type="button" class="emp-fit-subtab" data-fit-tab="templates" role="tab" aria-selected="false" data-i18n="fitTabTemplates">Schema's</button>
-    <button type="button" class="emp-fit-subtab" data-fit-tab="exercises" role="tab" aria-selected="false" data-i18n="fitTabExercises">Oefeningen</button>
-    <button type="button" class="emp-fit-subtab" data-fit-tab="prs" role="tab" aria-selected="false" data-i18n="fitTabPrs">PR's</button>
-    <button type="button" class="emp-fit-subtab" data-fit-tab="history" role="tab" aria-selected="false" data-i18n="fitTabHistory">Historiek</button>
+    <div class="emp-fit-subtabs" role="tablist" aria-label="Fitness secties">
+      <button type="button" class="emp-fit-subtab is-active" data-fit-tab="log" role="tab" aria-selected="true" aria-label="Loggen" title="Loggen">
+        <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M8 4H5v17h14V4h-3M9 3h6v4H9zM8 12h8M8 16h8"/></svg><span class="sr-only" data-i18n="fitTabLog">Loggen</span>
+      </button>
+      <button type="button" class="emp-fit-subtab" data-fit-tab="templates" role="tab" aria-selected="false" aria-label="Schema's" title="Schema's">
+        <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><rect x="3" y="4" width="18" height="17" rx="2"/><path d="M16 2v4M8 2v4M3 9h18M8 13h3M8 17h6"/></svg><span class="sr-only" data-i18n="fitTabTemplates">Schema's</span>
+      </button>
+      <button type="button" class="emp-fit-subtab" data-fit-tab="exercises" role="tab" aria-selected="false" aria-label="Oefeningen" title="Oefeningen">
+        <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M6.5 6.5v11M17.5 6.5v11M4 9v6M20 9v6M6.5 12h11"/></svg><span class="sr-only" data-i18n="fitTabExercises">Oefeningen</span>
+      </button>
+      <button type="button" class="emp-fit-subtab" data-fit-tab="prs" role="tab" aria-selected="false" aria-label="Persoonlijke records" title="Persoonlijke records">
+        <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M8 21h8M12 17v4M7 4H4v2a5 5 0 0 0 5 5M17 4h3v2a5 5 0 0 1-5 5M7 3h10v7a5 5 0 0 1-10 0z"/></svg><span class="sr-only" data-i18n="fitTabPrs">PR's</span>
+      </button>
+      <button type="button" class="emp-fit-subtab" data-fit-tab="history" role="tab" aria-selected="false" aria-label="Historiek" title="Historiek">
+        <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><circle cx="12" cy="12" r="9"/><path d="M12 7v5l3 2M4 4v4h4"/></svg><span class="sr-only" data-i18n="fitTabHistory">Historiek</span>
+      </button>
+    </div>
   </div>
 
   <!-- Subtab 1: Loggen -->
@@ -810,61 +894,6 @@
       </div>
     </form>
   </div>
-</div>
-<!-- Receptenboek tab -->
-<div id="fuelRecipesTab" class="space-y-3">
-  <div class="flex items-center justify-between gap-2">
-    <input id="recipeSearchInput" type="search" oninput="renderRecipesTab()" placeholder="Zoek op recept..."
-      class="w-full px-3.5 py-2 rounded-2xl bg-white border border-slate-200 text-sm focus:outline-none focus:ring-2 focus:ring-teal-500" />
-    <button type="button" onclick="openRecipeEditorModal()"
-      class="px-3.5 py-2 rounded-2xl bg-teal-600 text-white text-xs font-extrabold shrink-0">
-      + Recept
-    </button>
-  </div>
-  <div id="recipesList" class="space-y-2.5"></div>
-</div>
-
-<!-- Voorraad tab -->
-<div id="fuelInventoryTab" class="hidden space-y-3">
-  <div class="flex items-center justify-between gap-2">
-    <h2 class="text-base font-extrabold text-slate-900">Mijn voorraad</h2>
-    <div class="flex items-center gap-1.5">
-      <button type="button" onclick="openAddStockModal()" aria-label="Voorraad toevoegen"
-        class="w-9 h-9 rounded-xl bg-white border border-slate-200 text-slate-700 font-bold flex items-center justify-center hover:bg-slate-50">
-        +
-      </button>
-      <button type="button" onclick="toggleInventorySearch()" aria-label="Zoeken in voorraad"
-        class="w-9 h-9 rounded-xl bg-white border border-slate-200 text-slate-700 flex items-center justify-center hover:bg-slate-50">
-        🔍
-      </button>
-    </div>
-  </div>
-
-  <div id="inventorySearchWrap" class="hidden">
-    <input id="inventorySearchInput" type="search" oninput="renderInventoryTab()"
-      placeholder="Zoek op gerecht of locatie..."
-      class="w-full px-3.5 py-2 rounded-2xl bg-white border border-slate-200 text-sm focus:outline-none focus:ring-2 focus:ring-teal-500" />
-  </div>
-
- <div class="flex items-center gap-1.5 overflow-x-auto pb-0.5">
-    <button type="button" data-stock-loc="fridge" onclick="setStockLocationFilter('fridge')"
-      class="stock-loc-pill px-3.5 py-1.5 rounded-full text-xs font-bold bg-slate-100 text-slate-600 shrink-0">
-      Koelkast
-    </button>
-    <button type="button" data-stock-loc="freezer" onclick="setStockLocationFilter('freezer')"
-      class="stock-loc-pill px-3.5 py-1.5 rounded-full text-xs font-bold bg-slate-100 text-slate-600 shrink-0">
-      Diepvries
-    </button>
-    <button type="button" data-stock-loc="pantry" onclick="setStockLocationFilter('pantry')"
-      class="stock-loc-pill px-3.5 py-1.5 rounded-full text-xs font-bold bg-slate-100 text-slate-600 shrink-0">
-      Pantry
-    </button>
-    <button type="button" data-stock-loc="all" onclick="setStockLocationFilter('all')"
-      class="stock-loc-pill px-3.5 py-1.5 rounded-full text-xs font-extrabold bg-teal-600 text-white shrink-0">
-      Alles
-    </button>
-  </div>
-  <div id="stockBatchesList" class="space-y-2.5"></div>
 </div>
 <!-- Modal: Voorraad naar Diary -->
 <div id="consumeStockModal" class="hidden fixed inset-0 z-50 bg-slate-900/40 backdrop-blur-sm flex items-end sm:items-center justify-center p-0 sm:p-4">
