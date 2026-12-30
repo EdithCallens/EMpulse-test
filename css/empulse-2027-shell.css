@@ -5514,6 +5514,23 @@ body.emp-v2027-shell-active {
   border-radius: 18px;
 }
 
+#tabDiary .meal-slot-title-row {
+  display: flex;
+  flex: 1 1 auto;
+  min-width: 0;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 4px 8px;
+}
+
+#tabDiary .meal-slot-totals {
+  color: #64748b;
+  font-size: 10px;
+  font-weight: 600;
+  line-height: 1.25;
+  font-variant-numeric: tabular-nums;
+}
+
 .fuel-tab-sticky {
   padding: 5px 0;
 }

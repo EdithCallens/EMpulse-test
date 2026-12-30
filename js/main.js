@@ -2494,6 +2494,23 @@ function renderDiaryTab() {
 
   container.innerHTML = mealSlots.map((slotName, idx) => {
     const items = Array.isArray(mealsMap[String(idx)]) ? mealsMap[String(idx)] : [];
+    const mealTotals = items.reduce((totals, item) => {
+      ["kcal", "protein", "carbs", "fat", "fiber"].forEach((key) => {
+        const value = Number(item?.[key] || 0);
+        if (Number.isFinite(value)) totals[key] += value;
+      });
+      return totals;
+    }, { kcal: 0, protein: 0, carbs: 0, fat: 0, fiber: 0 });
+    const mealTotalsDescription = [
+      `${fmtInt(mealTotals.kcal)} kcal`,
+      `${fmtInt(mealTotals.protein)} g ${t.protein || "eiwit"}`,
+      `${fmtInt(mealTotals.carbs)} g ${t.carbs || "koolhydraten"}`,
+      `${fmtInt(mealTotals.fat)} g ${t.fat || "vet"}`,
+      `${fmtInt(mealTotals.fiber)} g ${t.fiber || "vezels"}`
+    ].join(", ");
+    const mealTotalsHtml = items.length
+      ? `<span class="meal-slot-totals" title="${escapeHtml(mealTotalsDescription)}" aria-label="${escapeHtml(mealTotalsDescription)}">${FUEL_ICONS.kcal} ${fmtInt(mealTotals.kcal)} kcal · ${FUEL_ICONS.protein} ${fmtInt(mealTotals.protein)}g · ${FUEL_ICONS.carbs} ${fmtInt(mealTotals.carbs)}g · ${FUEL_ICONS.fat} ${fmtInt(mealTotals.fat)}g · ${FUEL_ICONS.fiber} ${fmtInt(mealTotals.fiber)}g</span>`
+      : "";
 
     const itemsHtml = items.length === 0
       ? `<p class="text-xs text-slate-400 italic py-2 border-t border-slate-100">${escapeHtml(t.emptySlot || "Nog niets gepland")}</p>`
@@ -2551,7 +2568,10 @@ function renderDiaryTab() {
     return `
       <section class="bg-white rounded-3xl p-4 card-shadow border border-slate-100">
         <div class="flex items-center justify-between gap-2 mb-2">
-          <h3 class="font-extrabold text-slate-900 text-sm">${escapeHtml(String(slotName || ""))}</h3>
+          <div class="meal-slot-title-row">
+            <h3 class="font-extrabold text-slate-900 text-sm">${escapeHtml(String(slotName || ""))}</h3>
+            ${mealTotalsHtml}
+          </div>
           <div class="flex items-center gap-1.5 shrink-0">
             <button type="button" onclick="saveMealSlotAsFavorite(${idx})"
               class="w-7 h-7 rounded-lg border border-slate-200 hover:bg-amber-50 hover:border-amber-200 text-slate-500 hover:text-amber-600 flex items-center justify-center text-xs transition"
