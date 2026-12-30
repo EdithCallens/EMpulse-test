@@ -89,8 +89,10 @@ let context = null;
 let ownerKey = null;
 let factsState = createDefaultState();
 let loadGeneration = 0;
+let loading = false;
 let activeView = "home";
 let selectedPeriod = "quarter";
+let configuredDefaultPeriod = null;
 let selectedMetric = "waist";
 let calendarMonth = "";
 let selectedFactDate = "";
@@ -289,6 +291,7 @@ async function migrateLegacyData(uid) {
 }
 
 async function loadRemoteState(uid, generation) {
+  loading = true;
   try {
     const [settingsSnap, goalSnap, logsSnap, photosSnap, migrationSnap] = await Promise.all([
       getDoc(doc(db, "users", uid, "settings", "facts")),
@@ -324,7 +327,11 @@ async function loadRemoteState(uid, generation) {
     saveCache();
     context?.showToast?.(text("Facts kon niet volledig laden of migreren; lokale gegevens worden getoond.", "Facts could not fully load or migrate; showing local data."), "bg-amber-600");
   } finally {
-    if (generation === loadGeneration) renderFactsPage(context);
+    if (generation === loadGeneration) {
+      loading = false;
+      renderFactsPage(context);
+      window.dispatchEvent(new CustomEvent("empulse:pulse-data-updated"));
+    }
   }
 }
 
@@ -338,6 +345,7 @@ function ensureOwnerState() {
   factsState = normalizeState(cached || legacy);
   loadGeneration += 1;
   const generation = loadGeneration;
+  loading = Boolean(uid);
   if (uid) void loadRemoteState(uid, generation);
   else saveCache();
 }
@@ -386,7 +394,42 @@ async function saveDocument(kind, id, data) {
   }
 }
 
+window.addEventListener("empulse:weight-goal-changed", (event) => {
+  const detail = event.detail || {};
+  if (detail.userId !== ownerId() || ownerKey !== (detail.userId || "local")) return;
+  factsState.weightGoal = {
+    activeGoal: detail.activeGoal || null,
+    goalHistory: Array.isArray(detail.goalHistory) ? detail.goalHistory : []
+  };
+  saveCache();
+  const root = document.getElementById("empFactsView");
+  if (root && !root.classList.contains("hidden")) renderFactsPage(context);
+});
+
+window.addEventListener("empulse:facts-weight-reading-changed", (event) => {
+  const detail = event.detail || {};
+  if (detail.userId !== ownerId()) return;
+  const record = factsState.logs[detail.date] || {};
+  if (detail.value == null) {
+    if (record.weightKg == null) return;
+    const updated = { ...record };
+    delete updated.weightKg;
+    if (Object.keys(updated).length) factsState.logs[detail.date] = updated;
+    else delete factsState.logs[detail.date];
+    saveCache();
+    const root = document.getElementById("empFactsView");
+    if (root && !root.classList.contains("hidden")) renderFactsPage(context);
+    return;
+  }
+  if (Number(record.weightKg) === Number(detail.value)) return;
+  factsState.logs[detail.date] = { ...record, weightKg: Number(detail.value) };
+  saveCache();
+  const root = document.getElementById("empFactsView");
+  if (root && !root.classList.contains("hidden")) renderFactsPage(context);
+});
+
 async function saveLog(date, record) {
+  const previousWeight = factsState.logs[date]?.weightKg;
   const clean = cleanLog(record);
   if (hasLogValues(clean)) {
     factsState.logs[date] = clean;
@@ -403,6 +446,16 @@ async function saveLog(date, record) {
     else photo.waistCm = clean.measurements.waist;
     await savePhoto(date);
   }
+  if (clean.weightKg != null) {
+    window.dispatchEvent(new CustomEvent("empulse:facts-weight-reading-changed", {
+      detail: { userId: ownerId(), date, value: clean.weightKg }
+    }));
+  } else if (previousWeight != null) {
+    window.dispatchEvent(new CustomEvent("empulse:facts-weight-reading-changed", {
+      detail: { userId: ownerId(), date, value: null }
+    }));
+  }
+  window.dispatchEvent(new CustomEvent("empulse:pulse-data-updated"));
 }
 
 async function saveSettings() {
@@ -412,6 +465,13 @@ async function saveSettings() {
 
 async function saveGoal() {
   await saveDocument("goals", "weight", factsState.weightGoal);
+  window.dispatchEvent(new CustomEvent("empulse:weight-goal-changed", {
+    detail: {
+      userId: ownerId(),
+      activeGoal: factsState.weightGoal.activeGoal,
+      goalHistory: factsState.weightGoal.goalHistory
+    }
+  }));
 }
 
 async function savePhoto(date) {
@@ -755,6 +815,17 @@ function latestWeight() {
   return entry ? { date: entry, value: Number(factsState.logs[entry].weightKg) } : null;
 }
 
+window.getFactsPulseSummary = () => {
+  context = context || window.getAppContext?.() || null;
+  if (!context) return { value: "–", detail: "", loading: true };
+  ensureOwnerState();
+  if (loading) return { value: "–", detail: "", loading: true };
+  const latest = latestWeight();
+  return latest
+    ? { value: `${fmtNumber(latest.value)} kg`, detail: `${text("Laatste weging", "Latest weigh-in")} · ${dateLabel(latest.date)}` }
+    : { value: "–", detail: text("Nog geen meting · Tik om toe te voegen", "No measurement · Tap to add") };
+};
+
 function previousWeight() {
   const entries = allLogDates().filter((date) => factsState.logs[date].weightKg != null);
   const date = entries.at(-2);
@@ -1001,6 +1072,11 @@ function render() {
 
 export function renderFactsPage(nextContext) {
   if (nextContext) context = nextContext;
+  const preferredPeriod = context?.userData?.defaultChartPeriod || null;
+  if (preferredPeriod !== configuredDefaultPeriod) {
+    selectedPeriod = ["month", "quarter", "year"].includes(preferredPeriod) ? preferredPeriod : "quarter";
+    configuredDefaultPeriod = preferredPeriod;
+  }
   const root = document.getElementById("empFactsView");
   if (!root || root.classList.contains("hidden") || !context) return;
   if (context.date && context.date !== lastSelectedDate) {
@@ -1012,6 +1088,20 @@ export function renderFactsPage(nextContext) {
   ensureOwnerState();
   render();
 }
+
+window.openFactsSettings = () => {
+  activeView = "home";
+  settingsOpen = true;
+  renderFactsPage(context);
+};
+
+window.openFactsHome = () => {
+  activeView = "home";
+  settingsOpen = false;
+  goalOpen = false;
+  dayOpen = false;
+  window.renderFactsPage?.();
+};
 
 function showHomeDay(date) {
   selectedFactDate = date;

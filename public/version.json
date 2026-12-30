@@ -8,6 +8,7 @@
     "serverAiScanner": false,
     "factsWeightSync": false,
     "friendsChallenges": true,
+    "showFriendsFeed": false,
     "adminModule": false
   }
 }

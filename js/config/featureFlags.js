@@ -3,6 +3,7 @@ export const DEFAULT_FEATURE_FLAGS = {
   serverAiScanner: false,
   factsWeightSync: false,
   friendsChallenges: true,
+  showFriendsFeed: false,
   adminModule: false
 };
 

@@ -191,13 +191,44 @@ function saveWorkoutRecord(workoutPayload, editingId = null) {
 
   saveJson(STORAGE_KEY_WORKOUTS, nextList);
   window.onEmpFitnessWorkoutsChanged?.(nextList);
+  window.dispatchEvent(new CustomEvent("empulse:pulse-data-updated"));
 
+  let syncedPrs = [];
   try {
-    syncStrengthPrsFromWorkouts?.(nextList);
+    syncedPrs = syncStrengthPrsFromWorkouts?.(nextList) || [];
     evaluateWorkoutAgainstSportGoals?.(savedRecord);
   } catch (err) {
     console.warn("[fitness] PR/goal sync after save failed:", err);
   }
+
+  const workoutDate = String(savedRecord.date || savedRecord.completedAt || savedRecord.createdAt || "").slice(0, 10);
+  const durationMin = Number(savedRecord.durationMin || savedRecord.details?.durationMin) || 0;
+  const distanceKm = Number(savedRecord.distanceKm || savedRecord.details?.distanceKm) || 0;
+  const exerciseCount = getWorkoutExercises(savedRecord).length;
+  const workoutTitle = savedRecord.title || savedRecord.sportName || getSportLabel(savedRecord.sportType, getLang()) || (getLang() === "en" ? "Workout" : "Training");
+  window.publishFriendFeed?.({
+    sourceId: savedRecord.id,
+    type: "workout",
+    visibility: savedRecord.visibility,
+    title: workoutTitle,
+    summary: [durationMin ? `${durationMin} min` : "", distanceKm ? `${distanceKm} km` : "", exerciseCount ? `${exerciseCount} ${getLang() === "en" ? "exercises" : "oefeningen"}` : ""].filter(Boolean).join(" · "),
+    date: workoutDate,
+    durationMin,
+    distanceKm,
+    sportType: savedRecord.sportType,
+    exerciseCount
+  });
+  syncedPrs
+    .filter((pr) => pr.source === "workout" && String(pr.bestDate || "").slice(0, 10) === workoutDate)
+    .forEach((pr) => window.publishFriendFeed?.({
+      sourceId: `${savedRecord.id}_${pr.id}`,
+      type: "pr",
+      visibility: savedRecord.visibility,
+      title: `${getLang() === "en" ? "New PR" : "Nieuw PR"} · ${pr.exerciseName}`,
+      summary: `${Number(pr.bestWeightKg) || 0} kg × ${Number(pr.bestRepsAtWeight) || 0}`,
+      date: workoutDate,
+      category: pr.exerciseName
+    }));
 
   return { nextList, savedRecord };
 }
@@ -697,6 +728,9 @@ function renderExercisesPanel() {
           <span class="emp-fit-tpl-meta">
             ${isAdmin ? "🛡️ Admin" : "👤"} · ${filtered.length} ${lang === "en" ? "exercises" : "oefeningen"}
           </span>
+          <button type="button" class="emp-fit-icon-button emp-fit-btn--primary" data-ex-open-add="1"
+            title="${lang === "en" ? "Add exercise" : "Oefening toevoegen"}"
+            aria-label="${lang === "en" ? "Add exercise" : "Oefening toevoegen"}">+</button>
         </div>
       </div>
 
@@ -718,23 +752,6 @@ function renderExercisesPanel() {
           <button type="button" class="emp-fit-icon-button ${exerciseBaseOnly ? "is-active" : ""}" data-ex-toggle-base-filter="1"
             title="Shared list" aria-label="Shared list" aria-pressed="${exerciseBaseOnly}">
             ${renderSharedListIconSvg()}
-          </button>
-        </div>
-
-        <div class="emp-fit-exercise-add-grid">
-          <input type="text" class="emp-fit-input" id="empFitNewExName"
-            placeholder="${lang === "en" ? "New exercise name..." : "Nieuwe oefening..."}" />
-          <select class="emp-fit-input" id="empFitNewExMuscle">
-            ${MUSCLE_GROUPS.map(
-              (m) => `<option value="${m.code}">${escapeHtml(lang === "en" ? m.en : m.nl)}</option>`
-            ).join("")}
-          </select>
-          <input type="text" class="emp-fit-input" id="empFitNewExEquip"
-            placeholder="${lang === "en" ? "barbell / cable" : "halter / kabel"}" />
-          <button type="button" class="emp-fit-icon-button emp-fit-btn--primary" data-ex-add="1"
-            title="${lang === "en" ? "Add exercise" : "Oefening toevoegen"}"
-            aria-label="${lang === "en" ? "Add exercise" : "Oefening toevoegen"}">
-            +
           </button>
         </div>
       </div>
@@ -792,6 +809,7 @@ function renderExercisesPanel() {
               </div>`
         }
       </div>
+      ${renderExerciseCatalogModal(lang)}
     `;
 
     bindExerciseCatalogEvents(panel);
@@ -801,9 +819,52 @@ function renderExercisesPanel() {
   }
 }
 
+function renderExerciseCatalogModal(lang) {
+  if (!modalState || modalState.type !== "exercise-catalog-editor") return "";
+  return `
+    <div class="emp-fit-modal-backdrop" data-close-exercise-editor="1">
+      <div class="emp-fit-modal">
+        <div class="emp-fit-row-head">
+          <strong>${lang === "en" ? "Add exercise" : "Oefening toevoegen"}</strong>
+          <button type="button" class="emp-fit-btn" data-close-exercise-editor="1"
+            aria-label="${lang === "en" ? "Close" : "Sluiten"}">✕</button>
+        </div>
+        <label class="emp-fit-modal-field">
+          ${lang === "en" ? "Name" : "Naam"}
+          <input type="text" class="emp-fit-input" id="empFitNewExName"
+            placeholder="${lang === "en" ? "Exercise name" : "Naam van de oefening"}" />
+        </label>
+        <label class="emp-fit-modal-field">
+          ${lang === "en" ? "Muscle group" : "Spiergroep"}
+          <select class="emp-fit-input" id="empFitNewExMuscle">
+            ${MUSCLE_GROUPS.map(
+              (m) => `<option value="${m.code}">${escapeHtml(lang === "en" ? m.en : m.nl)}</option>`
+            ).join("")}
+          </select>
+        </label>
+        <label class="emp-fit-modal-field">
+          ${lang === "en" ? "Equipment" : "Materiaal"}
+          <input type="text" class="emp-fit-input" id="empFitNewExEquip"
+            placeholder="${lang === "en" ? "Barbell / cable" : "Halter / kabel"}" />
+        </label>
+        <div class="emp-fit-tpl-actions">
+          <button type="button" class="emp-fit-btn" data-close-exercise-editor="1">
+            ${lang === "en" ? "Cancel" : "Annuleren"}
+          </button>
+          <button type="button" class="emp-fit-btn emp-fit-btn--primary" data-ex-add="1">
+            ${lang === "en" ? "Add" : "Toevoegen"}
+          </button>
+        </div>
+      </div>
+    </div>
+  `;
+}
+
 function bindExerciseCatalogEvents(panel) {
   panel.querySelector("#empFitExSearch")?.addEventListener("input", (e) => {
     exerciseSearch = e.target.value;
+  });
+  panel.querySelector("#empFitExSearch")?.addEventListener("change", () => {
     renderExercisesPanel();
   });
 
@@ -817,10 +878,19 @@ function bindExerciseCatalogEvents(panel) {
     renderExercisesPanel();
   });
 
+  panel.querySelector("[data-ex-open-add]")?.addEventListener("click", () => {
+    modalState = { type: "exercise-catalog-editor" };
+    renderExercisesPanel();
+    panel.querySelector("#empFitNewExName")?.focus();
+  });
+
   panel.querySelector("[data-ex-add]")?.addEventListener("click", () => {
     const nameInput = panel.querySelector("#empFitNewExName");
     const name = nameInput?.value.trim();
-    if (!name) return;
+    if (!name) {
+      nameInput?.focus();
+      return;
+    }
 
     const primary = panel.querySelector("#empFitNewExMuscle")?.value || "core";
     const equipment = panel.querySelector("#empFitNewExEquip")?.value.trim() || "custom";
@@ -840,7 +910,17 @@ function bindExerciseCatalogEvents(panel) {
     };
 
     saveExerciseCatalog([newExercise, ...catalog]);
+    modalState = null;
     renderExercisesPanel();
+  });
+
+  panel.querySelectorAll("[data-close-exercise-editor]").forEach((button) => {
+    button.addEventListener("click", (event) => {
+      if (event.target !== button || button.dataset.closeExerciseEditor !== "1") return;
+      if (button.classList.contains("emp-fit-modal-backdrop") && event.target !== button) return;
+      modalState = null;
+      renderExercisesPanel();
+    });
   });
 
   panel.querySelectorAll("[data-ex-toggle-base]").forEach((btn) => {
@@ -876,6 +956,67 @@ function saveTemplates(list) {
   saveJson(STORAGE_KEY_TEMPLATES, list);
   window.onEmpFitnessTemplatesChanged?.(list);
 }
+
+function publishRoutine(template) {
+  if (!template?.id) return;
+  window.publishFriendFeed?.({
+    sourceId: template.id,
+    type: "routine",
+    visibility: template.visibility,
+    title: template.title,
+    summary: getSportLabel(template.sportType, getLang()) || template.sportType || "",
+    sportType: template.sportType,
+    routineData: {
+      title: template.title,
+      sportType: template.sportType,
+      exercises: Array.isArray(template.exercises) ? template.exercises : [],
+      segments: Array.isArray(template.segments) ? template.segments : []
+    }
+  });
+}
+
+window.getFitnessPulseSummary = (date = getSelectedFitnessDate()) => {
+  const workouts = loadJson(STORAGE_KEY_WORKOUTS, []);
+  const allWorkouts = Array.isArray(workouts) ? workouts : [];
+  const workoutDate = (workout) => String(workout?.date || workout?.completedAt || workout?.createdAt || "").slice(0, 10);
+  const workout = [...allWorkouts].sort((a, b) => {
+    const dateOrder = workoutDate(b).localeCompare(workoutDate(a));
+    return dateOrder || String(b?.createdAt || "").localeCompare(String(a?.createdAt || ""));
+  })[0];
+  const dayWorkouts = getWorkoutsForDate(date);
+  if (!workout) {
+    return {
+      value: "–",
+      detail: getLang() === "en" ? "No workout yet · Tap to log" : "Nog geen workout · Tik om te loggen",
+      icon: "🏋️",
+      workoutCount: dayWorkouts.length
+    };
+  }
+  const durationMin = Number(workout.durationMin || workout.details?.durationMin) || 0;
+  const title = workout.title || workout.sportName || getSportLabel(workout.sportType, getLang()) || (getLang() === "en" ? "Workout" : "Training");
+  return {
+    value: durationMin ? `${durationMin} min` : title,
+    detail: getLang() === "en" ? "Latest workout" : "Laatste workout",
+    icon: getWorkoutSportIcon(workout),
+    workoutCount: dayWorkouts.length,
+    title
+  };
+};
+
+window.duplicateSharedFitnessRoutine = async (routine) => {
+  const title = String(routine?.title || "").trim();
+  if (!title) throw new Error(getLang() === "en" ? "Routine has no name." : "Schema heeft geen naam.");
+  const duplicate = {
+    ...routine,
+    id: `tpl-shared-${globalThis.crypto?.randomUUID?.() || Date.now()}`,
+    title,
+    isPinned: false,
+    visibility: "private",
+    source: "friend"
+  };
+  saveTemplates([duplicate, ...getTemplates()]);
+  if (fitnessInitialized && activeSubtab === "templates") renderTemplatesPanel();
+};
 
 const COMMON_EXERCISES = [
   "Deadlift",
@@ -936,7 +1077,7 @@ function createEmptyWorkout(sportType = "weight_training", template = null) {
       date: getSelectedDate(),
       startTime,
       startedAt: now.getTime(),
-      visibility: template.visibility || "private",
+      visibility: template.visibility || window.getDefaultVisibility?.() || "private",
       notes: "",
       rpe: 3,
       exercises: Array.isArray(template.exercises)
@@ -972,7 +1113,7 @@ function createEmptyWorkout(sportType = "weight_training", template = null) {
     date: getSelectedDate(),
     startTime,
     startedAt: now.getTime(),
-    visibility: "private",
+    visibility: window.getDefaultVisibility?.() || "private",
     notes: "",
     rpe: 3,
     exercises: pinnedExercises,
@@ -1224,6 +1365,8 @@ window.renderHistoryPanel = renderHistoryPanel;
 function bindHistoryEvents(panel) {
   panel.querySelector("#empFitHistorySearch")?.addEventListener("input", (e) => {
     historyState.search = e.target.value;
+  });
+  panel.querySelector("#empFitHistorySearch")?.addEventListener("change", () => {
     renderHistoryPanel();
   });
 
@@ -1536,6 +1679,7 @@ function deleteLoggedWorkout(workoutId) {
 
   saveJson(STORAGE_KEY_WORKOUTS, next);
   window.onEmpFitnessWorkoutsChanged?.(next);
+  window.dispatchEvent(new CustomEvent("empulse:pulse-data-updated"));
 
   if (activeWorkout?.editingWorkoutId === workoutId) {
     delete activeWorkout.editingWorkoutId;
@@ -1590,7 +1734,6 @@ function renderStrengthEditor(prMap, totalVolumeKg, lang) {
             <div class="emp-fit-exercise-head">
               <strong>${escapeHtml(ex.name || (lang === "en" ? "Exercise" : "Oefening"))}</strong>
               <div class="emp-fit-actions-inline">
-                ${ex.supersetGroup ? `<span style="font-size:12px;color:#64748b;">SS ${escapeHtml(ex.supersetGroup)}</span>` : ""}
 <button
   type="button"
   class="emp-fit-btn ${isPinned ? "is-active" : ""}"
@@ -1656,7 +1799,6 @@ function renderStrengthEditor(prMap, totalVolumeKg, lang) {
 
     <div class="emp-fit-actions-inline" style="margin-top:12px;">
       <button type="button" class="emp-fit-btn" data-fit-action="open-exercise-picker">+ Oefening toevoegen</button>
-      <button type="button" class="emp-fit-btn" data-fit-action="add-superset">+ Superserie</button>
       <span style="margin-left:auto;font-size:12px;color:#475569;">Volume: <strong>${totalVolumeKg} kg</strong></span>
     </div>
   `;
@@ -1900,7 +2042,6 @@ function bindLogEvents(panel) {
       const set = ex?.sets?.[Number(inp.dataset.set)];
       if (!set) return;
       set[inp.dataset.setField] = e.target.value;
-      renderLogPanel();
     });
   });
 
@@ -1963,15 +2104,6 @@ function bindLogEvents(panel) {
         renderLogPanel();
       } else if (act === "open-exercise-picker") {
         modalState = { type: "exercise" };
-        renderLogPanel();
-      } else if (act === "add-superset") {
-        const nextGroup = String.fromCharCode(65 + (activeWorkout.exercises?.length || 0));
-        activeWorkout.exercises.push({
-          id: `ex-${Date.now()}`,
-          name: "Cable Curl",
-          supersetGroup: nextGroup,
-          sets: [{ weightKg: "", reps: "", setType: "working", completed: false }]
-        });
         renderLogPanel();
       } else if (act === "add-segment") {
         activeWorkout.segments.push({ type: "run", durationMin: 5, speedKmh: 8, inclinePct: 1 });
@@ -2128,6 +2260,7 @@ function bindLogEvents(panel) {
 
     saveJson(STORAGE_KEY_WORKOUTS, nextWorkouts);
     window.onEmpFitnessWorkoutsChanged?.(nextWorkouts);
+    window.dispatchEvent(new CustomEvent("empulse:pulse-data-updated"));
 
     try {
       syncStrengthPrsFromWorkouts?.(nextWorkouts);
@@ -2362,6 +2495,8 @@ function renderPrsPanel() {
 function bindPrGoalEvents(panel) {
   panel.querySelector("#empFitPrSearch")?.addEventListener("input", (e) => {
     prSearch = e.target.value;
+  });
+  panel.querySelector("#empFitPrSearch")?.addEventListener("change", () => {
     renderPrsPanel();
   });
 
@@ -2441,6 +2576,8 @@ function bindPrGoalEvents(panel) {
 function bindPrPanelEvents(panel) {
   panel.querySelector("#empFitPrSearch")?.addEventListener("input", (e) => {
     prSearch = e.target.value;
+  });
+  panel.querySelector("#empFitPrSearch")?.addEventListener("change", () => {
     renderPrsPanel();
   });
 
@@ -2604,6 +2741,11 @@ function renderTemplatesPanel() {
 function renderTemplateModal(lang) {
   if (!modalState || modalState.type !== "template-editor") return "";
   const tpl = modalState.draft;
+  const isStrength = tpl.sportType === "weight_training" || tpl.sportType === "crossfit_hyrox";
+  const exercises = Array.isArray(tpl.exercises) ? tpl.exercises : [];
+  const catalog = getExerciseCatalog()
+    .slice()
+    .sort((a, b) => String(a.name || "").localeCompare(String(b.name || ""), lang, { sensitivity: "base" }));
 
   return `
     <div class="emp-fit-modal-backdrop" data-close-tpl-modal="1">
@@ -2618,7 +2760,7 @@ function renderTemplateModal(lang) {
           <input type="text" class="emp-fit-input" id="empFitTplTitle" value="${escapeAttr(tpl.title)}" />
         </label>
 
-        <div style="display:grid;grid-template-columns:1fr 1fr;gap:8px;margin-bottom:10px;">
+        <div class="emp-fit-template-meta-grid">
           <label style="font-size:12.5px;">
             ${lang === "en" ? "Sport" : "Sport"}
             <select class="emp-fit-input" id="empFitTplSport">
@@ -2636,12 +2778,55 @@ function renderTemplateModal(lang) {
           </label>
         </div>
 
-        <label style="display:block;font-size:12.5px;margin-bottom:12px;">
-          ${lang === "en" ? "Exercises (one per line)" : "Oefeningen (één per regel)"}
-          <textarea class="emp-fit-input" id="empFitTplExercises" rows="4" placeholder="Deadlift\nBench Press\nBarbell Row">${escapeHtml(
-            (tpl.exercises || []).map((e) => e.name).join("\n")
-          )}</textarea>
-        </label>
+        ${
+          isStrength
+            ? `
+              <div class="emp-fit-template-exercise-section">
+                <label class="emp-fit-modal-field">
+                  ${lang === "en" ? "Choose an exercise" : "Oefening kiezen"}
+                  <div class="emp-fit-template-exercise-picker">
+                    <select class="emp-fit-input" id="empFitTplExerciseSelect">
+                      <option value="">${lang === "en" ? "Select exercise..." : "Selecteer oefening..."}</option>
+                      ${catalog.map((exercise) => `
+                        <option value="${escapeAttr(exercise.id)}">${escapeHtml(exercise.name)}</option>
+                      `).join("")}
+                    </select>
+                    <button type="button" class="emp-fit-icon-button emp-fit-btn--primary"
+                      data-tpl-add-exercise="1"
+                      title="${lang === "en" ? "Add exercise" : "Oefening toevoegen"}"
+                      aria-label="${lang === "en" ? "Add exercise" : "Oefening toevoegen"}">+</button>
+                  </div>
+                </label>
+                <div class="emp-fit-template-selected-list">
+                  ${
+                    exercises.length
+                      ? exercises.map((exercise, index) => `
+                          <div class="emp-fit-template-selected-item">
+                            <span class="emp-fit-template-exercise-number">${index + 1}</span>
+                            <strong>${escapeHtml(exercise.name || "")}</strong>
+                            <div class="emp-fit-actions-inline">
+                              <button type="button" class="emp-fit-icon-button" data-tpl-exercise-move="${index}:up"
+                                ${index === 0 ? "disabled" : ""}
+                                title="${lang === "en" ? "Move up" : "Omhoog"}"
+                                aria-label="${lang === "en" ? "Move up" : "Omhoog"}">↑</button>
+                              <button type="button" class="emp-fit-icon-button" data-tpl-exercise-move="${index}:down"
+                                ${index === exercises.length - 1 ? "disabled" : ""}
+                                title="${lang === "en" ? "Move down" : "Omlaag"}"
+                                aria-label="${lang === "en" ? "Move down" : "Omlaag"}">↓</button>
+                              <button type="button" class="emp-fit-icon-button emp-fit-icon-danger"
+                                data-tpl-exercise-remove="${index}"
+                                title="${lang === "en" ? "Remove exercise" : "Oefening verwijderen"}"
+                                aria-label="${lang === "en" ? "Remove exercise" : "Oefening verwijderen"}">✕</button>
+                            </div>
+                          </div>
+                        `).join("")
+                      : `<p class="emp-fit-tpl-meta">${lang === "en" ? "No exercises selected yet." : "Nog geen oefeningen geselecteerd."}</p>`
+                  }
+                </div>
+              </div>
+            `
+            : `<p class="emp-fit-tpl-meta">${lang === "en" ? "Exercise selection is available for strength templates." : "Oefeningen selecteren kan bij krachttrainingsschema's."}</p>`
+        }
 
         <button type="button" class="emp-fit-btn emp-fit-btn--primary emp-fit-btn--full" data-save-tpl="1">
           ${lang === "en" ? "Save template" : "Schema opslaan"}
@@ -2654,12 +2839,71 @@ function renderTemplateModal(lang) {
 function bindTemplateEvents(panel) {
   panel.querySelector("#empFitTplSearch")?.addEventListener("input", (e) => {
     templateSearch = e.target.value;
+  });
+  panel.querySelector("#empFitTplSearch")?.addEventListener("change", () => {
     renderTemplatesPanel();
   });
 
   panel.querySelector("#empFitTplSportFilter")?.addEventListener("change", (e) => {
     templateFilterSport = e.target.value;
     renderTemplatesPanel();
+  });
+
+  panel.querySelector("#empFitTplTitle")?.addEventListener("input", (e) => {
+    if (modalState?.type === "template-editor") modalState.draft.title = e.target.value;
+  });
+  panel.querySelector("#empFitTplVis")?.addEventListener("change", (e) => {
+    if (modalState?.type === "template-editor") modalState.draft.visibility = e.target.value;
+  });
+  panel.querySelector("#empFitTplSport")?.addEventListener("change", (e) => {
+    if (modalState?.type !== "template-editor") return;
+    modalState.draft.sportType = e.target.value;
+    renderTemplatesPanel();
+  });
+
+  panel.querySelector("[data-tpl-add-exercise]")?.addEventListener("click", () => {
+    if (modalState?.type !== "template-editor") return;
+    const selectedId = panel.querySelector("#empFitTplExerciseSelect")?.value;
+    const exercise = getExerciseCatalog().find((item) => String(item.id) === String(selectedId));
+    if (!exercise) return;
+
+    const draftExercises = Array.isArray(modalState.draft.exercises) ? modalState.draft.exercises : [];
+    const exists = draftExercises.some((item) =>
+      String(item.exerciseId || "") === String(exercise.id) ||
+      String(item.name || "").trim().toLowerCase() === String(exercise.name || "").trim().toLowerCase()
+    );
+    if (exists) return;
+
+    draftExercises.push({
+      id: `ex-${Date.now()}-${draftExercises.length}`,
+      exerciseId: exercise.id,
+      name: exercise.name,
+      supersetGroup: null,
+      sets: [{ weightKg: "", reps: "", setType: "working", completed: false }]
+    });
+    modalState.draft.exercises = draftExercises;
+    renderTemplatesPanel();
+  });
+
+  panel.querySelectorAll("[data-tpl-exercise-move]").forEach((button) => {
+    button.addEventListener("click", () => {
+      if (modalState?.type !== "template-editor") return;
+      const [indexText, direction] = button.dataset.tplExerciseMove.split(":");
+      const exercises = modalState.draft.exercises || [];
+      const index = Number(indexText);
+      const nextIndex = index + (direction === "up" ? -1 : 1);
+      if (nextIndex < 0 || nextIndex >= exercises.length) return;
+      [exercises[index], exercises[nextIndex]] = [exercises[nextIndex], exercises[index]];
+      renderTemplatesPanel();
+    });
+  });
+
+  panel.querySelectorAll("[data-tpl-exercise-remove]").forEach((button) => {
+    button.addEventListener("click", () => {
+      if (modalState?.type !== "template-editor") return;
+      modalState.draft.exercises.splice(Number(button.dataset.tplExerciseRemove), 1);
+      renderTemplatesPanel();
+    });
   });
 
   panel.querySelector('[data-tpl-action="create"]')?.addEventListener("click", () => {
@@ -2673,7 +2917,7 @@ function bindTemplateEvents(panel) {
         isPinned: false,
         visibility: "private",
         source: "custom",
-        exercises: [{ id: `ex-${Date.now()}`, name: "Deadlift", supersetGroup: null, sets: [{ weightKg: "", reps: "", setType: "working", completed: false }] }],
+        exercises: [],
         segments: []
       }
     };
@@ -2707,6 +2951,7 @@ function bindTemplateEvents(panel) {
           : t
       );
       saveTemplates(list);
+      publishRoutine(list.find((template) => template.id === btn.dataset.tplVis));
       renderTemplatesPanel();
     });
   });
@@ -2723,8 +2968,10 @@ function bindTemplateEvents(panel) {
 
   panel.querySelectorAll("[data-tpl-delete]").forEach((btn) => {
     btn.addEventListener("click", () => {
+      const removed = getTemplates().find((template) => template.id === btn.dataset.tplDelete);
       const list = getTemplates().filter((t) => t.id !== btn.dataset.tplDelete);
       saveTemplates(list);
+      if (removed) publishRoutine({ ...removed, visibility: "private" });
       renderTemplatesPanel();
     });
   });
@@ -2743,20 +2990,7 @@ function bindTemplateEvents(panel) {
     const title = panel.querySelector("#empFitTplTitle")?.value.trim() || "Nieuw schema";
     const sportType = panel.querySelector("#empFitTplSport")?.value || "weight_training";
     const visibility = panel.querySelector("#empFitTplVis")?.value || "private";
-    const rawLines = (panel.querySelector("#empFitTplExercises")?.value || "")
-      .split("\n")
-      .map((s) => s.trim())
-      .filter(Boolean);
-
     const isStrength = sportType === "weight_training" || sportType === "crossfit_hyrox";
-    const exercises = isStrength
-      ? rawLines.map((name, idx) => ({
-          id: `ex-${Date.now()}-${idx}`,
-          name,
-          supersetGroup: null,
-          sets: [{ weightKg: "", reps: "", setType: "working", completed: false }]
-        }))
-      : [];
 
     const existing = getTemplates();
     const draft = modalState.draft;
@@ -2765,7 +2999,7 @@ function bindTemplateEvents(panel) {
       title,
       sportType,
       visibility,
-      exercises,
+      exercises: isStrength ? (Array.isArray(draft.exercises) ? draft.exercises : []) : [],
       updatedAt: new Date().toISOString()
     };
 
@@ -2774,6 +3008,7 @@ function bindTemplateEvents(panel) {
       : [savedDoc, ...existing];
 
     saveTemplates(nextList);
+    publishRoutine(savedDoc);
     modalState = null;
     editingTemplateId = null;
     renderTemplatesPanel();

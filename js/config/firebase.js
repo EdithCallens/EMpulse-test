@@ -18,9 +18,15 @@ import {
   setDoc,
   deleteDoc,
   collection,
-  getDocs
+  getDocs,
+  query,
+  where,
+  orderBy,
+  limit,
+  serverTimestamp
 } from "https://www.gstatic.com/firebasejs/10.12.2/firebase-firestore.js";
 
+// Existing Firebase project configuration
 const firebaseConfig = {
   apiKey: "AIzaSyCNYxLFDV9HHpYztb6PH8wmuhbpiq7m1AU",
   authDomain: "empulse-1c521.firebaseapp.com",
@@ -30,6 +36,17 @@ const firebaseConfig = {
   appId: "1:181166887488:web:5cab6244fa1e0de3c4c5a5",
   measurementId: "G-LG714JG8NL"
 };
+
+// Staging project configuration
+/* const stagingFirebaseConfig = {
+  apiKey: "AIzaSyAgEqkm6QutH6Saev43UUyybcImf-o8afE",
+  authDomain: "empulse-stageing.firebaseapp.com",
+  projectId: "empulse-stageing",
+  storageBucket: "empulse-stageing.firebasestorage.app",
+  messagingSenderId: "881899465261",
+  appId: "1:881899465261:web:ec8d67b949f664ecca66a4",
+  measurementId: "G-DB25CNQG6N"
+}; */
 
 const app = initializeApp(firebaseConfig);
 const auth = getAuth(app);
@@ -54,7 +71,12 @@ export {
   setDoc,
   deleteDoc,
   collection,
-  getDocs
+  getDocs,
+  query,
+  where,
+  orderBy,
+  limit,
+  serverTimestamp
 };
 export const functions = getFunctions(app); // eventueel met regio, bijv. getFunctions(app, "europe-west1")
 export { httpsCallable };

@@ -23,13 +23,16 @@
 
   <div class="emp-date-banner" role="group" aria-label="Date selector">
   <button id="empPrevDayBtn" type="button" aria-label="Previous day">&lsaquo;</button>
-  <button id="empDateLabel" type="button" class="emp-date-label-btn" title="Kies een datum">26 DEC 2026</button>
+  <div class="emp-date-picker-control">
+    <button id="empDateLabel" type="button" class="emp-date-label-btn" title="Kies een datum">26 DEC 2026</button>
+    <input id="empDatePicker" type="date" class="emp-hidden-date-input" aria-label="Kies datum" />
+  </div>
   <button id="empNextDayBtn" type="button" aria-label="Next day">&rsaquo;</button>
-  <input id="empDatePicker" type="date" class="emp-hidden-date-input" aria-label="Kies datum" tabindex="-1" />
 </div>
   <div class="emp-topbar-actions">
     <button id="empSettingsBtn" type="button" class="emp-icon-btn" aria-label="Settings">&#9881;</button>
     <button id="empProfileBtn" type="button" class="emp-icon-btn" aria-label="MyProfile">
+      <img id="empProfileImage" class="hidden" alt="" />
       <span id="empProfileInitials">EC</span>
     </button>
   </div>
@@ -172,6 +175,8 @@
 
     <!-- TAB 0: DASHBOARD -->
     <div id="tabDashboard" class="space-y-4">
+      <section id="empPulseView" class="emp-pulse-view" aria-label="Pulse"></section>
+      <div id="legacyDashboardContent">
       <div class="flex items-center justify-between px-1">
         <div>
           <h2 id="lblDashboardWelcome" class="text-base font-black text-slate-900"></h2>
@@ -191,6 +196,7 @@
       </div>
 
       <div id="dashboardWidgetsContainer" class="space-y-3.5"></div>
+      </div>
     </div>
 
  <!-- TAB 1: DIARY & MACROS (2027) -->
@@ -319,7 +325,7 @@
       + Recept
     </button>
   </div>
-  <div id="recipeCategoryFilterBar"></div>
+  <div id="recipeCategoryFilterBar" class="mt-2"></div>
   </div>
   <div id="recipesList" class="space-y-2.5"></div>
 </div>
@@ -341,12 +347,12 @@
     </div>
   </div>
 
-  <div id="inventorySearchWrap" class="hidden">
+  <div id="inventorySearchWrap" class="hidden mt-2">
     <input id="inventorySearchInput" type="search" oninput="renderInventoryTab()"
       placeholder="Zoek op gerecht of locatie..."
       class="w-full px-3.5 py-2 rounded-2xl bg-white border border-slate-200 text-sm focus:outline-none focus:ring-2 focus:ring-teal-500" />
   </div>
-  <div class="flex items-center gap-1.5 overflow-x-auto pb-0.5">
+  <div class="mt-2 flex items-center gap-1.5 overflow-x-auto pb-0.5">
     <button type="button" data-stock-loc="fridge" onclick="setStockLocationFilter('fridge')"
       class="stock-loc-pill px-3.5 py-1.5 rounded-full text-xs font-bold bg-slate-100 text-slate-600 shrink-0">
       Koelkast
@@ -483,26 +489,14 @@
         <div id="photosGrid" class="grid grid-cols-2 sm:grid-cols-3 gap-3"></div>
       </section>
     </div>
-    <!-- TAB 6: GOALS -->
-    <div id="tabProgress" class="hidden space-y-4">
-      <section class="bg-white rounded-3xl p-5 card-shadow border border-slate-100 space-y-4">
-        <div class="flex items-center justify-between">
-          <div>
-            <h2 id="lblGoalsTitle" class="text-base font-extrabold text-slate-900"></h2>
-            <p id="lblGoalsSub" class="text-xs text-slate-500"></p>
-          </div>
-          <button onclick="openGoalModal(null)" class="px-3.5 py-2 rounded-xl bg-teal-600 text-white text-xs font-bold shadow" id="btnAddGoal"></button>
-        </div>
-        <div id="goalsList" class="space-y-3"></div>
-      </section>
+    <!-- TAB 6: FOCUS -->
+    <div id="tabProgress" class="hidden">
+      <section id="empFocusView" class="emp-focus-shell" aria-label="Focus"></section>
+      <div id="goalsList" class="hidden"></div>
     </div>
-<!-- TAB 7: FRIENDS (2027 PLACEHOLDER) -->
-<div id="tabFriends" class="hidden space-y-4">
-  <section class="bg-white rounded-3xl p-6 card-shadow border border-slate-100 text-center space-y-2">
-    <div class="text-2xl">👥</div>
-    <h2 class="text-sm font-extrabold text-slate-900">Friends</h2>
-    <p class="text-xs text-slate-500">Deel je voortgang en doelen met vrienden — binnenkort beschikbaar.</p>
-  </section>
+<!-- TAB 7: FRIENDS -->
+<div id="tabFriends" class="hidden">
+  <section id="empFriendsView" class="emp-friends-view" aria-label="Friends"></section>
 </div>
 <section id="empFactsView" class="emp-facts-shell hidden" aria-label="Facts"></section>
   </main>
@@ -726,6 +720,13 @@
           <label id="lblPrepMealName" class="block text-xs font-bold text-slate-700 mb-1"></label>
           <input type="text" id="prepMealNameInput" class="w-full px-3.5 py-2.5 rounded-2xl bg-slate-100 text-sm font-bold focus:outline-none focus:ring-2 focus:ring-amber-500" />
         </div>
+        <label class="block text-xs font-bold text-slate-700">
+          <span id="lblPrepVisibility">Zichtbaarheid</span>
+          <select id="prepVisibilitySelect" class="mt-1 w-full px-3.5 py-2.5 rounded-2xl bg-white border border-slate-200 text-sm font-bold">
+            <option value="private">🔒 Privé</option>
+            <option value="friends">👥 Vrienden</option>
+          </select>
+        </label>
 
         <div class="rounded-2xl bg-slate-50 p-3 border border-slate-200 space-y-2">
           <label id="lblAddIngredientToPrep" class="block text-xs font-extrabold text-slate-700"></label>
@@ -906,16 +907,16 @@
     </div>
 
     <div class="grid grid-cols-2 gap-3">
-      <label class="block space-y-1">
+      <label class="block min-w-0 space-y-1">
         <span class="text-xs font-bold text-slate-700">Datum</span>
         <input id="consumeStockDate" type="date"
-          class="w-full px-3 py-2 rounded-xl border border-slate-200 text-sm focus:outline-none focus:ring-2 focus:ring-teal-500" />
+          class="min-w-0 w-full px-2 py-2 rounded-xl border border-slate-200 text-xs focus:outline-none focus:ring-2 focus:ring-teal-500" />
       </label>
 
-      <label class="block space-y-1">
+      <label class="block min-w-0 space-y-1">
         <span class="text-xs font-bold text-slate-700">Aantal porties</span>
         <input id="consumeStockQty" type="number" min="0.25" step="0.25" value="1"
-          class="w-full px-3 py-2 rounded-xl border border-slate-200 text-sm tabular-nums focus:outline-none focus:ring-2 focus:ring-teal-500" />
+          class="min-w-0 w-full px-2 py-2 rounded-xl border border-slate-200 text-sm tabular-nums focus:outline-none focus:ring-2 focus:ring-teal-500" />
       </label>
     </div>
 
@@ -1778,27 +1779,37 @@
   }
 </script>
 <script type="module" src="./js/fitness.js"></script>
+<script type="module" src="./js/focus.js"></script>
+<script type="module" src="./js/friends.js"></script>
+<script type="module" src="./js/pulse.js"></script>
+<script type="module" src="./js/personal-settings.js"></script>
 
 <div id="myProfileModal" class="emp-profile-modal hidden" role="dialog" aria-modal="true" aria-labelledby="profileModalTitle">
   <div class="emp-profile-card">
     <div class="emp-profile-header">
-      <h2 id="profileModalTitle">MyProfile</h2>
-      <button id="closeMyProfileModalBtn" type="button" aria-label="Sluiten">&times;</button>
+      <div><span aria-hidden="true">‹</span><h2 id="profileModalTitle">My profile</h2></div>
+      <div class="emp-profile-header-actions">
+        <span class="emp-profile-language"><button type="button" data-profile-lang="nl">NL</button><button type="button" data-profile-lang="en">EN</button></span>
+        <button id="closeMyProfileModalBtn" type="button" aria-label="Close">&times;</button>
+      </div>
     </div>
 
     <div class="emp-profile-user">
-      <div id="profileModalInitials" class="emp-profile-initials">EC</div>
+      <div class="emp-profile-initials"><span id="profileModalInitialsText">EC</span><img id="profileModalAvatar" alt="" class="hidden"></div>
       <div class="emp-profile-meta">
         <div id="profileModalName" class="emp-profile-name">Laden…</div>
         <div id="profileModalEmail" class="emp-profile-email"></div>
       </div>
+      <button type="button" class="emp-profile-edit" data-profile-edit aria-label="Edit profile" title="Edit profile">✎</button>
     </div>
 
+    <div id="personalSettingsBody" class="emp-profile-settings-body"></div>
     <div class="emp-profile-role-row">
-      <span class="emp-profile-role-label">Accounttype</span>
-      <span id="profileRoleBadge" class="emp-profile-badge">Laden…</span>
+      <span class="emp-profile-role-label">Account type</span>
+      <span id="profileRoleBadge" class="emp-profile-badge">Loading…</span>
     </div>
     <p id="profileRoleHint" class="emp-profile-hint"></p>
+    <div class="emp-profile-footer"><span aria-hidden="true">☁</span><span id="profileSyncStatus">Cloud sync</span></div>
   </div>
 </div>
 

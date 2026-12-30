@@ -2,11 +2,12 @@ import {
   auth, db, googleProvider,
   signInWithPopup, signInWithRedirect, getRedirectResult,
   setPersistence, browserLocalPersistence, onAuthStateChanged, signOut,
-  doc, getDoc, setDoc, collection, getDocs
+  doc, getDoc, setDoc, deleteDoc, collection, getDocs
 } from "./config/firebase.js";
 
 import { I18N, CATEGORY_TRANSLATIONS } from "./data/i18n.js";
 import { renderFactsPage as renderFactsModule } from "./facts.js";
+import { renderFocusPage as renderFocusModule } from "./focus.js";
 
 import {
   EXCEL_PRODUCTS_286,
@@ -158,9 +159,20 @@ function syncV2027ShellUI() {
   }
 
   const initialsEl = document.getElementById("empProfileInitials");
-  if (initialsEl && currentUser?.displayName) {
-    const parts = currentUser.displayName.trim().split(/\s+/);
+  const profileImage = document.getElementById("empProfileImage");
+  const profileName = userData.profile?.displayName || currentUser?.displayName || "";
+  if (initialsEl && profileName) {
+    const parts = profileName.trim().split(/\s+/);
     initialsEl.textContent = ((parts[0]?.[0] || "") + (parts[1]?.[0] || "")).toUpperCase() || "U";
+  }
+  if (profileImage && currentUser?.photoURL && /^https:\/\//i.test(currentUser.photoURL)) {
+    profileImage.src = currentUser.photoURL;
+    profileImage.classList.remove("hidden");
+    initialsEl?.classList.add("hidden");
+  } else {
+    profileImage?.removeAttribute("src");
+    profileImage?.classList.add("hidden");
+    initialsEl?.classList.remove("hidden");
   }
 }
 
@@ -290,6 +302,8 @@ const hiddenForFitnessEmbed = new Set();
     syncFitnessEmbed(v2027Tab);
     requestAnimationFrame(() => syncFitnessEmbed(v2027Tab));
   };
+
+  window.switchV2027Tab = activateTab;
 
   bottomNav.querySelectorAll("[data-emp-tab]").forEach((btn) => {
     btn.addEventListener("click", () => activateTab(btn.getAttribute("data-emp-tab")));
@@ -431,12 +445,42 @@ let userData = {
 };
 window.userData = userData;
 window.getSafeUserData = () => userData;
+window.getAppContext = () => ({
+  date: selectedDate,
+  lang: currentLang,
+  userId: currentUser?.uid || null,
+  userName: currentUser?.displayName || "",
+  accountEmail: currentUser?.email || "",
+  userData
+});
+window.getPulseDaySummary = (date = selectedDate) => computeDailyHealthScore(date) || {};
+window.getDefaultVisibility = () => userData.profile?.defaultVisibility === "friends" ? "friends" : "private";
 window.renderFactsPage = () => renderFactsModule({
   date: selectedDate,
   lang: currentLang,
   userId: currentUser?.uid || null,
   userData,
   showToast
+});
+window.renderFocusPage = () => renderFocusModule({
+  date: selectedDate,
+  lang: currentLang,
+  userId: currentUser?.uid || null,
+  userName: currentUser?.displayName || currentUser?.email || "",
+  userData,
+  showToast,
+  syncUserGoals: async (goals, periodProgress = null) => {
+    userData.goals = goals;
+    if (periodProgress?.goalId) {
+      const day = getDayRecord(periodProgress.date || selectedDate);
+      day.dailyGoalsProgress[periodProgress.goalId] = {
+        done: Number(periodProgress.value) >= Number(periodProgress.target),
+        value: Number(periodProgress.value) || 0
+      };
+    }
+    await saveUserData(false);
+    renderDashboardTab();
+  }
 });
 
 // 1. In je standaard userData-object:
@@ -866,18 +910,29 @@ function openMyProfileModal() {
   const user = (typeof auth !== "undefined" && auth.currentUser) ? auth.currentUser : null;
   const ud = typeof getSafeUserData === "function" ? getSafeUserData() : {};
 
-  const displayName = user?.displayName || ud?.profile?.name || "Gebruiker";
+  const displayName = ud?.profile?.displayName || ud?.profile?.name || user?.displayName || "Gebruiker";
   const email = user?.email || ud?.profile?.email || "-";
   const initials = document.getElementById("empProfileInitials")?.textContent?.trim()
     || displayName.slice(0, 2).toUpperCase();
 
   const nameEl = document.getElementById("profileModalName");
   const emailEl = document.getElementById("profileModalEmail");
-  const initialsEl = document.getElementById("profileModalInitials");
+  const initialsEl = document.getElementById("profileModalInitialsText");
 
   if (nameEl) nameEl.textContent = displayName;
   if (emailEl) emailEl.textContent = email;
   if (initialsEl) initialsEl.textContent = initials;
+  const avatar = document.getElementById("profileModalAvatar");
+  if (avatar) {
+    if (user?.photoURL && /^https:\/\//i.test(user.photoURL)) {
+      avatar.src = user.photoURL;
+      avatar.classList.remove("hidden");
+    } else {
+      avatar.removeAttribute("src");
+      avatar.classList.add("hidden");
+    }
+  }
+  window.renderPersonalSettings?.();
 
   renderProfileRoleBadge();
 
@@ -891,6 +946,9 @@ function closeMyProfileModal() {
   modal.classList.add("hidden");
   modal.style.display = "none";
 }
+
+window.openMyProfileModal = openMyProfileModal;
+window.closeMyProfileModal = closeMyProfileModal;
 
 function initMyProfileModal() {
   const openBtn = document.getElementById("empProfileBtn");
@@ -1220,18 +1278,76 @@ function migrateUserData(raw) {
 }
 
 async function saveUserData(showSavedToast = false) {
-  if (!currentUser) return;
+  if (!currentUser) return false;
   userData.schemaVersion = 5;
   userData.lang = currentLang;
   localStorage.setItem(`empulse_v4_${currentUser.uid}`, JSON.stringify(userData));
   try {
     await setDoc(doc(db, "users", currentUser.uid), userData, { merge: true });
     if (showSavedToast) showToast(I18N[currentLang].toastSaved, "bg-emerald-600");
+    return true;
   } catch (e) {
     console.error("Cloud save error:", e);
     showToast("Cloud sync warning: " + e.message, "bg-rose-600");
+    return false;
   }
 }
+
+window.savePulseTiles = async function (tiles, readinessInputs) {
+  const keys = ["fitness", "fuel", "facts", "focus"];
+  userData.pulseTiles = Object.fromEntries(keys.map((key) => [key, tiles?.[key] === true]));
+  const allowedReadinessInputs = ["nutrition", "hydration", "activity"];
+  if (Array.isArray(readinessInputs)) {
+    userData.pulseReadinessInputs = [...new Set(readinessInputs.filter((key) => allowedReadinessInputs.includes(key)))];
+  }
+  if (!await saveUserData(false)) throw new Error("Pulse settings could not be saved.");
+  window.renderPulsePage?.();
+};
+
+window.savePersonalProfile = async function (payload = {}) {
+  const displayName = String(payload.displayName || "").trim().slice(0, 80);
+  if (!displayName) throw new Error(currentLang === "en" ? "Enter a display name." : "Vul een weergavenaam in.");
+  const visibility = payload.defaultVisibility === "friends" ? "friends" : "private";
+  userData.profile = {
+    ...(userData.profile || {}),
+    displayName,
+    discoverable: payload.discoverable === true,
+    allowFriendRequests: payload.allowFriendRequests !== false,
+    defaultVisibility: visibility
+  };
+  userData.weightUnit = payload.weightUnit === "lb" ? "lb" : "kg";
+  userData.defaultChartPeriod = ["month", "quarter", "year"].includes(payload.defaultChartPeriod)
+    ? payload.defaultChartPeriod
+    : "month";
+  if (payload.pulseTiles && typeof payload.pulseTiles === "object") {
+    const keys = ["fitness", "fuel", "facts", "focus"];
+    userData.pulseTiles = Object.fromEntries(keys.map((key) => [key, payload.pulseTiles[key] === true]));
+  }
+  if (payload.lang === "nl" || payload.lang === "en") {
+    currentLang = payload.lang;
+    localStorage.setItem("empulse_lang", currentLang);
+  }
+  if (!await saveUserData(false)) throw new Error(currentLang === "en" ? "Profile settings could not be saved." : "Profielinstellingen konden niet worden opgeslagen.");
+  applyStaticTranslations();
+  renderAllViews();
+  window.dispatchEvent(new CustomEvent("empulse:personal-default-visibility", { detail: { visibility } }));
+  if (typeof window.syncFriendsPublicProfile === "function") {
+    try {
+      await window.syncFriendsPublicProfile();
+    } catch (error) {
+      console.error("[profile] Public profile index sync failed:", error);
+      throw new Error(currentLang === "en"
+        ? "Settings were saved, but your Friends profile could not be refreshed."
+        : "Instellingen opgeslagen, maar je Friends-profiel kon niet worden bijgewerkt.");
+    }
+  }
+  return true;
+};
+
+window.openPersonalSettings = function () {
+  openMyProfileModal();
+  requestAnimationFrame(() => document.getElementById("personalSettingsBody")?.scrollIntoView({ behavior: "smooth", block: "start" }));
+};
 
 async function saveProductToSharedCloud(productObj) {
   productsMap.set(productObj.id, productObj);
@@ -1614,6 +1730,9 @@ function renderAllViews() {
   renderBodyTab();
   renderProgressTab();
   window.renderFactsPage?.();
+  window.renderFocusPage?.();
+  window.renderPulsePage?.();
+  window.renderFriendsPage?.();
 }
 
 // ==================== 9. CUSTOMIZABLE FRONT DASHBOARD ====================
@@ -3081,6 +3200,9 @@ function calculateMealPrepTotals(ingredients) {
 window.openMealPrepBuilderModal = function (prepId = null, isCopy = false) {
   const t = I18N[currentLang];
   const ingSearch = document.getElementById("prepIngSearch");
+  const visibilityLabel = document.getElementById("lblPrepVisibility");
+  if (visibilityLabel) visibilityLabel.textContent = currentLang === "en" ? "Visibility" : "Zichtbaarheid";
+  const visibilitySelect = document.getElementById("prepVisibilitySelect");
   if (ingSearch) ingSearch.value = "";
 
   if (prepId) {
@@ -3089,6 +3211,7 @@ window.openMealPrepBuilderModal = function (prepId = null, isCopy = false) {
     document.getElementById("editPrepId").value = isCopy ? "" : existing.id;
     document.getElementById("mealPrepBuilderTitle").textContent = isCopy ? t.copyMealPrepTitle : t.editMealPrepTitle;
     document.getElementById("prepMealNameInput").value = isCopy ? `${existing.name} (Copy)` : existing.name;
+    if (visibilitySelect) visibilitySelect.value = isCopy ? window.getDefaultVisibility() : (existing.visibility || "private");
     const storedPortions = Math.max(1, Number(existing.batchPortions || 1));
     document.getElementById("prepPortionsCountInput").value = storedPortions;
     document.getElementById("prepFridgePortionsInput").value = 0;
@@ -3106,6 +3229,7 @@ window.openMealPrepBuilderModal = function (prepId = null, isCopy = false) {
     document.getElementById("editPrepId").value = "";
     document.getElementById("mealPrepBuilderTitle").textContent = t.createMealPrepTitle;
     document.getElementById("prepMealNameInput").value = "";
+    if (visibilitySelect) visibilitySelect.value = window.getDefaultVisibility();
     document.getElementById("prepPortionsCountInput").value = 1;
     document.getElementById("prepFridgePortionsInput").value = 0;
     document.getElementById("prepFreezerPortionsInput").value = 0;
@@ -3286,6 +3410,7 @@ window.saveMealPrepRecipe = async function () {
   const record = {
     id: editId || `prep_${Date.now()}`,
     name,
+    visibility: document.getElementById("prepVisibilitySelect")?.value === "friends" ? "friends" : "private",
     batchPortions: portions,
     ingredients: perPortionIngredients,
     ...perPortionTotals
@@ -3303,6 +3428,13 @@ window.saveMealPrepRecipe = async function () {
   addMealPrepPortionsToLocation(record, freezerPortions, "freezer");
 
   await saveUserData(false);
+  window.publishFriendFeed?.({
+    sourceId: record.id,
+    type: "recipe",
+    visibility: record.visibility,
+    title: record.name,
+    summary: `${record.ingredients.length} ${currentLang === "en" ? "ingredients" : "ingrediënten"}`
+  });
   closeModal("mealPrepBuilderModal");
   renderFridgeTab();
   renderDashboardTab();
@@ -3313,8 +3445,16 @@ window.saveMealPrepRecipe = async function () {
 };
 
 window.deleteMealPrepRecipe = async function (prepId) {
+  const removed = userData.mealPreps.find((mealPrep) => mealPrep.id === prepId);
   userData.mealPreps = userData.mealPreps.filter(m => m.id !== prepId);
   await saveUserData(false);
+  if (removed) {
+    window.publishFriendFeed?.({
+      sourceId: removed.id,
+      type: "recipe",
+      visibility: "private"
+    });
+  }
   renderFridgeTab();
 };
 
@@ -3862,6 +4002,12 @@ async function saveRecipeToFirestore(recipe) {
   }, { merge: true });
 }
 
+async function deleteRecipeFromFirestore(recipeId) {
+  const uid = (typeof currentUser !== "undefined" && currentUser?.uid) ? currentUser.uid : null;
+  if (!uid || typeof db === "undefined" || !recipeId) return;
+  await deleteDoc(doc(db, "users", uid, "recipes", String(recipeId)));
+}
+
 async function saveStockBatchToFirestore(batch) {
   const uid = (typeof currentUser !== "undefined" && currentUser?.uid) ? currentUser.uid : null;
   if (!uid || typeof db === "undefined" || !batch?.id) return;
@@ -4302,6 +4448,44 @@ window.duplicateRecipe = async function (recipeId) {
   }
 };
 
+window.deleteRecipe = async function (recipeId) {
+  const recipe = getRecipesList().find((item) => String(item.id) === String(recipeId));
+  if (!recipe) return;
+
+  const message = currentLang === "en"
+    ? `Delete "${recipe.title}" from your recipe book?`
+    : `Recept "${recipe.title}" uit je receptenboek verwijderen?`;
+  if (!window.confirm(message)) return;
+
+  try {
+    await deleteRecipeFromFirestore(recipe.id);
+    window.recipesMap.delete(String(recipe.id));
+
+    const ud = getSafeUserData();
+    let favoritesChanged = false;
+    if (ud) {
+      ud.recipes = (Array.isArray(ud.recipes) ? ud.recipes : [])
+        .filter((item) => String(item.id) !== String(recipe.id));
+      const favorites = Array.isArray(ud.favoriteRecipeIds) ? ud.favoriteRecipeIds : [];
+      const nextFavorites = favorites.filter((id) => String(id) !== String(recipe.id));
+      if (nextFavorites.length !== favorites.length) {
+        ud.favoriteRecipeIds = nextFavorites;
+        favoritesChanged = true;
+      }
+    }
+
+    if (typeof persistRecipesAndStockLocal === "function") persistRecipesAndStockLocal();
+    renderRecipesTab();
+    if (favoritesChanged && typeof saveUserData === "function") await saveUserData(false);
+  } catch (err) {
+    console.error("deleteRecipe failed:", err);
+    showToast(
+      currentLang === "en" ? "Recipe could not be deleted." : "Recept kon niet worden verwijderd.",
+      "bg-rose-600"
+    );
+  }
+};
+
 window.renderRecipesTab = function () {
   const listEl = document.getElementById("recipesList");
   if (!listEl) return;
@@ -4376,6 +4560,12 @@ window.renderRecipesTab = function () {
             class="w-8 h-8 rounded-lg border border-slate-200 bg-white hover:bg-slate-50 text-slate-700 flex items-center justify-center text-xs transition">
             ⧉
           </button>
+          <button type="button" data-recipe-delete="${idEsc}"
+            title="${currentLang === "en" ? "Delete recipe" : "Recept verwijderen"}"
+            aria-label="${currentLang === "en" ? "Delete recipe" : "Recept verwijderen"}"
+            class="w-8 h-8 rounded-lg border border-slate-200 bg-white hover:bg-rose-50 hover:border-rose-200 hover:text-rose-600 text-slate-500 flex items-center justify-center text-xs transition">
+            ✕
+          </button>
         </div>
       </article>
     `;
@@ -4385,6 +4575,11 @@ window.renderRecipesTab = function () {
   listEl.querySelectorAll("[data-recipe-favorite]").forEach(button => {
     button.addEventListener("click", event => {
       window.toggleRecipeFavorite(button.dataset.recipeFavorite, event);
+    });
+  });
+  listEl.querySelectorAll("[data-recipe-delete]").forEach(button => {
+    button.addEventListener("click", () => {
+      window.deleteRecipe(button.dataset.recipeDelete);
     });
   });
 };
@@ -4447,7 +4642,7 @@ window.addRecipeIngredientRow = function (ing = { productId: "", amount: 100, un
     </div>
   `;
   wrap.appendChild(row);
-  formatRecipeMacrosPreview();
+  window.updateRecipeMacrosPreview();
 };
 
 window.openRecipeEditorModal = function (recipeId = null) {
@@ -4476,7 +4671,7 @@ window.openRecipeEditorModal = function (recipeId = null) {
   const rows = existing?.ingredients?.length ? existing.ingredients : [{ productId: "", amount: 100, unit: "mg" }];
   rows.forEach(addRecipeIngredientRow);
 
-  formatRecipeMacrosPreview();
+  window.updateRecipeMacrosPreview();
   document.getElementById("recipeEditorModal")?.classList.remove("hidden");
 };
 
@@ -4607,6 +4802,10 @@ window.saveRecipeFromEditor = async function (event) {
     renderRecipesTab();
   } catch (err) {
     console.error("saveRecipeFromEditor failed:", err);
+    showToast(
+      currentLang === "en" ? "Recipe could not be saved." : "Recept kon niet worden opgeslagen.",
+      "bg-rose-600"
+    );
   }
 };
 // stocklocaties Helpers en FIFO render

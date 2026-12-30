@@ -20,6 +20,48 @@ service cloud.firestore {
         && oldRole == newRole;
     }
 
+    function friendshipPath(firstUid, secondUid) {
+      return /databases/$(database)/documents/friendships/$(firstUid < secondUid
+        ? firstUid + "__" + secondUid
+        : secondUid + "__" + firstUid);
+    }
+
+    function isFriend(otherUserId) {
+      return isSignedIn()
+        && otherUserId != request.auth.uid
+        && exists(friendshipPath(request.auth.uid, otherUserId))
+        && get(friendshipPath(request.auth.uid, otherUserId)).data.status == "accepted"
+        && get(friendshipPath(request.auth.uid, otherUserId)).data.userIds.hasAll([request.auth.uid, otherUserId]);
+    }
+
+    function canReadFeedItem(item) {
+      return isSignedIn()
+        && item.visibility == "friends"
+        && (item.authorId == request.auth.uid || isFriend(item.authorId));
+    }
+
+    function validFeedItem(data) {
+      return data.keys().hasOnly([
+          "authorId", "type", "visibility", "summaryPayload", "createdAt"
+        ])
+        && data.keys().hasAll(["authorId", "type", "visibility", "summaryPayload", "createdAt"])
+        && data.authorId == request.auth.uid
+        && data.type in ["workout", "pr", "goal", "recipe", "routine"]
+        && data.visibility == "friends"
+        && data.summaryPayload is map
+        && data.summaryPayload.keys().hasOnly([
+          "title", "summary", "date", "category", "durationMin",
+          "distanceKm", "sportType", "exerciseCount", "goalType",
+          "routineData"
+        ])
+        && data.summaryPayload.keys().hasAll(["title", "summary"])
+        && data.summaryPayload.title is string
+        && data.summaryPayload.title.size() <= 120
+        && data.summaryPayload.summary is string
+        && data.summaryPayload.summary.size() <= 500
+        && !(data.type == "goal" && data.summaryPayload.get("goalType", "") == "weight");
+    }
+
     // Eigen gebruikersdocument + eventuele subcollecties (zoals factsLogs, progressPhotos, cycleFlow)
     match /users/{userId} {
       allow read: if isOwner(userId) || isAdmin();
@@ -34,9 +76,92 @@ service cloud.firestore {
         || (isOwner(userId) && roleUnchangedOnUpdate());
       allow delete: if isAdmin();
 
-      match /{document=**} {
-        allow read, write: if isOwner(userId);
+      match /friends/{friendId} {
+        allow read: if isOwner(userId);
+        allow write: if false;
       }
+
+      match /{collection}/{document=**} {
+        allow read, write: if isOwner(userId) && collection != "friends";
+      }
+    }
+
+    match /publicProfiles/{userId} {
+      allow read, write: if false;
+    }
+
+    match /searchableProfiles/{userId} {
+      allow read, write: if false;
+    }
+
+    match /socialRateLimits/{rateLimitId} {
+      allow read, write: if false;
+    }
+
+    match /friendRequests/{requestId} {
+      allow read: if isSignedIn()
+        && (resource.data.fromUserId == request.auth.uid || resource.data.toUserId == request.auth.uid);
+      allow write: if false;
+    }
+
+    match /friendships/{friendshipId} {
+      allow read: if isSignedIn() && resource.data.userIds.hasAny([request.auth.uid]);
+      allow write: if false;
+    }
+
+    match /feedItems/{itemId} {
+      allow read: if canReadFeedItem(resource.data);
+      allow create: if isSignedIn()
+        && validFeedItem(request.resource.data)
+        && request.resource.data.createdAt == request.time;
+      allow update: if isSignedIn()
+        && resource.data.authorId == request.auth.uid
+        && validFeedItem(request.resource.data)
+        && request.resource.data.authorId == resource.data.authorId
+        && request.resource.data.createdAt == resource.data.createdAt;
+      allow delete: if isSignedIn() && resource.data.authorId == request.auth.uid;
+
+      match /kudos/{userId} {
+        allow read: if canReadFeedItem(get(/databases/$(database)/documents/feedItems/$(itemId)).data);
+        allow create: if isSignedIn()
+          && userId == request.auth.uid
+          && canReadFeedItem(get(/databases/$(database)/documents/feedItems/$(itemId)).data)
+          && get(/databases/$(database)/documents/feedItems/$(itemId)).data.authorId != request.auth.uid
+          && request.resource.data.keys().hasOnly(["userId", "createdAt"])
+          && request.resource.data.keys().hasAll(["userId", "createdAt"])
+          && request.resource.data.createdAt == request.time
+          && request.resource.data.userId == request.auth.uid;
+        allow delete: if isSignedIn() && userId == request.auth.uid
+          && canReadFeedItem(get(/databases/$(database)/documents/feedItems/$(itemId)).data);
+        allow update: if false;
+      }
+
+      match /comments/{commentId} {
+        allow read: if canReadFeedItem(get(/databases/$(database)/documents/feedItems/$(itemId)).data);
+        allow create: if isSignedIn()
+          && canReadFeedItem(get(/databases/$(database)/documents/feedItems/$(itemId)).data)
+          && request.resource.data.keys().hasOnly(["authorId", "text", "createdAt"])
+          && request.resource.data.keys().hasAll(["authorId", "text", "createdAt"])
+          && request.resource.data.authorId == request.auth.uid
+          && request.resource.data.createdAt == request.time
+          && request.resource.data.text is string
+          && request.resource.data.text.size() > 0
+          && request.resource.data.text.size() <= 280;
+        allow update: if isSignedIn()
+          && resource.data.authorId == request.auth.uid
+          && request.resource.data.diff(resource.data).affectedKeys().hasOnly(["text"])
+          && request.resource.data.text is string
+          && request.resource.data.text.size() > 0
+          && request.resource.data.text.size() <= 280;
+        allow delete: if isSignedIn() && resource.data.authorId == request.auth.uid;
+      }
+    }
+
+    match /challenges/{challengeId} {
+      allow read: if isSignedIn()
+        && (resource.data.participantIds.hasAny([request.auth.uid])
+          || resource.data.invitedIds.hasAny([request.auth.uid]));
+      allow write: if false;
     }
 
     // Gedeelde catalogi: ingelogde gebruikers mogen lezen; schrijven strakker houden

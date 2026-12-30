@@ -1,0 +1,6 @@
+{
+  "projects": {
+    "test": "empulse-1c521",
+    "staging": "empulse-stageing"
+  }
+}
