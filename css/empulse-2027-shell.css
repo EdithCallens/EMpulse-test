@@ -861,6 +861,79 @@ body.emp-v2027-shell-active {
   cursor: pointer;
 }
 
+.emp-fit-exercise-modal {
+  display: flex;
+  flex-direction: column;
+  overflow: hidden;
+}
+
+.emp-fit-exercise-filters {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) minmax(140px, 0.75fr);
+  gap: 8px;
+  margin: 10px 0 6px;
+}
+
+.emp-fit-exercise-list {
+  flex: 1 1 auto;
+  min-height: 0;
+  overflow-y: auto;
+  overscroll-behavior: contain;
+  padding: 2px;
+}
+
+.emp-fit-exercise-choice {
+  margin-bottom: 6px;
+}
+
+.emp-fit-exercise-choice.is-selected {
+  border-color: #f97316;
+  background: #fff7ed;
+}
+
+.emp-fit-exercise-choice:disabled {
+  cursor: not-allowed;
+  opacity: 0.55;
+}
+
+.emp-fit-exercise-choice-copy {
+  display: grid;
+  gap: 2px;
+}
+
+.emp-fit-exercise-choice-copy small {
+  color: #64748b;
+  font-size: 11px;
+}
+
+.emp-fit-exercise-choice-mark {
+  flex: 0 0 auto;
+  color: #ea580c;
+  font-size: 18px;
+  font-weight: 700;
+}
+
+.emp-fit-exercise-footer {
+  display: flex;
+  flex: 0 0 auto;
+  align-items: center;
+  gap: 8px;
+  padding-top: 10px;
+  border-top: 1px solid var(--emp-border);
+}
+
+.emp-fit-exercise-footer > span {
+  flex: 1 1 auto;
+  color: #64748b;
+  font-size: 12px;
+}
+
+.emp-fit-exercise-empty {
+  padding: 16px 8px;
+  color: #64748b;
+  text-align: center;
+}
+
 @media (max-width: 767px) {
   .emp-fit-shell {
     max-width: 100%;

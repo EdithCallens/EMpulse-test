@@ -310,6 +310,7 @@ const hiddenForFitnessEmbed = new Set();
   });
 
   syncV2027ShellUI();
+  activateTab("pulse");
   return cfg;
 }
 const hideAllLegacyMainViews = () => {
@@ -548,46 +549,46 @@ async function initApp() {
     if (user) {
       currentUser = user;
       await loadCloudUserData(user);
-      await loadSharedProductsFromCloud();
-      await loadSharedExercisesFromCloud();
 
-      // Exposeer gedeelde & persoonlijke producten voor de Voorraad-modal
-      if (typeof sharedProducts !== "undefined" && Array.isArray(sharedProducts)) {
-        window.sharedProducts = sharedProducts;
-      }
-      const ud = typeof getSafeUserData === "function" ? getSafeUserData() : null;
-      if (ud && Array.isArray(ud.customProducts)) {
-        window.personalProducts = ud.customProducts;
-      }
-
-      // Recepten & voorraadbatches laden uit Firestore (met lokale fallback)
-      try {
-        if (typeof loadRecipesAndStockFromFirestore === "function") {
-          await loadRecipesAndStockFromFirestore(user.uid);
-        } else if (typeof hydrateRecipesAndStock === "function") {
-          hydrateRecipesAndStock();
+      Promise.all([
+        loadSharedProductsFromCloud(),
+        loadSharedExercisesFromCloud(),
+        (async () => {
+          try {
+            if (typeof loadRecipesAndStockFromFirestore === "function") {
+              await loadRecipesAndStockFromFirestore(user.uid);
+            } else if (typeof hydrateRecipesAndStock === "function") {
+              hydrateRecipesAndStock();
+            }
+          } catch (err) {
+            console.warn("Firestore recipes/stock load failed, falling back to localStorage:", err);
+            if (typeof hydrateRecipesAndStock === "function") {
+              hydrateRecipesAndStock();
+            }
+          }
+        })()
+      ]).then(() => {
+        // Exposeer gedeelde & persoonlijke producten voor de Voorraad-modal
+        if (typeof sharedProducts !== "undefined" && Array.isArray(sharedProducts)) {
+          window.sharedProducts = sharedProducts;
         }
-      } catch (err) {
-        console.warn("Firestore recipes/stock load failed, falling back to localStorage:", err);
-        if (typeof hydrateRecipesAndStock === "function") {
-          hydrateRecipesAndStock();
+        const ud = typeof getSafeUserData === "function" ? getSafeUserData() : null;
+        if (ud && Array.isArray(ud.customProducts)) {
+          window.personalProducts = ud.customProducts;
         }
-      }
 
-      enterMainApp();
-
-      // Zorg dat de 'Alles'-pill in Voorraad meteen actief is
-      if (typeof window.setStockLocationFilter === "function") {
-        window.setStockLocationFilter(window.activeStockLocation || "all");
-      }
-
-      // Maaltijdsloten (instellingen + voorraad-dropdown) direct vullen na cloud-load
-      if (typeof renderCustomMealSlotsSettings === "function") {
-        renderCustomMealSlotsSettings();
-      }
-      if (typeof populateConsumeStockMealSelect === "function") {
-        populateConsumeStockMealSelect();
-      }
+        if (typeof window.setStockLocationFilter === "function") {
+          window.setStockLocationFilter(window.activeStockLocation || "all");
+        }
+        if (typeof renderCustomMealSlotsSettings === "function") {
+          renderCustomMealSlotsSettings();
+        }
+        if (typeof populateConsumeStockMealSelect === "function") {
+          populateConsumeStockMealSelect();
+        }
+      }).catch((err) => {
+        console.error("Startup data loading failed:", err);
+      });
 
       // 2027-shell starten zodra de app geladen is
       await initV2027Shell({
@@ -607,6 +608,7 @@ async function initApp() {
           document.getElementById("profileModal")?.classList.remove("hidden");
         }
       });
+      enterMainApp();
     } else {
       currentUser = null;
       window.sharedProducts = [];
@@ -721,7 +723,9 @@ function enterMainApp() {
 
   const datePicker = document.getElementById("datePicker");
   if (datePicker) datePicker.value = selectedDate;
-  switchTab("dashboard");
+  if (!document.body.classList.contains("emp-v2027-shell-active")) {
+    switchTab("dashboard");
+  }
 }
 
 // ==================== 6. NON-DESTRUCTIVE FIRESTORE CLOUD SYNC ====================
