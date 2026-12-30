@@ -658,9 +658,18 @@ function isFitnessAdmin() {
 
 function getExerciseCatalog() {
   const saved = loadJson(STORAGE_KEY_EXERCISES, null);
-  if (Array.isArray(saved) && saved.length > 0) return saved;
-  saveJson(STORAGE_KEY_EXERCISES, FITNESS_EXERCISES);
-  return [...FITNESS_EXERCISES];
+  if (!Array.isArray(saved) || saved.length === 0) {
+    saveJson(STORAGE_KEY_EXERCISES, FITNESS_EXERCISES);
+    return [...FITNESS_EXERCISES];
+  }
+
+  const catalog = new Map(FITNESS_EXERCISES.map((exercise) => [String(exercise.id), exercise]));
+  saved.forEach((exercise) => {
+    if (!exercise || !exercise.name) return;
+    const id = String(exercise.id || exercise.name);
+    catalog.set(id, { ...catalog.get(id), ...exercise });
+  });
+  return [...catalog.values()];
 }
 
 function saveExerciseCatalog(list) {
@@ -1017,19 +1026,6 @@ window.duplicateSharedFitnessRoutine = async (routine) => {
   saveTemplates([duplicate, ...getTemplates()]);
   if (fitnessInitialized && activeSubtab === "templates") renderTemplatesPanel();
 };
-
-const COMMON_EXERCISES = [
-  "Deadlift",
-  "Bench Press",
-  "Back Squat",
-  "Hip Thrust",
-  "Leg Extension",
-  "Romanian Deadlift",
-  "Lat Pulldown",
-  "Overhead Press",
-  "Barbell Row",
-  "Plank"
-];
 
 function getLang() {
   return (document.documentElement.lang || "nl").toLowerCase().startsWith("en") ? "en" : "nl";
@@ -1926,21 +1922,80 @@ function renderModal(lang) {
   }
 
   if (modalState.type === "exercise") {
+    const selectedIds = Array.isArray(modalState.selectedIds) ? modalState.selectedIds : [];
+    const existingNames = new Set(
+      (activeWorkout.exercises || [])
+        .map((exercise) => String(exercise.name || "").trim().toLowerCase())
+        .filter(Boolean)
+    );
+    const catalog = getExerciseCatalog()
+      .filter((exercise) => exercise && exercise.name)
+      .map((exercise) => ({
+        ...exercise,
+        pickerId: String(exercise.id || exercise.name),
+        displayName: lang === "en"
+          ? exercise.nameEn || exercise.name
+          : exercise.nameNl || exercise.name
+      }))
+      .sort((a, b) => a.displayName.localeCompare(b.displayName, lang));
+
     return `
       <div class="emp-fit-modal-backdrop" data-close-modal="1">
-        <div class="emp-fit-modal">
+        <div class="emp-fit-modal emp-fit-exercise-modal" role="dialog" aria-modal="true" aria-labelledby="empFitExerciseTitle">
           <div class="emp-fit-row-head">
-            <strong>${lang === "en" ? "Add exercise" : "Oefening toevoegen"}</strong>
+            <strong id="empFitExerciseTitle">${lang === "en" ? "Add exercises" : "Oefeningen toevoegen"}</strong>
             <button type="button" class="emp-fit-btn" data-close-modal="1">✕</button>
           </div>
-          ${COMMON_EXERCISES.map(
-            (name) => `
-              <button type="button" class="emp-fit-picker-item" data-pick-exercise="${escapeAttr(name)}">
-                <span>${escapeHtml(name)}</span>
-                <span>+</span>
-              </button>
-            `
-          ).join("")}
+          <div class="emp-fit-exercise-filters">
+            <input type="search" class="emp-fit-input" data-exercise-search
+              placeholder="${lang === "en" ? "Search exercises..." : "Zoek oefeningen..."}"
+              value="${escapeAttr(modalState.search || "")}" aria-label="${lang === "en" ? "Search exercises" : "Zoek oefeningen"}" />
+            <select class="emp-fit-input" data-exercise-muscle-filter aria-label="${lang === "en" ? "Filter by muscle group" : "Filter op spiergroep"}">
+              <option value="all">${lang === "en" ? "All muscle groups" : "Alle spiergroepen"}</option>
+              ${MUSCLE_GROUPS.map((muscle) => `<option value="${escapeAttr(muscle.code)}" ${modalState.muscleFilter === muscle.code ? "selected" : ""}>${escapeHtml(lang === "en" ? muscle.en : muscle.nl)}</option>`).join("")}
+            </select>
+          </div>
+          <div class="emp-fit-exercise-list" data-exercise-list>
+            ${catalog.map((exercise) => {
+              const muscleCodes = [
+                exercise.muscleGroups?.primary,
+                ...(Array.isArray(exercise.muscleGroups?.secondary) ? exercise.muscleGroups.secondary : [])
+              ].filter(Boolean);
+              const muscleLabels = muscleCodes.map((code) => getMuscleLabel(code, lang));
+              const searchText = [
+                exercise.name,
+                exercise.nameNl,
+                exercise.nameEn,
+                exercise.category,
+                exercise.equipment,
+                ...muscleLabels
+              ].filter(Boolean).join(" ").toLowerCase();
+              const isSelected = selectedIds.includes(exercise.pickerId);
+              const isAdded = existingNames.has(String(exercise.name).trim().toLowerCase());
+              return `
+                <button type="button" class="emp-fit-picker-item emp-fit-exercise-choice ${isSelected ? "is-selected" : ""}"
+                  data-pick-exercise="${escapeAttr(exercise.pickerId)}"
+                  data-exercise-option="1"
+                  data-exercise-search="${escapeAttr(searchText)}"
+                  data-exercise-muscles="${escapeAttr(muscleCodes.join(","))}"
+                  aria-pressed="${isSelected}" ${isAdded ? "disabled" : ""}>
+                  <span class="emp-fit-exercise-choice-copy">
+                    <span>${escapeHtml(exercise.displayName)}</span>
+                    ${muscleLabels.length ? `<small>${escapeHtml(muscleLabels.join(" · "))}</small>` : ""}
+                  </span>
+                  <span class="emp-fit-exercise-choice-mark" aria-hidden="true">${isAdded ? "✓" : isSelected ? "✓" : "+"}</span>
+                </button>
+              `;
+            }).join("")}
+            <p class="emp-fit-exercise-empty hidden" data-exercise-empty>${lang === "en" ? "No exercises found." : "Geen oefeningen gevonden."}</p>
+          </div>
+          <div class="emp-fit-exercise-footer">
+            <span data-exercise-selection-count>${lang === "en" ? `${selectedIds.length} selected` : `${selectedIds.length} geselecteerd`}</span>
+            <button type="button" class="emp-fit-btn" data-close-modal="1">${lang === "en" ? "Cancel" : "Annuleren"}</button>
+            <button type="button" class="emp-fit-btn emp-fit-btn--primary" data-confirm-exercise-picks ${selectedIds.length ? "" : "disabled"}>
+              ${lang === "en" ? "Add selected" : "Selectie toevoegen"}
+            </button>
+          </div>
         </div>
       </div>
     `;
@@ -1991,6 +2046,22 @@ function renderModal(lang) {
   }
 
   return "";
+}
+
+function filterExerciseChoices(panel, searchValue = "", muscleFilter = "all") {
+  const query = String(searchValue).trim().toLowerCase();
+  let visibleCount = 0;
+
+  panel.querySelectorAll("[data-exercise-option]").forEach((button) => {
+    const matchesSearch = !query || button.dataset.exerciseSearch.includes(query);
+    const muscles = button.dataset.exerciseMuscles.split(",");
+    const matchesMuscle = muscleFilter === "all" || muscles.includes(muscleFilter);
+    const visible = matchesSearch && matchesMuscle;
+    button.classList.toggle("hidden", !visible);
+    if (visible) visibleCount += 1;
+  });
+
+  panel.querySelector("[data-exercise-empty]")?.classList.toggle("hidden", visibleCount > 0);
 }
 
 function bindLogEvents(panel) {
@@ -2103,7 +2174,7 @@ function bindLogEvents(panel) {
         activeWorkout.visibility = activeWorkout.visibility === "friends" ? "private" : "friends";
         renderLogPanel();
       } else if (act === "open-exercise-picker") {
-        modalState = { type: "exercise" };
+        modalState = { type: "exercise", selectedIds: [], search: "", muscleFilter: "all" };
         renderLogPanel();
       } else if (act === "add-segment") {
         activeWorkout.segments.push({ type: "run", durationMin: 5, speedKmh: 8, inclinePct: 1 });
@@ -2160,15 +2231,65 @@ function bindLogEvents(panel) {
 
   panel.querySelectorAll("[data-pick-exercise]").forEach((btn) => {
     btn.addEventListener("click", () => {
+      if (modalState?.type !== "exercise") return;
+      const exerciseId = btn.dataset.pickExercise;
+      const selectedIds = modalState.selectedIds;
+      const selectedIndex = selectedIds.indexOf(exerciseId);
+      if (selectedIndex === -1) selectedIds.push(exerciseId);
+      else selectedIds.splice(selectedIndex, 1);
+
+      const isSelected = selectedIndex === -1;
+      btn.classList.toggle("is-selected", isSelected);
+      btn.setAttribute("aria-pressed", String(isSelected));
+      btn.querySelector(".emp-fit-exercise-choice-mark").textContent = isSelected ? "✓" : "+";
+      const count = selectedIds.length;
+      panel.querySelector("[data-exercise-selection-count]").textContent =
+        getLang() === "en" ? `${count} selected` : `${count} geselecteerd`;
+      panel.querySelector("[data-confirm-exercise-picks]").disabled = count === 0;
+    });
+  });
+
+  panel.querySelector("[data-exercise-search]")?.addEventListener("input", (event) => {
+    if (modalState?.type !== "exercise") return;
+    modalState.search = event.target.value;
+    filterExerciseChoices(panel, modalState.search, modalState.muscleFilter);
+  });
+
+  panel.querySelector("[data-exercise-muscle-filter]")?.addEventListener("change", (event) => {
+    if (modalState?.type !== "exercise") return;
+    modalState.muscleFilter = event.target.value;
+    filterExerciseChoices(panel, modalState.search, modalState.muscleFilter);
+  });
+  if (modalState?.type === "exercise") {
+    filterExerciseChoices(panel, modalState.search, modalState.muscleFilter);
+  }
+
+  panel.querySelector("[data-confirm-exercise-picks]")?.addEventListener("click", () => {
+    if (modalState?.type !== "exercise") return;
+    const catalog = getExerciseCatalog();
+    const selectedExercises = modalState.selectedIds
+      .map((id) => catalog.find((exercise) => String(exercise.id || exercise.name) === id))
+      .filter(Boolean);
+    const alreadyAdded = new Set(
+      (activeWorkout.exercises || [])
+        .map((exercise) => String(exercise.name || "").trim().toLowerCase())
+        .filter(Boolean)
+    );
+
+    selectedExercises.forEach((exercise, index) => {
+      if (alreadyAdded.has(String(exercise.name).trim().toLowerCase())) return;
       activeWorkout.exercises.push({
-        id: `ex-${Date.now()}`,
-        name: btn.dataset.pickExercise,
+        id: `ex-${Date.now()}-${index}`,
+        exerciseId: exercise.id,
+        name: exercise.name,
         supersetGroup: null,
         sets: [{ weightKg: "", reps: "", setType: "working", completed: false }]
       });
-      modalState = null;
-      renderLogPanel();
+      alreadyAdded.add(String(exercise.name).trim().toLowerCase());
     });
+
+    modalState = null;
+    renderLogPanel();
   });
 
   panel.querySelector("[data-confirm-finish]")?.addEventListener("click", () => {
