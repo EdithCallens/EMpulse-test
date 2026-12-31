@@ -1,24 +1,27 @@
 // js/fitness.js
+import { auth, db, collection, deleteDoc, doc, getDoc, getDocs, setDoc } from "./config/firebase.js";
 import {
   FITNESS_SPORTS,
   DEFAULT_PINNED_SPORTS,
   getSportByCode,
   getSportLabel
 } from "./data/fitnessSports.js";
-
 import {
   FITNESS_EXERCISES,
   MUSCLE_GROUPS,
   getExerciseMeta
 } from "./data/fitnessExercises.js";
 
-const STORAGE_KEY_EXERCISES = "emp_fit_exercises_v1";
-const STORAGE_KEY_PINNED = "emp_fit_pinned_sports_v1";
-const STORAGE_KEY_WORKOUTS = "emp_fit_workouts_v1";
-const STORAGE_KEY_TEMPLATES = "emp_fit_templates_v1";
-const STORAGE_KEY_PRS = "emp_fit_prs_v1";
-const STORAGE_KEY_PR_PREFS = "emp_fit_pr_prefs_v1";
-const STORAGE_KEY_SPORT_GOALS = "emp_fit_sport_goals_v1";
+const FITNESS_COLS = {
+  workouts: "fitnessWorkouts",
+  templates: "fitnessTemplates",
+  prs: "fitnessPrs",
+  sportGoals: "fitnessSportGoals",
+  exercises: "fitnessExercises",
+  sharedExercises: "shared_exercises"
+};
+
+let sharedExercisesCache = [];
 
 const DEFAULT_TEMPLATES = [
   {
@@ -49,36 +52,17 @@ const DEFAULT_TEMPLATES = [
   }
 ];
 
-/**
- * Structuur van emp_fit_prs_v1 (array van records, max 1 actief strength-PR per exerciseKey):
- * {
- *   id: "pr-strength-ex-deadlift",
- *   kind: "strength", // "strength" | "goal_pr"
- *   exerciseKey: "ex-deadlift",
- *   exerciseName: "Deadlift",
- *   loadMode: "barbell_total", // per_dumbbell, per_hand, machine, assistance, etc.
- *   bestWeightKg: 100,
- *   bestRepsAtWeight: 3,
- *   bestE1rmKg: 110,
- *   bestDate: "2026-12-20",
- *   source: "workout", // "workout" | "baseline"
- *   previousBest: { weightKg: 95, reps: 3, date: "2026-12-06" } | null
- * }
- *
- * Structuur van emp_fit_sport_goals_v1 (array van doelen voor cardio/wandelen/fietsen/etc.):
- * {
- *   id: "goal-running-5k",
- *   sportId: "running",
- *   label: "5 km onder 28 min",
- *   metric: "distance_km" | "duration_min" | "pace_min_km" | "steps",
- *   targetValue: 5,
- *   direction: "at_least" | "at_most",
- *   bestValue: 5.2,
- *   achievedDate: "2026-12-18",
- *   isAchieved: true
- * }
- */
+let activeFitnessOwner = null;
+let fitnessLoadGeneration = 0;
 
+let workoutsCache = [];
+let templatesCache = [];
+let prsCache = [];
+let sportGoalsCache = [];
+let prPrefsCache = {};
+let exercisesCache = [];
+let pinnedSportsCache = [...DEFAULT_PINNED_SPORTS];
+let pinnedExercisesCache = [];
 
 let fitnessInitialized = false;
 let activeSubtab = "log";
@@ -93,7 +77,7 @@ let exerciseMuscleFilter = "all";
 let exerciseBaseOnly = false;
 
 let prSearch = "";
-let prFilterMode = "all"; // "all" | "auto" | "manual"
+let prFilterMode = "all";
 let showManualPrBox = false;
 
 let historyState = {
@@ -102,11 +86,172 @@ let historyState = {
   expandedIds: new Set()
 };
 
-const STORAGE_KEY_PINNED_EXERCISES = "emp_fit_pinned_exercises_v1";
+function resolveFitnessOwnerId() {
+  const ctx = window.getAppContext?.();
+  return ctx?.userId || auth.currentUser?.uid || window.empCurrentUserId || null;
+}
+
+function clearFitnessMemoryState() {
+  workoutsCache = [];
+  templatesCache = [];
+  prsCache = [];
+  sportGoalsCache = [];
+  prPrefsCache = {};
+  exercisesCache = [];
+  pinnedSportsCache = [...DEFAULT_PINNED_SPORTS];
+  pinnedExercisesCache = [];
+  sharedExercisesCache = [];
+}
+
+function fitnessUserDoc(uid, ...segments) {
+  return doc(db, "users", uid, ...segments);
+}
+
+function fitnessColRef(uid, colName) {
+  return collection(db, "users", uid, colName);
+}
+
+async function upsertFitnessDoc(colName, id, payload) {
+  const uid = resolveFitnessOwnerId();
+  if (!uid || !id) return false;
+
+  const record = {
+    ...payload,
+    id,
+    updatedAt: new Date().toISOString()
+  };
+
+  try {
+    await setDoc(fitnessUserDoc(uid, FITNESS_COLS[colName], id), record, { merge: true });
+    return true;
+  } catch (err) {
+    console.error(`Firestore upsert failed (${colName}/${id}):`, err);
+    window.getAppContext?.()?.showToast?.("Kon fitness-wijziging niet opslaan in de cloud.");
+    return false;
+  }
+}
+
+async function deleteFitnessDoc(colName, id) {
+  const uid = resolveFitnessOwnerId();
+  if (!uid || !id) return false;
+
+  try {
+    await deleteDoc(fitnessUserDoc(uid, FITNESS_COLS[colName], id));
+    return true;
+  } catch (err) {
+    console.error(`Firestore delete failed (${colName}/${id}):`, err);
+    window.getAppContext?.()?.showToast?.("Kon item niet verwijderen in de cloud.");
+    return false;
+  }
+}
+
+async function saveFitnessSettings(settingsPatch) {
+  const uid = resolveFitnessOwnerId();
+  if (!uid) return false;
+
+  try {
+    await setDoc(
+      fitnessUserDoc(uid, "settings", "fitness"),
+      { ...settingsPatch, updatedAt: new Date().toISOString() },
+      { merge: true }
+    );
+    return true;
+  } catch (err) {
+    console.error("Firestore settings save failed:", err);
+    return false;
+  }
+}
+
+async function loadFitnessRemoteState(uid, generation) {
+  try {
+    const [wSnap, tSnap, pSnap, gSnap, eSnap, sDoc] = await Promise.all([
+      getDocs(fitnessColRef(uid, FITNESS_COLS.workouts)),
+      getDocs(fitnessColRef(uid, FITNESS_COLS.templates)),
+      getDocs(fitnessColRef(uid, FITNESS_COLS.prs)),
+      getDocs(fitnessColRef(uid, FITNESS_COLS.sportGoals)),
+      getDocs(fitnessColRef(uid, FITNESS_COLS.exercises)),
+      getDocs(collection(db, FITNESS_COLS.sharedExercises)),
+  getDoc(fitnessUserDoc(uid, "settings", "fitness"))
+    ]);
+
+    if (generation !== fitnessLoadGeneration || activeFitnessOwner !== uid) return;
+
+workoutsCache = wSnap.docs.map((d) => ({ id: d.id, ...d.data() }));
+prsCache = pSnap.docs.map((d) => ({ id: d.id, ...d.data() }));
+sportGoalsCache = gSnap.docs.map((d) => ({ id: d.id, ...d.data() }));
+exercisesCache = eSnap.docs.map((d) => ({ id: d.id, ...d.data() }));
+sharedExercisesCache = sharedSnap.docs.map((d) => ({
+  id: d.id,
+  ...d.data(),
+  isBase: d.data()?.isBase !== false
+}));
+
+
+
+    const remoteTemplates = tSnap.docs.map((d) => ({ id: d.id, ...d.data() }));
+    if (remoteTemplates.length > 0) {
+      templatesCache = remoteTemplates;
+    } else {
+      templatesCache = [...DEFAULT_TEMPLATES];
+      await Promise.allSettled(
+        DEFAULT_TEMPLATES.map((tpl) =>
+          setDoc(fitnessUserDoc(uid, FITNESS_COLS.templates, tpl.id), {
+            ...tpl,
+            updatedAt: new Date().toISOString()
+          })
+        )
+      );
+    }
+
+    if (sDoc.exists()) {
+      const s = sDoc.data() || {};
+      pinnedSportsCache =
+        Array.isArray(s.pinnedSports) && s.pinnedSports.length >= 3 && s.pinnedSports.length <= 5
+          ? s.pinnedSports
+          : [...DEFAULT_PINNED_SPORTS];
+      pinnedExercisesCache = Array.isArray(s.pinnedExercises) ? s.pinnedExercises : [];
+      prPrefsCache = s.prPrefs && typeof s.prPrefs === "object" ? s.prPrefs : {};
+    } else {
+      pinnedSportsCache = [...DEFAULT_PINNED_SPORTS];
+      pinnedExercisesCache = [];
+      prPrefsCache = {};
+    }
+
+    if (fitnessInitialized) {
+      switchFitnessSubtab(activeSubtab);
+    }
+    window.dispatchEvent(new CustomEvent("empulse:pulse-data-updated", { detail: { source: "fitness", uid } }));
+  } catch (err) {
+    console.error("Fitness remote load failed:", err);
+  }
+}
+
+export async function ensureFitnessOwnerState(explicitUid = undefined) {
+  const uid = explicitUid !== undefined ? explicitUid : resolveFitnessOwnerId();
+
+  if (!uid) {
+    activeFitnessOwner = null;
+    fitnessLoadGeneration += 1;
+    clearFitnessMemoryState();
+    if (fitnessInitialized) switchFitnessSubtab(activeSubtab);
+    return;
+  }
+
+  if (activeFitnessOwner !== uid || fitnessLoadGeneration === 0) {
+    activeFitnessOwner = uid;
+    fitnessLoadGeneration += 1;
+    clearFitnessMemoryState();
+    if (fitnessInitialized) switchFitnessSubtab(activeSubtab);
+    await loadFitnessRemoteState(uid, fitnessLoadGeneration);
+  }
+}
+
+function getWorkoutsList() {
+  return resolveFitnessOwnerId() ? workoutsCache : [];
+}
 
 function getPinnedExercises() {
-  const raw = loadJson(STORAGE_KEY_PINNED_EXERCISES, []);
-  return Array.isArray(raw) ? raw : [];
+  return resolveFitnessOwnerId() ? pinnedExercisesCache : [];
 }
 
 function togglePinnedExercise(name) {
@@ -117,9 +262,11 @@ function togglePinnedExercise(name) {
   const next = exists
     ? current.filter((x) => x.toLowerCase() !== clean.toLowerCase())
     : [...current, clean];
-  saveJson(STORAGE_KEY_PINNED_EXERCISES, next);
+  pinnedExercisesCache = next;
+  saveFitnessSettings({ pinnedExercises: next });
   return next;
 }
+
 function getWorkoutSportIcon(workout) {
   const rawCode =
     workout?.sportType ||
@@ -151,11 +298,24 @@ function getWorkoutSportIcon(workout) {
   return icons[code] || "🏋️";
 }
 
+function syncWorkoutsToCloud(nextList, changedIds = []) {
+  const uid = resolveFitnessOwnerId();
+  workoutsCache = Array.isArray(nextList) ? nextList : [];
+  window.dispatchEvent(new CustomEvent("empulse:pulse-data-updated"));
+
+  if (!uid) return;
+  const ids = changedIds.length ? changedIds : workoutsCache.map((w) => w.id).filter(Boolean);
+  ids.forEach((id) => {
+    const item = workoutsCache.find((w) => String(w.id) === String(id));
+    if (item) upsertFitnessDoc("workouts", String(item.id), item);
+  });
+}
+
 function saveWorkoutRecord(workoutPayload, editingId = null) {
-  const currentList = loadJson(STORAGE_KEY_WORKOUTS, []);
-  const list = Array.isArray(currentList) ? [...currentList] : [];
+  const list = [...getWorkoutsList()];
   const targetId = editingId || workoutPayload.editingWorkoutId || workoutPayload.id || null;
   const nowIso = new Date().toISOString();
+  const uid = resolveFitnessOwnerId();
 
   const cleanPayload = { ...workoutPayload };
   delete cleanPayload.editingWorkoutId;
@@ -171,6 +331,7 @@ function saveWorkoutRecord(workoutPayload, editingId = null) {
         ...existing,
         ...cleanPayload,
         id: existing.id,
+        userId: existing.userId || uid || "local",
         createdAt: existing.createdAt || cleanPayload.createdAt || nowIso,
         updatedAt: nowIso
       };
@@ -183,20 +344,19 @@ function saveWorkoutRecord(workoutPayload, editingId = null) {
     savedRecord = {
       ...cleanPayload,
       id: cleanPayload.id || `wo-${Date.now()}`,
+      userId: uid || "local",
       createdAt: cleanPayload.createdAt || nowIso,
       updatedAt: nowIso
     };
     nextList = [savedRecord, ...list];
   }
 
-  saveJson(STORAGE_KEY_WORKOUTS, nextList);
-  window.onEmpFitnessWorkoutsChanged?.(nextList);
-  window.dispatchEvent(new CustomEvent("empulse:pulse-data-updated"));
+  syncWorkoutsToCloud(nextList, [savedRecord.id]);
 
   let syncedPrs = [];
   try {
-    syncedPrs = syncStrengthPrsFromWorkouts?.(nextList) || [];
-    evaluateWorkoutAgainstSportGoals?.(savedRecord);
+    syncedPrs = syncStrengthPrsFromWorkouts(nextList) || [];
+    evaluateWorkoutAgainstSportGoals(savedRecord);
   } catch (err) {
     console.warn("[fitness] PR/goal sync after save failed:", err);
   }
@@ -205,44 +365,56 @@ function saveWorkoutRecord(workoutPayload, editingId = null) {
   const durationMin = Number(savedRecord.durationMin || savedRecord.details?.durationMin) || 0;
   const distanceKm = Number(savedRecord.distanceKm || savedRecord.details?.distanceKm) || 0;
   const exerciseCount = getWorkoutExercises(savedRecord).length;
-  const workoutTitle = savedRecord.title || savedRecord.sportName || getSportLabel(savedRecord.sportType, getLang()) || (getLang() === "en" ? "Workout" : "Training");
+  const workoutTitle =
+    savedRecord.title ||
+    savedRecord.sportName ||
+    getSportLabel(savedRecord.sportType, getLang()) ||
+    (getLang() === "en" ? "Workout" : "Training");
+
   window.publishFriendFeed?.({
     sourceId: savedRecord.id,
     type: "workout",
     visibility: savedRecord.visibility,
     title: workoutTitle,
-    summary: [durationMin ? `${durationMin} min` : "", distanceKm ? `${distanceKm} km` : "", exerciseCount ? `${exerciseCount} ${getLang() === "en" ? "exercises" : "oefeningen"}` : ""].filter(Boolean).join(" · "),
+    summary: [
+      durationMin ? `${durationMin} min` : "",
+      distanceKm ? `${distanceKm} km` : "",
+      exerciseCount ? `${exerciseCount} ${getLang() === "en" ? "exercises" : "oefeningen"}` : ""
+    ]
+      .filter(Boolean)
+      .join(" · "),
     date: workoutDate,
     durationMin,
     distanceKm,
     sportType: savedRecord.sportType,
     exerciseCount
   });
+
   syncedPrs
     .filter((pr) => pr.source === "workout" && String(pr.bestDate || "").slice(0, 10) === workoutDate)
-    .forEach((pr) => window.publishFriendFeed?.({
-      sourceId: `${savedRecord.id}_${pr.id}`,
-      type: "pr",
-      visibility: savedRecord.visibility,
-      title: `${getLang() === "en" ? "New PR" : "Nieuw PR"} · ${pr.exerciseName}`,
-      summary: `${Number(pr.bestWeightKg) || 0} kg × ${Number(pr.bestRepsAtWeight) || 0}`,
-      date: workoutDate,
-      category: pr.exerciseName
-    }));
+    .forEach((pr) =>
+      window.publishFriendFeed?.({
+        sourceId: `${savedRecord.id}_${pr.id}`,
+        type: "pr",
+        visibility: savedRecord.visibility,
+        title: `${getLang() === "en" ? "New PR" : "Nieuw PR"} · ${pr.exerciseName}`,
+        summary: `${Number(pr.bestWeightKg) || 0} kg × ${Number(pr.bestRepsAtWeight) || 0}`,
+        date: workoutDate,
+        category: pr.exerciseName
+      })
+    );
 
   return { nextList, savedRecord };
 }
 
 function getSelectedFitnessDate() {
-  // Gebruik je bestaande datum-state uit de app als die er is, anders vandaag (YYYY-MM-DD)
   if (typeof getActiveDate === "function") return String(getActiveDate()).slice(0, 10);
   if (typeof currentDate === "string" && currentDate) return currentDate.slice(0, 10);
   return new Date().toISOString().slice(0, 10);
 }
 
 function getWorkoutsForDate(dateStr = getSelectedFitnessDate()) {
-  const workouts = loadJson(STORAGE_KEY_WORKOUTS, []);
-  if (!Array.isArray(workouts)) return [];
+  const workouts = getWorkoutsList();
   const target = String(dateStr).slice(0, 10);
 
   return workouts
@@ -272,23 +444,37 @@ function getWorkoutSportId(workout) {
 }
 
 function getPrRecords() {
-  const saved = loadJson(STORAGE_KEY_PRS, []);
-  return Array.isArray(saved) ? saved : [];
+  return resolveFitnessOwnerId() ? prsCache : [];
 }
 
 function savePrRecords(records) {
-  saveJson(STORAGE_KEY_PRS, records);
-  window.onEmpFitnessPrsChanged?.(records);
+  const prevIds = new Set(getPrRecords().map((r) => String(r.id)));
+  prsCache = Array.isArray(records) ? records : [];
+
+  const nextIds = new Set(prsCache.map((r) => String(r.id)));
+  prsCache.forEach((r) => {
+    if (r?.id) upsertFitnessDoc("prs", String(r.id), r);
+  });
+  prevIds.forEach((id) => {
+    if (!nextIds.has(id)) deleteFitnessDoc("prs", id);
+  });
 }
 
 function getSportGoals() {
-  const saved = loadJson(STORAGE_KEY_SPORT_GOALS, []);
-  return Array.isArray(saved) ? saved : [];
+  return resolveFitnessOwnerId() ? sportGoalsCache : [];
 }
 
 function saveSportGoals(goals) {
-  saveJson(STORAGE_KEY_SPORT_GOALS, goals);
-  window.onEmpFitnessSportGoalsChanged?.(goals);
+  const prevIds = new Set(getSportGoals().map((g) => String(g.id)));
+  sportGoalsCache = Array.isArray(goals) ? goals : [];
+
+  const nextIds = new Set(sportGoalsCache.map((g) => String(g.id)));
+  sportGoalsCache.forEach((g) => {
+    if (g?.id) upsertFitnessDoc("sportGoals", String(g.id), g);
+  });
+  prevIds.forEach((id) => {
+    if (!nextIds.has(id)) deleteFitnessDoc("sportGoals", id);
+  });
 }
 
 function isBetterStrengthSet(candidate, current) {
@@ -303,11 +489,7 @@ function isBetterStrengthSet(candidate, current) {
   return false;
 }
 
-/**
- * Herberekent maximaal 1 actief PR per krachtoefening uit alle workouts,
- * met behoud van eventuele handmatige baseline-records waarvoor nog geen workout bestaat.
- */
-function syncStrengthPrsFromWorkouts(workouts = loadJson(STORAGE_KEY_WORKOUTS, [])) {
+function syncStrengthPrsFromWorkouts(workouts = getWorkoutsList()) {
   const existing = getPrRecords();
   const baselinesByKey = new Map(
     existing
@@ -371,7 +553,6 @@ function syncStrengthPrsFromWorkouts(workouts = loadJson(STORAGE_KEY_WORKOUTS, [
     }
   }
 
-  // Baseline alleen behouden als er nog geen workout-PR voor die oefening is
   for (const [key, base] of baselinesByKey.entries()) {
     if (!bestByKey.has(key)) {
       bestByKey.set(key, base);
@@ -383,10 +564,6 @@ function syncStrengthPrsFromWorkouts(workouts = loadJson(STORAGE_KEY_WORKOUTS, [
   return [...bestByKey.values()];
 }
 
-/**
- * Toetst een afgeronde workout aan actieve sportdoelen (cardio, wandelen, fietsen, etc.).
- * Geeft de nieuw behaalde/verbeterde doelen terug voor een melding na afronden.
- */
 function evaluateWorkoutAgainstSportGoals(workout) {
   const goals = getSportGoals();
   if (!goals.length || !workout) return [];
@@ -460,221 +637,69 @@ function normalizePrKey(name) {
     .replace(/^-|-$/g, "");
 }
 
-function getSavedPrs() {
-  const saved = loadJson(STORAGE_KEY_PRS, []);
-  return Array.isArray(saved) ? saved : [];
-}
-
-function savePrs(list) {
-  saveJson(STORAGE_KEY_PRS, list);
-  window.onEmpFitnessPrsChanged?.(list);
-}
-
-function getPrPrefs() {
-  const saved = loadJson(STORAGE_KEY_PR_PREFS, {});
-  return saved && typeof saved === "object" ? saved : {};
-}
-
-function savePrPrefs(prefs) {
-  saveJson(STORAGE_KEY_PR_PREFS, prefs);
-}
-
-function formatLoadUnit(loadMode, lang) {
-  if (loadMode === "per_dumbbell") return lang === "en" ? "kg / db" : "kg / dumbbell";
-  if (loadMode === "per_hand") return lang === "en" ? "kg / hand" : "kg / hand";
-  if (loadMode === "assistance") return lang === "en" ? "kg assist" : "kg hulp";
-  return "kg";
-}
-
-function computePrCandidatesFromWorkouts(lang = "nl") {
-  const workouts = loadJson(STORAGE_KEY_WORKOUTS, []);
-  if (!Array.isArray(workouts)) return [];
-
-  const map = new Map();
-
-  for (const w of workouts) {
-    const date = String(w?.date || w?.completedAt || w?.createdAt || "").slice(0, 10);
-    const exercises = Array.isArray(w?.exercises) ? w.exercises : [];
-
-    for (const ex of exercises) {
-      const rawName = String(ex?.name || "").trim();
-      if (!rawName) continue;
-
-      const meta = typeof getExerciseMeta === "function" ? getExerciseMeta(rawName) : null;
-      const key = normalizePrKey(rawName);
-      const method = meta?.registrationMethod || "strength_sets";
-      const loadMode = meta?.loadMode || "machine";
-      const isAssistance = loadMode === "assistance";
-      const suggested = Array.isArray(meta?.suggestedPrMetrics) ? meta.suggestedPrMetrics : [];
-
-      let entry = map.get(key);
-      if (!entry) {
-        entry = {
-          key,
-          name: meta?.name || rawName,
-          method,
-          loadMode,
-          isAssistance,
-          suggestedMetrics: suggested,
-          maxWeight: 0,
-          maxWeightReps: 0,
-          maxWeightDate: "",
-          bestE1rm: 0,
-          maxReps: 0,
-          maxDurationSec: 0,
-          maxDistanceM: 0,
-          maxDurationMin: 0,
-          sidesSeen: new Set()
-        };
-        map.set(key, entry);
-      }
-
-      const sets = Array.isArray(ex?.sets) ? ex.sets : [];
-      for (const s of sets) {
-        if (s?.completed === false) continue;
-        if (s?.side) entry.sidesSeen.add(String(s.side));
-
-        const reps = Number(s?.reps) || 0;
-        const weight = Number(s?.weightKg ?? s?.weight ?? s?.assistanceKg) || 0;
-        const durSec = Number(s?.durationSec) || 0;
-        const distM = Number(s?.distanceM) || (Number(s?.distanceKm) ? Number(s.distanceKm) * 1000 : 0);
-
-        if (!isAssistance && weight > entry.maxWeight) {
-          entry.maxWeight = weight;
-          entry.maxWeightReps = reps;
-          entry.maxWeightDate = date;
-        }
-
-        if (!isAssistance && weight > 0 && reps > 0) {
-          const e1rm = reps === 1 ? weight : weight * (1 + reps / 30);
-          if (e1rm > entry.bestE1rm) entry.bestE1rm = e1rm;
-        }
-
-        if (reps > entry.maxReps) entry.maxReps = reps;
-        if (durSec > entry.maxDurationSec) entry.maxDurationSec = durSec;
-        if (distM > entry.maxDistanceM) entry.maxDistanceM = distM;
-      }
-
-      const durMin = Number(ex?.durationMin ?? w?.durationMin) || 0;
-      if (method === "cardio" || method === "dance") {
-        if (durMin > entry.maxDurationMin) entry.maxDurationMin = durMin;
-        const distKm = Number(ex?.distanceKm ?? w?.distanceKm) || 0;
-        if (distKm * 1000 > entry.maxDistanceM) entry.maxDistanceM = distKm * 1000;
-      }
-    }
-  }
-
-  return [...map.values()].map((e) => ({
-    ...e,
-    sides: [...e.sidesSeen],
-    unitLabel: formatLoadUnit(e.loadMode, lang)
-  }));
-}
-
-function computeAutoPrsFromWorkouts() {
-  const workouts = loadJson(STORAGE_KEY_WORKOUTS, []);
-  if (!Array.isArray(workouts)) return [];
-
-  const map = new Map();
-
-  for (const w of workouts) {
-    const workoutDate = w?.date || w?.completedAt || w?.createdAt || "";
-    const exercises = Array.isArray(w?.exercises) ? w.exercises : [];
-
-    for (const ex of exercises) {
-      const name = String(ex?.name || "").trim();
-      if (!name) continue;
-      const key = normalizePrKey(name);
-      const sets = Array.isArray(ex?.sets) ? ex.sets : [];
-
-      let entry = map.get(key);
-      if (!entry) {
-        const meta = typeof getExerciseMeta === "function" ? getExerciseMeta(name) : null;
-        entry = {
-          key,
-          exerciseId: meta?.id || key,
-          name: meta?.name || name,
-          musclePrimary: meta?.muscleGroups?.primary || "",
-          maxWeightKg: 0,
-          maxWeightReps: 0,
-          maxWeightDate: "",
-          bestE1rmKg: 0,
-          bestE1rmDate: "",
-          maxReps: 0,
-          maxRepsWeightKg: 0,
-          maxVolumeKg: 0,
-          sessionsCount: 0
-        };
-        map.set(key, entry);
-      }
-
-      let sessionVolume = 0;
-      let hadCompletedSet = false;
-
-      for (const s of sets) {
-        if (s?.completed === false) continue;
-        const reps = Number(s?.reps) || 0;
-        const weight = Number(s?.weightKg ?? s?.weight) || 0;
-        if (reps <= 0 && weight <= 0) continue;
-
-        hadCompletedSet = true;
-        sessionVolume += reps * weight;
-
-        if (weight > entry.maxWeightKg || (weight === entry.maxWeightKg && reps > entry.maxWeightReps)) {
-          entry.maxWeightKg = weight;
-          entry.maxWeightReps = reps;
-          entry.maxWeightDate = workoutDate;
-        }
-
-        if (reps > entry.maxReps) {
-          entry.maxReps = reps;
-          entry.maxRepsWeightKg = weight;
-        }
-
-        if (weight > 0 && reps > 0) {
-          const e1rm = reps === 1 ? weight : weight * (1 + reps / 30);
-          if (e1rm > entry.bestE1rmKg) {
-            entry.bestE1rmKg = e1rm;
-            entry.bestE1rmDate = workoutDate;
-          }
-        }
-      }
-
-      if (hadCompletedSet) {
-        entry.sessionsCount += 1;
-        if (sessionVolume > entry.maxVolumeKg) {
-          entry.maxVolumeKg = sessionVolume;
-        }
-      }
-    }
-  }
-
-  return [...map.values()].sort((a, b) => b.maxWeightKg - a.maxWeightKg || a.name.localeCompare(b.name));
-}
-
 function isFitnessAdmin() {
   return Boolean(window.empIsFitnessAdmin || window.empCurrentUserRole === "admin");
 }
 
 function getExerciseCatalog() {
-  const saved = loadJson(STORAGE_KEY_EXERCISES, null);
-  if (!Array.isArray(saved) || saved.length === 0) {
-    saveJson(STORAGE_KEY_EXERCISES, FITNESS_EXERCISES);
-    return [...FITNESS_EXERCISES];
-  }
+  const catalog = new Map(
+    FITNESS_EXERCISES.map((exercise) => [String(exercise.id), { ...exercise, isBase: true }])
+  );
 
-  const catalog = new Map(FITNESS_EXERCISES.map((exercise) => [String(exercise.id), exercise]));
-  saved.forEach((exercise) => {
-    if (!exercise || !exercise.name) return;
+  (Array.isArray(sharedExercisesCache) ? sharedExercisesCache : []).forEach((exercise) => {
+    if (!exercise?.name) return;
     const id = String(exercise.id || exercise.name);
     catalog.set(id, { ...catalog.get(id), ...exercise });
   });
+
+  (Array.isArray(exercisesCache) ? exercisesCache : []).forEach((exercise) => {
+    if (!exercise?.name) return;
+    const id = String(exercise.id || exercise.name);
+    catalog.set(id, { ...catalog.get(id), ...exercise, isCustom: true });
+  });
+
   return [...catalog.values()];
 }
 
-function saveExerciseCatalog(list) {
-  saveJson(STORAGE_KEY_EXERCISES, list);
-  window.onEmpFitnessExercisesChanged?.(list);
+async function upsertPersonalExerciseToCloud(exercise) {
+  if (!exercise?.id) return;
+  const uid = resolveFitnessOwnerId();
+  const record = { ...exercise, ownerUid: uid || null, isCustom: true };
+  exercisesCache = [record, ...exercisesCache.filter((ex) => String(ex.id) !== String(exercise.id))];
+  await upsertFitnessDoc("exercises", String(exercise.id), record);
+}
+
+async function upsertSharedExerciseToCloud(exercise) {
+  if (!exercise?.id) return;
+  const record = {
+    id: String(exercise.id),
+    name: exercise.name,
+    nameNl: exercise.nameNl || exercise.name,
+    nameEn: exercise.nameEn || exercise.name,
+    category: exercise.category || "Core / Functional",
+    type: exercise.type || "Compound",
+    equipment: exercise.equipment || "custom",
+    muscleGroups: exercise.muscleGroups || { primary: "core", secondary: [] },
+    isBase: Boolean(exercise.isBase),
+    updatedAt: new Date().toISOString()
+  };
+
+  sharedExercisesCache = [
+    record,
+    ...sharedExercisesCache.filter((ex) => String(ex.id) !== String(record.id))
+  ];
+
+  try {
+    await setDoc(doc(db, FITNESS_COLS.sharedExercises, record.id), record, { merge: true });
+  } catch (err) {
+    console.error("Shared exercise save failed:", err);
+    window.getAppContext?.()?.showToast?.("Kon gedeelde oefening niet opslaan.");
+  }
+}
+
+function deleteExerciseFromCloud(exerciseId) {
+  exercisesCache = exercisesCache.filter((ex) => String(ex.id) !== String(exerciseId));
+  deleteFitnessDoc("exercises", String(exerciseId));
 }
 
 function getMuscleLabel(code, lang) {
@@ -903,7 +928,6 @@ function bindExerciseCatalogEvents(panel) {
 
     const primary = panel.querySelector("#empFitNewExMuscle")?.value || "core";
     const equipment = panel.querySelector("#empFitNewExEquip")?.value.trim() || "custom";
-    const catalog = getExerciseCatalog();
 
     const newExercise = {
       id: `ex-custom-${Date.now()}`,
@@ -918,7 +942,7 @@ function bindExerciseCatalogEvents(panel) {
       isCustom: true
     };
 
-    saveExerciseCatalog([newExercise, ...catalog]);
+    upsertExerciseToCloud(newExercise);
     modalState = null;
     renderExercisesPanel();
   });
@@ -926,7 +950,6 @@ function bindExerciseCatalogEvents(panel) {
   panel.querySelectorAll("[data-close-exercise-editor]").forEach((button) => {
     button.addEventListener("click", (event) => {
       if (event.target !== button || button.dataset.closeExerciseEditor !== "1") return;
-      if (button.classList.contains("emp-fit-modal-backdrop") && event.target !== button) return;
       modalState = null;
       renderExercisesPanel();
     });
@@ -936,10 +959,9 @@ function bindExerciseCatalogEvents(panel) {
     btn.addEventListener("click", () => {
       if (!isFitnessAdmin()) return;
       const targetId = btn.dataset.exToggleBase;
-      const next = getExerciseCatalog().map((ex) =>
-        ex.id === targetId ? { ...ex, isBase: !ex.isBase } : ex
-      );
-      saveExerciseCatalog(next);
+      const ex = getExerciseCatalog().find((item) => String(item.id) === String(targetId));
+      if (!ex) return;
+      upsertExerciseToCloud({ ...ex, isBase: !ex.isBase });
       renderExercisesPanel();
     });
   });
@@ -947,23 +969,29 @@ function bindExerciseCatalogEvents(panel) {
   panel.querySelectorAll("[data-ex-delete]").forEach((btn) => {
     btn.addEventListener("click", () => {
       const targetId = btn.dataset.exDelete;
-      const next = getExerciseCatalog().filter((ex) => ex.id !== targetId || !ex.isCustom);
-      saveExerciseCatalog(next);
+      const ex = exercisesCache.find((item) => String(item.id) === String(targetId));
+      if (!ex?.isCustom) return;
+      deleteExerciseFromCloud(targetId);
       renderExercisesPanel();
     });
   });
 }
 
 function getTemplates() {
-  const saved = loadJson(STORAGE_KEY_TEMPLATES, null);
-  if (Array.isArray(saved) && saved.length > 0) return saved;
-  saveJson(STORAGE_KEY_TEMPLATES, DEFAULT_TEMPLATES);
-  return [...DEFAULT_TEMPLATES];
+  return resolveFitnessOwnerId() ? templatesCache : [];
 }
 
 function saveTemplates(list) {
-  saveJson(STORAGE_KEY_TEMPLATES, list);
-  window.onEmpFitnessTemplatesChanged?.(list);
+  const prevIds = new Set(getTemplates().map((t) => String(t.id)));
+  templatesCache = Array.isArray(list) ? list : [];
+
+  const nextIds = new Set(templatesCache.map((t) => String(t.id)));
+  templatesCache.forEach((t) => {
+    if (t?.id) upsertFitnessDoc("templates", String(t.id), t);
+  });
+  prevIds.forEach((id) => {
+    if (!nextIds.has(id)) deleteFitnessDoc("templates", id);
+  });
 }
 
 function publishRoutine(template) {
@@ -985,8 +1013,7 @@ function publishRoutine(template) {
 }
 
 window.getFitnessPulseSummary = (date = getSelectedFitnessDate()) => {
-  const workouts = loadJson(STORAGE_KEY_WORKOUTS, []);
-  const allWorkouts = Array.isArray(workouts) ? workouts : [];
+  const allWorkouts = getWorkoutsList();
   const workoutDate = (workout) => String(workout?.date || workout?.completedAt || workout?.createdAt || "").slice(0, 10);
   const workout = [...allWorkouts].sort((a, b) => {
     const dateOrder = workoutDate(b).localeCompare(workoutDate(a));
@@ -1002,7 +1029,11 @@ window.getFitnessPulseSummary = (date = getSelectedFitnessDate()) => {
     };
   }
   const durationMin = Number(workout.durationMin || workout.details?.durationMin) || 0;
-  const title = workout.title || workout.sportName || getSportLabel(workout.sportType, getLang()) || (getLang() === "en" ? "Workout" : "Training");
+  const title =
+    workout.title ||
+    workout.sportName ||
+    getSportLabel(workout.sportType, getLang()) ||
+    (getLang() === "en" ? "Workout" : "Training");
   return {
     value: durationMin ? `${durationMin} min` : title,
     detail: getLang() === "en" ? "Latest workout" : "Laatste workout",
@@ -1021,7 +1052,8 @@ window.duplicateSharedFitnessRoutine = async (routine) => {
     title,
     isPinned: false,
     visibility: "private",
-    source: "friend"
+    source: "friend",
+    updatedAt: new Date().toISOString()
   };
   saveTemplates([duplicate, ...getTemplates()]);
   if (fitnessInitialized && activeSubtab === "templates") renderTemplatesPanel();
@@ -1037,26 +1069,11 @@ function getSelectedDate() {
   return new Date().toISOString().slice(0, 10);
 }
 
-function loadJson(key, fallback) {
-  try {
-    const raw = localStorage.getItem(key);
-    return raw ? JSON.parse(raw) : fallback;
-  } catch {
-    return fallback;
-  }
-}
-
-function saveJson(key, value) {
-  try {
-    localStorage.setItem(key, JSON.stringify(value));
-  } catch {
-    // ignore storage quota errors
-  }
-}
-
 function getPinnedSports() {
-  const saved = loadJson(STORAGE_KEY_PINNED, null);
-  if (Array.isArray(saved) && saved.length >= 3 && saved.length <= 5) return saved;
+  if (!resolveFitnessOwnerId()) return [...DEFAULT_PINNED_SPORTS];
+  if (Array.isArray(pinnedSportsCache) && pinnedSportsCache.length >= 3 && pinnedSportsCache.length <= 5) {
+    return pinnedSportsCache;
+  }
   return [...DEFAULT_PINNED_SPORTS];
 }
 
@@ -1076,12 +1093,8 @@ function createEmptyWorkout(sportType = "weight_training", template = null) {
       visibility: template.visibility || window.getDefaultVisibility?.() || "private",
       notes: "",
       rpe: 3,
-      exercises: Array.isArray(template.exercises)
-        ? structuredClone(template.exercises)
-        : [],
-      segments: Array.isArray(template.segments)
-        ? structuredClone(template.segments)
-        : [],
+      exercises: Array.isArray(template.exercises) ? structuredClone(template.exercises) : [],
+      segments: Array.isArray(template.segments) ? structuredClone(template.segments) : [],
       details: {
         poolLengthM: 25,
         laps: 40,
@@ -1094,7 +1107,7 @@ function createEmptyWorkout(sportType = "weight_training", template = null) {
 
   const pinnedExercises =
     sportType === "weight_training" || sportType === "crossfit_hyrox"
-      ? (typeof getPinnedExercises === "function" ? getPinnedExercises() : []).map((name, idx) => ({
+      ? getPinnedExercises().map((name, idx) => ({
           id: `ex-${Date.now()}-${idx}`,
           name,
           supersetGroup: null,
@@ -1208,14 +1221,13 @@ function renderHistoryPanel() {
   if (!panel) return;
 
   const lang = getLang();
-  const raw = loadJson(STORAGE_KEY_WORKOUTS, []);
-  const allWorkouts = (Array.isArray(raw) ? raw : []).sort((a, b) => {
+  const raw = getWorkoutsList();
+  const allWorkouts = [...raw].sort((a, b) => {
     const dCmp = String(b?.date || "").localeCompare(String(a?.date || ""));
     if (dCmp !== 0) return dCmp;
     return String(b?.createdAt || "").localeCompare(String(a?.createdAt || ""));
   });
 
-  // Unieke sporten voor filterdropdown
   const sportCodes = [...new Set(allWorkouts.map((w) => getWorkoutSportId(w)).filter(Boolean))];
 
   const q = historyState.search.trim().toLowerCase();
@@ -1232,7 +1244,6 @@ function renderHistoryPanel() {
     return inTitle || inNotes || inEx;
   });
 
-  // Groeperen per datum (YYYY-MM-DD)
   const grouped = new Map();
   for (const w of filtered) {
     const d = String(w?.date || w?.completedAt || w?.createdAt || "").slice(0, 10) || "Onbekend";
@@ -1267,8 +1278,7 @@ function renderHistoryPanel() {
         </option>
         ${sportCodes
           .map((code) => {
-            const label =
-              typeof getSportLabel === "function" ? getSportLabel(code, lang) : code;
+            const label = typeof getSportLabel === "function" ? getSportLabel(code, lang) : code;
             return `<option value="${escapeAttr(code)}" ${historyState.sportFilter === code ? "selected" : ""}>${escapeHtml(label)}</option>`;
           })
           .join("")}
@@ -1293,10 +1303,7 @@ function renderHistoryPanel() {
                     .map((w) => {
                       const isExpanded = historyState.expandedIds.has(w.id);
                       const sportCode = getWorkoutSportId(w);
-                      const sportIcon =
-                        typeof getWorkoutSportIcon === "function"
-                          ? getWorkoutSportIcon(w)
-                          : (typeof getSportByCode === "function" ? (getSportByCode(sportCode)?.icon || "🏋️") : "🏋️");
+                      const sportIcon = getWorkoutSportIcon(w);
                       const exCount = getWorkoutExercises(w).length;
                       const meta = [
                         w.startTime ? escapeHtml(w.startTime) : "",
@@ -1405,18 +1412,20 @@ function normalizeExerciseKey(name = "") {
 }
 
 function getPrMap() {
-  return loadJson(STORAGE_KEY_PRS, {});
+  const map = {};
+  for (const r of getPrRecords()) {
+    if (r.kind === "strength" && r.exerciseKey) {
+      map[normalizeExerciseKey(r.exerciseName || r.exerciseKey)] = { weightKg: Number(r.bestWeightKg) || 0 };
+    }
+  }
+  return map;
 }
 
 function computeStrengthTotals(workout) {
   let totalVolumeKg = 0;
   let completedSets = 0;
-  const prMap = getPrMap();
-  const prSetKeys = new Set();
 
   (workout.exercises || []).forEach((ex) => {
-    const key = normalizeExerciseKey(ex.name);
-    const currentBest = prMap[key]?.weightKg || 0;
     (ex.sets || []).forEach((s) => {
       const w = Number(s.weightKg) || 0;
       const r = Number(s.reps) || 0;
@@ -1425,13 +1434,10 @@ function computeStrengthTotals(workout) {
         totalVolumeKg += w * r;
         completedSets += 1;
       }
-      if (w > 0 && r >= 1 && !isWarmup && w > currentBest) {
-        prSetKeys.add(`${ex.id}:${s._idx ?? ""}`);
-      }
     });
   });
 
-  return { totalVolumeKg, completedSets, prMap };
+  return { totalVolumeKg, completedSets };
 }
 
 function computeRunTotals(segments = []) {
@@ -1616,21 +1622,21 @@ function renderLoggedWorkoutsForDayHtml(
 
             return `
               <div class="emp-fit-tpl-card">
-  <div class="emp-fit-tpl-top">
-    <div style="min-width:0;">
-      <div style="display:flex;align-items:center;gap:8px;">
-        <span class="emp-fit-sport-icon" aria-hidden="true">${sportIcon}</span>
-        <strong>${escapeHtml(w.title || sportCode || "Workout")}</strong>
-        ${w.hasPr ? `<span class="emp-fit-pr-badge">🏆 PR</span>` : ""}
-      </div>
-      <div class="emp-fit-tpl-meta">${meta.join(" · ")}</div>
-    </div>
-    <div class="emp-fit-actions-inline">
-      <button type="button" class="emp-fit-btn" data-log-wo-edit="${escapeAttr(w.id)}" title="${lang === "en" ? "Edit workout" : "Training bewerken"}" aria-label="${lang === "en" ? "Edit workout" : "Training bewerken"}">✎</button>
-      <button type="button" class="emp-fit-icon-danger" data-log-wo-delete="${escapeAttr(w.id)}" title="${lang === "en" ? "Delete" : "Verwijderen"}">✕</button>
-    </div>
-  </div>
-</div>
+                <div class="emp-fit-tpl-top">
+                  <div style="min-width:0;">
+                    <div style="display:flex;align-items:center;gap:8px;">
+                      <span class="emp-fit-sport-icon" aria-hidden="true">${sportIcon}</span>
+                      <strong>${escapeHtml(w.title || sportCode || "Workout")}</strong>
+                      ${w.hasPr ? `<span class="emp-fit-pr-badge">🏆 PR</span>` : ""}
+                    </div>
+                    <div class="emp-fit-tpl-meta">${meta.join(" · ")}</div>
+                  </div>
+                  <div class="emp-fit-actions-inline">
+                    <button type="button" class="emp-fit-btn" data-log-wo-edit="${escapeAttr(w.id)}" title="${lang === "en" ? "Edit workout" : "Training bewerken"}" aria-label="${lang === "en" ? "Edit workout" : "Training bewerken"}">✎</button>
+                    <button type="button" class="emp-fit-icon-danger" data-log-wo-delete="${escapeAttr(w.id)}" title="${lang === "en" ? "Delete" : "Verwijderen"}">✕</button>
+                  </div>
+                </div>
+              </div>
             `;
           })
           .join("")}
@@ -1638,9 +1644,9 @@ function renderLoggedWorkoutsForDayHtml(
     </div>
   `;
 }
+
 function startEditingWorkout(workoutId) {
-  const workouts = loadJson(STORAGE_KEY_WORKOUTS, []);
-  const target = (Array.isArray(workouts) ? workouts : []).find((w) => String(w.id) === String(workoutId));
+  const target = getWorkoutsList().find((w) => String(w.id) === String(workoutId));
   if (!target) return;
 
   const cloned = structuredClone ? structuredClone(target) : JSON.parse(JSON.stringify(target));
@@ -1668,13 +1674,12 @@ function startEditingWorkout(workoutId) {
 }
 
 function deleteLoggedWorkout(workoutId) {
-  const workouts = loadJson(STORAGE_KEY_WORKOUTS, []);
-  const list = Array.isArray(workouts) ? workouts : [];
+  const list = getWorkoutsList();
   const next = list.filter((w) => String(w.id) !== String(workoutId));
   if (next.length === list.length) return;
 
-  saveJson(STORAGE_KEY_WORKOUTS, next);
-  window.onEmpFitnessWorkoutsChanged?.(next);
+  workoutsCache = next;
+  deleteFitnessDoc("workouts", String(workoutId));
   window.dispatchEvent(new CustomEvent("empulse:pulse-data-updated"));
 
   if (activeWorkout?.editingWorkoutId === workoutId) {
@@ -1682,7 +1687,7 @@ function deleteLoggedWorkout(workoutId) {
   }
 
   try {
-    syncStrengthPrsFromWorkouts?.(next);
+    syncStrengthPrsFromWorkouts(next);
   } catch (err) {
     console.warn("[fitness] PR sync after delete failed:", err);
   }
@@ -1715,13 +1720,14 @@ function bindDayWorkoutsEvents(panel) {
 }
 
 function renderStrengthEditor(prMap, totalVolumeKg, lang) {
+  const pinnedList = getPinnedExercises();
+
   return `
     ${(activeWorkout.exercises || [])
       .map((ex, exIdx) => {
         const key = normalizeExerciseKey(ex.name);
         const bestWeight = prMap[key]?.weightKg || 0;
         const sets = ex.sets || [];
-        const pinnedList = typeof getPinnedExercises === "function" ? getPinnedExercises() : [];
         const isPinned = pinnedList.some(
           (name) => String(name).toLowerCase() === String(ex.name || "").toLowerCase()
         );
@@ -1730,16 +1736,16 @@ function renderStrengthEditor(prMap, totalVolumeKg, lang) {
             <div class="emp-fit-exercise-head">
               <strong>${escapeHtml(ex.name || (lang === "en" ? "Exercise" : "Oefening"))}</strong>
               <div class="emp-fit-actions-inline">
-<button
-  type="button"
-  class="emp-fit-btn ${isPinned ? "is-active" : ""}"
-  data-pin-exercise="${escapeAttr(ex.name || ex.exerciseName || "")}"
-  style="${isPinned ? "opacity:1;" : "opacity:0.45;"}"
-  title="${lang === "en" ? "Pin / unpin exercise" : "Oefening vastzetten / losmaken"}"
-  aria-label="${lang === "en" ? "Pin / unpin exercise" : "Oefening vastzetten / losmaken"}"
-  aria-pressed="${isPinned}">
-  📌
-</button>
+                <button
+                  type="button"
+                  class="emp-fit-btn ${isPinned ? "is-active" : ""}"
+                  data-pin-exercise="${escapeAttr(ex.name || ex.exerciseName || "")}"
+                  style="${isPinned ? "opacity:1;" : "opacity:0.45;"}"
+                  title="${lang === "en" ? "Pin / unpin exercise" : "Oefening vastzetten / losmaken"}"
+                  aria-label="${lang === "en" ? "Pin / unpin exercise" : "Oefening vastzetten / losmaken"}"
+                  aria-pressed="${isPinned}">
+                  📌
+                </button>
                 <button
                   type="button"
                   class="emp-fit-icon-danger"
@@ -1751,8 +1757,8 @@ function renderStrengthEditor(prMap, totalVolumeKg, lang) {
               </div>
             </div>
             <div class="emp-fit-col-head" style="grid-template-columns:62px 1fr 16px 1fr auto auto auto;">
-              <span>${lang === "en" ? "Set" : "Set"}</span>
-              <span>${lang === "en" ? "Reps" : "Reps"}</span>
+              <span>Set</span>
+              <span>Reps</span>
               <span></span>
               <span>${lang === "en" ? "Weight (kg)" : "Gewicht (kg)"}</span>
               <span class="emp-fit-col-head--center">${lang === "en" ? "Done" : "Klaar"}</span>
@@ -1895,7 +1901,7 @@ function renderModal(lang) {
   }
 
   if (modalState.type === "templates") {
-    const templates = loadJson(STORAGE_KEY_TEMPLATES, DEFAULT_TEMPLATES);
+    const templates = getTemplates();
     return `
       <div class="emp-fit-modal-backdrop" data-close-modal="1">
         <div class="emp-fit-modal">
@@ -1933,9 +1939,7 @@ function renderModal(lang) {
       .map((exercise) => ({
         ...exercise,
         pickerId: String(exercise.id || exercise.name),
-        displayName: lang === "en"
-          ? exercise.nameEn || exercise.name
-          : exercise.nameNl || exercise.name
+        displayName: lang === "en" ? exercise.nameEn || exercise.name : exercise.nameNl || exercise.name
       }))
       .sort((a, b) => a.displayName.localeCompare(b.displayName, lang));
 
@@ -2089,10 +2093,10 @@ function bindLogEvents(panel) {
       renderLogPanel();
     });
   });
+
   panel.querySelectorAll("[data-pin-exercise]").forEach((btn) => {
     btn.addEventListener("click", () => {
-      const exName = btn.dataset.pinExercise;
-      togglePinnedExercise(exName);
+      togglePinnedExercise(btn.dataset.pinExercise);
       renderLogPanel();
     });
   });
@@ -2185,10 +2189,7 @@ function bindLogEvents(panel) {
       } else if (act === "cancel-edit") {
         delete activeWorkout.editingWorkoutId;
         if (activeWorkout.details) delete activeWorkout.details.editingWorkoutId;
-        activeWorkout =
-          typeof createEmptyWorkout === "function"
-            ? createEmptyWorkout(activeWorkout.sportType)
-            : { ...activeWorkout, id: null, exercises: [], segments: [], notes: "", details: {} };
+        activeWorkout = createEmptyWorkout(activeWorkout.sportType);
         renderLogPanel();
       }
     });
@@ -2220,7 +2221,7 @@ function bindLogEvents(panel) {
   });
 
   panel.querySelectorAll("[data-pick-template]").forEach((btn) => {
-    const templates = loadJson(STORAGE_KEY_TEMPLATES, DEFAULT_TEMPLATES);
+    const templates = getTemplates();
     const tpl = templates.find((t) => t.id === btn.dataset.pickTemplate);
     btn.addEventListener("click", () => {
       if (tpl) activeWorkout = createEmptyWorkout(tpl.sportType, tpl);
@@ -2293,12 +2294,9 @@ function bindLogEvents(panel) {
   });
 
   panel.querySelector("[data-confirm-finish]")?.addEventListener("click", () => {
-    // 1. Alle ingevulde sets automatisch op voltooid zetten vóór totalen & PR's
     (activeWorkout.exercises || []).forEach((ex) => {
       (ex.sets || []).forEach((s) => {
-        const hasReps = Number(s.reps) > 0;
-        const hasWeight = Number(s.weightKg) > 0;
-        if (hasReps || hasWeight) {
+        if (Number(s.reps) > 0 || Number(s.weightKg) > 0) {
           s.completed = true;
         }
       });
@@ -2309,19 +2307,11 @@ function bindLogEvents(panel) {
       activeWorkout.details?.editingWorkoutId ||
       null;
 
-    const rawWorkouts = loadJson(STORAGE_KEY_WORKOUTS, []);
-    const workouts = Array.isArray(rawWorkouts) ? [...rawWorkouts] : [];
-    const existingIdx = editingId
-      ? workouts.findIndex((w) => String(w.id) === String(editingId))
-      : -1;
-    const existing = existingIdx !== -1 ? workouts[existingIdx] : null;
-
     const rpe = Number(activeWorkout.rpe) || 3;
     const notes = panel.querySelector("#empFitFinishNotes")?.value || "";
     const runStats = computeRunTotals(activeWorkout.segments);
     const strengthStats = computeStrengthTotals(activeWorkout);
 
-    // 2. Totale tijd: loopband via segmenten, anders live timer -> details -> sets-schatting
     const totalSetsCount = (activeWorkout.exercises || []).reduce(
       (sum, ex) => sum + (ex.sets?.length || 0),
       0
@@ -2344,9 +2334,13 @@ function bindLogEvents(panel) {
     const cleanDetails = { ...(activeWorkout.details || {}) };
     delete cleanDetails.editingWorkoutId;
 
+    const existing = editingId
+      ? getWorkoutsList().find((w) => String(w.id) === String(editingId))
+      : null;
+
     const workoutDoc = {
       id: existing ? existing.id : `wo-${Date.now()}`,
-      userId: existing?.userId || window.empCurrentUserId || "local",
+      userId: existing?.userId || resolveFitnessOwnerId() || "local",
       sportType: activeWorkout.sportType,
       category: getSportByCode(activeWorkout.sportType).category,
       title: activeWorkout.title,
@@ -2374,24 +2368,7 @@ function bindLogEvents(panel) {
       updatedAt: nowIso
     };
 
-    const nextWorkouts =
-      existingIdx !== -1
-        ? workouts.map((w, i) => (i === existingIdx ? workoutDoc : w))
-        : [workoutDoc, ...workouts];
-
-    saveJson(STORAGE_KEY_WORKOUTS, nextWorkouts);
-    window.onEmpFitnessWorkoutsChanged?.(nextWorkouts);
-    window.dispatchEvent(new CustomEvent("empulse:pulse-data-updated"));
-
-    try {
-      syncStrengthPrsFromWorkouts?.(nextWorkouts);
-      evaluateWorkoutAgainstSportGoals?.(workoutDoc);
-    } catch (err) {
-      console.warn("[fitness] PR/goal sync after save failed:", err);
-    }
-
-    // Hook voor latere Firestore-sync
-    window.onEmpFitnessWorkoutSaved?.(workoutDoc);
+    saveWorkoutRecord(workoutDoc, editingId);
 
     modalState = null;
     activeWorkout = createEmptyWorkout(activeWorkout.sportType);
@@ -2424,7 +2401,9 @@ export function initFitnessView() {
     fitnessInitialized = true;
   }
 
-  switchFitnessSubtab(activeSubtab);
+  ensureFitnessOwnerState().finally(() => {
+    switchFitnessSubtab(activeSubtab);
+  });
 }
 
 export function switchFitnessSubtab(tab) {
@@ -2464,7 +2443,7 @@ function renderPrsPanel() {
     const strengthPrs = syncStrengthPrsFromWorkouts()
       .sort((a, b) => b.bestWeightKg - a.bestWeightKg || a.exerciseName.localeCompare(b.exerciseName));
     const goals = getSportGoals();
-    const catalog = typeof getExerciseCatalog === "function" ? getExerciseCatalog() : [];
+    const catalog = getExerciseCatalog();
     const q = prSearch.trim().toLowerCase();
 
     const filteredStrength =
@@ -2653,7 +2632,8 @@ function bindPrGoalEvents(panel) {
       bestE1rmKg: Number((reps === 1 ? weightKg : weightKg * (1 + reps / 30)).toFixed(1)),
       bestDate: new Date().toISOString().slice(0, 10),
       source: "baseline",
-      previousBest: null
+      previousBest: null,
+      updatedAt: new Date().toISOString()
     });
     savePrRecords(records);
     showManualPrBox = false;
@@ -2677,7 +2657,8 @@ function bindPrGoalEvents(panel) {
         direction: metric === "pace_min_km" ? "at_most" : "at_least",
         bestValue: null,
         achievedDate: null,
-        isAchieved: false
+        isAchieved: false,
+        updatedAt: new Date().toISOString()
       },
       ...getSportGoals()
     ];
@@ -2689,54 +2670,6 @@ function bindPrGoalEvents(panel) {
     btn.addEventListener("click", () => {
       const id = btn.dataset.goalDelete;
       saveSportGoals(getSportGoals().filter((g) => g.id !== id));
-      renderPrsPanel();
-    });
-  });
-}
-
-function bindPrPanelEvents(panel) {
-  panel.querySelector("#empFitPrSearch")?.addEventListener("input", (e) => {
-    prSearch = e.target.value;
-  });
-  panel.querySelector("#empFitPrSearch")?.addEventListener("change", () => {
-    renderPrsPanel();
-  });
-
-  panel.querySelectorAll("[data-pr-filter]").forEach((btn) => {
-    btn.addEventListener("click", () => {
-      prFilterMode = btn.dataset.prFilter || "all";
-      renderPrsPanel();
-    });
-  });
-
-  panel.querySelector("[data-pr-add]")?.addEventListener("click", () => {
-    const exerciseName = panel.querySelector("#empFitPrExercise")?.value.trim();
-    const weightKg = Number(panel.querySelector("#empFitPrWeight")?.value) || 0;
-    const reps = Number(panel.querySelector("#empFitPrReps")?.value) || 0;
-    const notes = panel.querySelector("#empFitPrNotes")?.value.trim() || "";
-    if (!exerciseName || (weightKg <= 0 && reps <= 0)) return;
-
-    const next = [
-      {
-        id: `pr-${Date.now()}`,
-        exerciseKey: normalizePrKey(exerciseName),
-        exerciseName,
-        weightKg,
-        reps,
-        notes,
-        createdAt: new Date().toISOString()
-      },
-      ...getManualPrs()
-    ];
-
-    saveManualPrs(next);
-    renderPrsPanel();
-  });
-
-  panel.querySelectorAll("[data-pr-delete]").forEach((btn) => {
-    btn.addEventListener("click", () => {
-      const id = btn.dataset.prDelete;
-      saveManualPrs(getManualPrs().filter((pr) => pr.id !== id));
       renderPrsPanel();
     });
   });
@@ -3057,7 +2990,7 @@ function bindTemplateEvents(panel) {
   panel.querySelectorAll("[data-tpl-pin]").forEach((btn) => {
     btn.addEventListener("click", () => {
       const list = getTemplates().map((t) =>
-        t.id === btn.dataset.tplPin ? { ...t, isPinned: !t.isPinned } : t
+        t.id === btn.dataset.tplPin ? { ...t, isPinned: !t.isPinned, updatedAt: new Date().toISOString() } : t
       );
       saveTemplates(list);
       renderTemplatesPanel();
@@ -3068,7 +3001,11 @@ function bindTemplateEvents(panel) {
     btn.addEventListener("click", () => {
       const list = getTemplates().map((t) =>
         t.id === btn.dataset.tplVis
-          ? { ...t, visibility: t.visibility === "friends" ? "private" : "friends" }
+          ? {
+              ...t,
+              visibility: t.visibility === "friends" ? "private" : "friends",
+              updatedAt: new Date().toISOString()
+            }
           : t
       );
       saveTemplates(list);
@@ -3138,6 +3075,10 @@ function bindTemplateEvents(panel) {
 
 window.initFitnessView = initFitnessView;
 window.switchFitnessSubtab = switchFitnessSubtab;
+window.syncFitnessOwner = (uid) => ensureFitnessOwnerState(uid);
+window.addEventListener("empulse:auth-changed", (e) => {
+  ensureFitnessOwnerState(e.detail?.userId ?? null);
+});
 window.empFitnessDebug = {
   sportsCount: FITNESS_SPORTS.length,
   defaultPinned: DEFAULT_PINNED_SPORTS
