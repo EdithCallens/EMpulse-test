@@ -78,11 +78,23 @@ jobs:
           path: prod-repo
 
       - name: Google Cloud aanmelden via GitHub OIDC
+        id: google-auth
         uses: google-github-actions/auth@v2
         with:
           workload_identity_provider: ${{ vars.GCP_WORKLOAD_IDENTITY_PROVIDER }}
           service_account: ${{ vars.GCP_SERVICE_ACCOUNT }}
           project_id: empulse-1c521
+          token_format: access_token
+
+      - name: Controleer OIDC-tokenuitwisseling
+        env:
+          ACCESS_TOKEN: ${{ steps.google-auth.outputs.access_token }}
+        run: |
+          if [[ -z "$ACCESS_TOKEN" ]]; then
+            echo "Google Cloud heeft geen tijdelijk toegangstoken uitgegeven."
+            exit 1
+          fi
+          echo "Google Cloud OIDC-tokenuitwisseling geslaagd."
 
       - name: Firebase CLI klaarzetten
         run: npm install --global firebase-tools@16.0.1
