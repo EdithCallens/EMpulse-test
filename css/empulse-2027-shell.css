@@ -5538,8 +5538,7 @@ body.emp-v2027-shell-active {
 #editStockBatchModal form,
 #addStockModal form,
 #consumeStockModal > div,
-#recipeEditorModal > div,
-#recipeStockModal > div {
+#recipeEditorModal > div {
   box-sizing: border-box;
   min-width: 0;
   max-width: 100%;

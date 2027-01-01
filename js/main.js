@@ -2,7 +2,7 @@ import {
   auth, db, googleProvider,
   signInWithPopup, signInWithRedirect, getRedirectResult,
   setPersistence, browserLocalPersistence, onAuthStateChanged, signOut,
-  doc, getDoc, setDoc, deleteDoc, collection, getDocs
+  doc, getDoc, setDoc, deleteDoc, collection, getDocs, writeBatch
 } from "./config/firebase.js";
 
 import { I18N, CATEGORY_TRANSLATIONS } from "./data/i18n.js";
@@ -550,47 +550,48 @@ async function initApp() {
   onAuthStateChanged(auth, async (user) => {
     if (user) {
       currentUser = user;
+      if (window.recipesMap instanceof Map) window.recipesMap.clear();
+      window.mealprepBatches = [];
+      window.mealprepStock = [];
+      window.stockBatches = [];
       await loadCloudUserData(user);
 
-      Promise.all([
+      await Promise.all([
         loadSharedProductsFromCloud(),
-        loadSharedExercisesFromCloud(),
-        (async () => {
-          try {
-            if (typeof loadRecipesAndStockFromFirestore === "function") {
-              await loadRecipesAndStockFromFirestore(user.uid);
-            } else if (typeof hydrateRecipesAndStock === "function") {
-              hydrateRecipesAndStock();
-            }
-          } catch (err) {
-            console.warn("Firestore recipes/stock load failed, falling back to localStorage:", err);
-            if (typeof hydrateRecipesAndStock === "function") {
-              hydrateRecipesAndStock();
-            }
-          }
-        })()
-      ]).then(() => {
-        // Exposeer gedeelde & persoonlijke producten voor de Voorraad-modal
-        if (typeof sharedProducts !== "undefined" && Array.isArray(sharedProducts)) {
-          window.sharedProducts = sharedProducts;
-        }
-        const ud = typeof getSafeUserData === "function" ? getSafeUserData() : null;
-        if (ud && Array.isArray(ud.customProducts)) {
-          window.personalProducts = ud.customProducts;
-        }
-
-        if (typeof window.setStockLocationFilter === "function") {
-          window.setStockLocationFilter(window.activeStockLocation || "all");
-        }
-        if (typeof renderCustomMealSlotsSettings === "function") {
-          renderCustomMealSlotsSettings();
-        }
-        if (typeof populateConsumeStockMealSelect === "function") {
-          populateConsumeStockMealSelect();
-        }
-      }).catch((err) => {
-        console.error("Startup data loading failed:", err);
+        loadSharedExercisesFromCloud()
+      ]).catch(err => {
+        console.error("Shared catalog loading failed:", err);
       });
+
+      try {
+        await loadRecipesAndStockFromFirestore(user.uid);
+      } catch (err) {
+        console.error("Firestore recipes/mealprep load failed:", err);
+        showToast(
+          currentLang === "en"
+            ? "Recipes and mealprep stock could not be loaded from the cloud."
+            : "Recepten en mealprep-voorraad konden niet uit de cloud worden geladen.",
+          "bg-rose-600"
+        );
+      }
+
+      if (typeof sharedProducts !== "undefined" && Array.isArray(sharedProducts)) {
+        window.sharedProducts = sharedProducts;
+      }
+      const ud = typeof getSafeUserData === "function" ? getSafeUserData() : null;
+      if (ud && Array.isArray(ud.customProducts)) {
+        window.personalProducts = ud.customProducts;
+      }
+
+      if (typeof window.setStockLocationFilter === "function") {
+        window.setStockLocationFilter(window.activeStockLocation || "all");
+      }
+      if (typeof renderCustomMealSlotsSettings === "function") {
+        renderCustomMealSlotsSettings();
+      }
+      if (typeof populateConsumeStockMealSelect === "function") {
+        populateConsumeStockMealSelect();
+      }
 
       // 2027-shell starten zodra de app geladen is
       await initV2027Shell({
@@ -615,6 +616,10 @@ async function initApp() {
       currentUser = null;
       window.sharedProducts = [];
       window.personalProducts = [];
+      if (window.recipesMap instanceof Map) window.recipesMap.clear();
+      window.mealprepBatches = [];
+      window.mealprepStock = [];
+      window.stockBatches = [];
       document.getElementById("empTopbar")?.classList.add("hidden");
       document.getElementById("empBottomNav")?.classList.add("hidden");
       document.body.classList.remove("emp-v2027-shell-active");
@@ -789,7 +794,7 @@ async function loadCloudUserData(user) {
       if (!userData.profile || typeof userData.profile !== "object") userData.profile = {};
       userData.profile.role = window.currentUserClaims.role;
       loadedFromCloud = true;
-      safeSetStorage(cacheKey, JSON.stringify(userData));
+      safeSetStorage(cacheKey, JSON.stringify(withoutLocalFoodStockData(userData)));
     } else {
       const legacyRaw = legacyCacheKeys
         .map(k => localStorage.getItem(k))
@@ -797,7 +802,7 @@ async function loadCloudUserData(user) {
       const parsedLegacy = safeJsonParse(legacyRaw);
 
       if (parsedLegacy) {
-        applyMigratedUserData(parsedLegacy);
+        applyMigratedUserData(withoutLocalFoodStockData(parsedLegacy));
       } else {
         applyMigratedUserData(userData);
       }
@@ -810,7 +815,7 @@ async function loadCloudUserData(user) {
         userData.lang = currentLang;
       }
       await saveUserData(true);
-      safeSetStorage(cacheKey, JSON.stringify(userData));
+      safeSetStorage(cacheKey, JSON.stringify(withoutLocalFoodStockData(userData)));
     }
   } catch (e) {
     console.error("Firestore read error, falling back to offline cache:", e);
@@ -819,7 +824,7 @@ async function loadCloudUserData(user) {
     const parsedCache = safeJsonParse(cachedRaw);
 
     if (parsedCache) {
-      applyMigratedUserData(parsedCache);
+      applyMigratedUserData(withoutLocalFoodStockData(parsedCache));
     } else {
       applyMigratedUserData(userData);
     }
@@ -1286,7 +1291,10 @@ async function saveUserData(showSavedToast = false) {
   if (!currentUser) return false;
   userData.schemaVersion = 5;
   userData.lang = currentLang;
-  localStorage.setItem(`${USER_DATA_CACHE_PREFIX}${currentUser.uid}`, JSON.stringify(userData));
+  localStorage.setItem(
+    `${USER_DATA_CACHE_PREFIX}${currentUser.uid}`,
+    JSON.stringify(withoutLocalFoodStockData(userData))
+  );
   try {
     await setDoc(doc(db, "users", currentUser.uid), userData, { merge: true });
     if (showSavedToast) showToast(I18N[currentLang].toastSaved, "bg-emerald-600");
@@ -1296,6 +1304,12 @@ async function saveUserData(showSavedToast = false) {
     showToast("Cloud sync warning: " + e.message, "bg-rose-600");
     return false;
   }
+}
+
+function withoutLocalFoodStockData(data) {
+  const snapshot = data && typeof data === "object" ? { ...data } : {};
+  ["recipes", "mealPreps", "fridge", "stockBatches"].forEach(key => delete snapshot[key]);
+  return snapshot;
 }
 
 window.savePulseTiles = async function (tiles, readinessInputs) {
@@ -1438,19 +1452,18 @@ function applyStaticTranslations() {
     lblMealPrepsTitle: t.mealPrepsTitle,
     lblMealPrepsSub: t.mealPrepsSub,
     btnNewMealPrep: t.newMealPrepBtn,
+    btnNewRecipe: t.newMealPrepBtn,
     lblPrepMealName: t.prepMealNameLabel,
+    lblRecipeVisibility: t.recipeVisibilityLabel,
+    optRecipePrivate: t.recipePrivate,
+    optRecipeFriends: t.recipeFriends,
+    lblMealPrepProductionDate: t.prepProductionDate,
+    lblMealPrepAllocations: t.prepAllocations,
     lblAddIngredientToPrep: t.addIngredientToPrepLabel,
     lblPrepIngredientsHeading: t.prepIngredientsHeading,
     lblPrepTotalMacrosTitle: t.prepTotalMacrosTitle,
     btnCancelPrepBuilder: t.cancel,
     btnSavePrepBuilder: t.save,
-    storePrepModalTitle: t.storePrepModalTitle,
-    lblStorePortionCount: t.storePortionCount,
-    lblStoreLocation: t.storeLocation,
-    optStoreFridge: t.locFridge,
-    optStoreFreezer: t.locFreezer,
-    optStorePantry: t.locPantry,
-    btnConfirmStorePrep: t.save,
     lblProdName: t.prodNameLabel,
     lblProdCategory: t.prodCatLabel,
     lblNewCategoryName: t.newCatNameLabel,
@@ -1489,8 +1502,7 @@ function applyStaticTranslations() {
     lblPrConfigHeading: t.prConfigHeading || "PR-metingen / PR Metrics",
     lblPrConfigHint: t.prConfigHint || "Selecteer welke metrics als PR gelden",
     lblPrepPortionsCount: t.prepPortionsLabel,
-    lblPrepFridgePortions: t.prepStoreFridgePortions,
-    lblPrepFreezerPortions: t.prepStoreFreezerPortions,
+    btnAddMealPrepAllocation: t.addAllocationLocation,
     lblExerciseDbTitle: t.exerciseDatabaseTitle,
     lblExerciseDbSub: t.exerciseDatabaseSub,
     btnAddDbExercise: t.toggleNewExerciseBtn,
@@ -1676,7 +1688,7 @@ window.switchTab = function (tab) {
       ? "products"
       : (tab === "recipes"
           ? "recipes"
-          : (tab === "fridge" ? (activeFuelSubtab === "recipes" ? "recipes" : "inventory") : "diary"));
+          : (tab === "fridge" ? "inventory" : "diary"));
     switchFuelSubtab(targetSubtab);
     if (targetSubtab === "recipes" && typeof renderRecipesTab === "function") {
       renderRecipesTab();
@@ -2184,7 +2196,8 @@ body: () => {
     },
 
     fridge: () => {
-      const prepStock = userData.fridge.filter(i => i.kind === "mealprep");
+      const prepStock = (Array.isArray(window.mealprepStock) ? window.mealprepStock : [])
+        .filter(item => Number(item.portions) > 0);
       return `
         <section onclick="switchTab('fridge')" class="bg-white rounded-3xl p-4 card-shadow border border-slate-100 space-y-2 cursor-pointer">
           <div class="flex items-center justify-between">
@@ -2195,7 +2208,7 @@ body: () => {
             ? `<p class="text-xs text-slate-500">${t.emptyFridge}</p>`
             : `<div class="flex flex-wrap gap-1.5">${prepStock.map(p => `
                 <span class="px-2.5 py-1 rounded-xl bg-amber-50 border border-amber-200 text-[11px] font-bold text-amber-900">
-                  ${p.location === "freezer" ? "❄️" : "🧊"} ${escapeHtml(p.name)}: <strong>${p.portions}x</strong>
+                  ${p.locationId === "freezer" ? "❄️" : "🧊"} ${escapeHtml(p.title || "Mealprep")} (${escapeHtml(p.locationName || p.locationId)}): <strong>${p.portions}x</strong>
                 </span>
               `).join("")}</div>`
           }
@@ -2517,8 +2530,9 @@ function renderDiaryTab() {
       ? `<p class="text-xs text-slate-400 italic py-2 border-t border-slate-100">${escapeHtml(t.emptySlot || "Nog niets gepland")}</p>`
       : items.map((item, itemIdx) => {
           const isPlanned = item?.status === "planned";
+          const portionsLabel = Number(Number(item?.portions || 1).toFixed(2));
           const qtyText = item?.isMealPrep || item?.isRecipe
-            ? `${fmtInt(item.portions || 1)} ${escapeHtml(String(t.portionsUnit || "port."))}`
+            ? `${portionsLabel} ${escapeHtml(String(t.portionsUnit || "port."))}`
             : `${fmtInt(item?.grams || 0)}g`;
 
           const statusBtn = isPlanned
@@ -2588,73 +2602,6 @@ function renderDiaryTab() {
   }).join("");
 }
 
-window.markMealItemConsumed = async function (slotIdx, itemIdx) {
-  try {
-    const rawDate =
-      (typeof selectedDate !== "undefined" && selectedDate) ||
-      window.currentDate ||
-      new Date().toISOString().slice(0, 10);
-    const dateKey =
-      typeof resolveDiaryDateKey === "function" ? resolveDiaryDateKey(rawDate) : rawDate;
-
-    const dayRec = typeof getDayRecord === "function" ? getDayRecord(dateKey) : null;
-    const slotKey = String(slotIdx);
-    const items = dayRec?.meals?.[slotKey];
-    if (!Array.isArray(items) || !items[itemIdx]) return;
-
-    const item = items[itemIdx];
-    const wasPlanned = item.status === "planned" || item.planned === true;
-    if (!wasPlanned) return;
-
-    // Status bijwerken naar verbruikt
-    item.status = "consumed";
-    item.planned = false;
-    item.consumedAt = new Date().toISOString();
-
-    // Voorraad verlagen indien afkomstig uit stock batch (en nog niet eerder afgetrokken)
-    if (item.source === "stock" && item.sourceBatchId && !item._stockDeducted) {
-      const batches = Array.isArray(window.stockBatches) ? window.stockBatches : [];
-      const bIdx = batches.findIndex((b) => b && String(b.id) === String(item.sourceBatchId));
-      const qty = Math.max(0.01, Number(item.portions ?? item.servings) || 1);
-
-      if (bIdx >= 0) {
-        const batch = batches[bIdx];
-        const remaining = Math.max(0, Number(((Number(batch.portions) || 0) - qty).toFixed(2)));
-        batch.portions = remaining;
-        item._stockDeducted = true;
-
-        if (remaining <= 0) {
-          batches.splice(bIdx, 1);
-          if (typeof deleteStockBatchFromFirestore === "function") {
-            try { await deleteStockBatchFromFirestore(batch.id); } catch (e) { console.warn(e); }
-          }
-        } else if (typeof saveStockBatchToFirestore === "function") {
-          try { await saveStockBatchToFirestore(batch); } catch (e) { console.warn(e); }
-        }
-      }
-
-      const ud = typeof getSafeUserData === "function" ? getSafeUserData() : null;
-      if (ud && Array.isArray(ud.stockBatches)) {
-        ud.stockBatches = batches.slice();
-      }
-      if (typeof persistRecipesAndStockLocal === "function") {
-        persistRecipesAndStockLocal();
-      }
-    }
-
-    if (typeof saveUserData === "function") {
-      try { await saveUserData(false); } catch (e) { console.warn(e); }
-    } else if (typeof saveUserDataLocal === "function") {
-      saveUserDataLocal();
-    }
-
-    if (typeof renderAllViews === "function") renderAllViews();
-    if (typeof renderDiaryTab === "function") renderDiaryTab();
-    if (typeof renderInventoryTab === "function") renderInventoryTab();
-  } catch (err) {
-    console.error("markMealItemConsumed failed:", err);
-  }
-};
 window.changeDayMacroProfile = async function (profId) {
   const day = getDayRecord(selectedDate);
   day.profileId = profId;
@@ -2702,6 +2649,22 @@ window.markMealItemConsumed = async function (slotIdx, itemIdx) {
     const wasPlanned = item.status === "planned" || item.planned === true;
     if (!wasPlanned) return;
 
+    let deductedMealPrepStock = false;
+    if (
+      item.stockCollection === "mealprepStock" &&
+      item.sourceStockId &&
+      !item.deductedFromStock
+    ) {
+      const qty = Math.max(0.01, Number(item.portions) || 1);
+      await changeMealPrepStockPortions(
+        item.sourceStockId,
+        -qty,
+        item.stockAllocationSnapshot
+      );
+      item.deductedFromStock = true;
+      deductedMealPrepStock = true;
+    }
+
     item.status = "consumed";
     item.planned = false;
     item.consumedAt = new Date().toISOString();
@@ -2747,13 +2710,27 @@ window.markMealItemConsumed = async function (slotIdx, itemIdx) {
       if (ud && Array.isArray(ud.stockBatches)) {
         ud.stockBatches = batches.slice();
       }
-      if (typeof persistRecipesAndStockLocal === "function") {
-        persistRecipesAndStockLocal();
-      }
     }
 
     if (typeof saveUserData === "function") {
-      try { await saveUserData(false); } catch (e) { console.warn(e); }
+      const saved = await saveUserData(false);
+      if (saved === false && deductedMealPrepStock) {
+        const qty = Math.max(0.01, Number(item.portions) || 1);
+        item.status = "planned";
+        item.planned = true;
+        item.deductedFromStock = false;
+        delete item.consumedAt;
+        await changeMealPrepStockPortions(
+          item.sourceStockId,
+          qty,
+          item.stockAllocationSnapshot
+        );
+        showToast(
+          currentLang === "en" ? "Meal could not be saved." : "Maaltijd kon niet worden opgeslagen.",
+          "bg-rose-600"
+        );
+        return;
+      }
     } else if (typeof saveUserDataLocal === "function") {
       saveUserDataLocal();
     }
@@ -2763,36 +2740,33 @@ window.markMealItemConsumed = async function (slotIdx, itemIdx) {
     if (typeof renderInventoryTab === "function") renderInventoryTab();
   } catch (err) {
     console.error("markMealItemConsumed failed:", err);
+    showToast(
+      currentLang === "en" ? "Mealprep stock could not be updated." : "Mealprepvoorraad kon niet worden bijgewerkt.",
+      "bg-rose-600"
+    );
   }
 };
 
 window.removeMealItem = async function (slotIdx, itemIdx) {
+  try {
   const day = getDayRecord(selectedDate);
   day.meals = (day.meals && typeof day.meals === "object") ? day.meals : {};
   const arr = Array.isArray(day.meals[String(slotIdx)]) ? day.meals[String(slotIdx)] : [];
-  const [removed] = arr.splice(itemIdx, 1);
-  day.meals[String(slotIdx)] = arr;
-  userData.fridge = Array.isArray(userData?.fridge) ? userData.fridge : [];
+  const removed = arr[itemIdx];
+  if (!removed) return;
 
+  let restoredMealPrepStock = false;
   if (removed && removed.deductedFromStock) {
-    if (removed.isMealPrep && removed.mealPrepId) {
-      const restorePortions = Number(removed.portions || 1);
-      const loc = removed.deductedLocation || "fridge";
-      const existing = userData.fridge.find(f => f.kind === "mealprep" && f.mealPrepId === removed.mealPrepId && f.location === loc);
-      if (existing) {
-        existing.portions = Number(existing.portions || 0) + restorePortions;
-      } else {
-        userData.fridge.push({
-          id: Date.now().toString(),
-          kind: "mealprep",
-          mealPrepId: removed.mealPrepId,
-          name: removed.name,
-          portions: restorePortions,
-          location: loc
-        });
-      }
+    if (removed.stockCollection === "mealprepStock" && removed.sourceStockId) {
+      await changeMealPrepStockPortions(
+        removed.sourceStockId,
+        Number(removed.portions) || 1,
+        removed.stockAllocationSnapshot
+      );
+      restoredMealPrepStock = true;
       showToast(I18N[currentLang].toastStockRestored, "bg-teal-600");
     } else if (removed.productId && removed.grams) {
+      userData.fridge = Array.isArray(userData?.fridge) ? userData.fridge : [];
       const loc = removed.deductedLocation || "fridge";
       const existing = userData.fridge.find(f => f.kind !== "mealprep" && f.productId === removed.productId && f.location === loc);
       if (existing) {
@@ -2811,9 +2785,35 @@ window.removeMealItem = async function (slotIdx, itemIdx) {
     }
   }
 
-  await saveUserData(false);
+  arr.splice(itemIdx, 1);
+  day.meals[String(slotIdx)] = arr;
+  const saved = await saveUserData(false);
+  if (saved === false && restoredMealPrepStock) {
+    arr.splice(itemIdx, 0, removed);
+    try {
+      await changeMealPrepStockPortions(
+        removed.sourceStockId,
+        -(Number(removed.portions) || 1),
+        removed.stockAllocationSnapshot
+      );
+    } catch (err) {
+      console.error("Mealprepvoorraad kon niet worden teruggezet na verwijderfout:", err);
+    }
+    showToast(
+      currentLang === "en" ? "Meal could not be removed." : "Maaltijd kon niet worden verwijderd.",
+      "bg-rose-600"
+    );
+    return;
+  }
   if (typeof renderAllViews === "function") renderAllViews();
   else { renderDiaryTab(); renderDashboardTab?.(); }
+  } catch (err) {
+    console.error("removeMealItem failed:", err);
+    showToast(
+      currentLang === "en" ? "Meal could not be removed." : "Maaltijd kon niet worden verwijderd.",
+      "bg-rose-600"
+    );
+  }
 };
 
 // ==================== 11. ADD FOOD / MEAL PREP TO DIARY ====================
@@ -2908,34 +2908,26 @@ window.renderMealFoodPicker = function () {
   }
 
   if (addFoodSourceMode === "mealpreps") {
-    if (userData.mealPreps.length === 0) {
-      listEl.innerHTML = `<p class="text-xs text-slate-400 italic py-6 text-center">${t.emptyMealPreps}</p>`;
+    const availableStock = (Array.isArray(window.mealprepStock) ? window.mealprepStock : [])
+      .filter(stock => Number(stock.portions) > 0)
+      .slice()
+      .sort((a, b) => String(a.expiryDate || "9999-12-31").localeCompare(String(b.expiryDate || "9999-12-31")));
+    if (availableStock.length === 0) {
+      listEl.innerHTML = `<p class="text-xs text-slate-400 italic py-6 text-center">${t.emptyMealPrepStock}</p>`;
       return;
     }
-    const sortedDiaryPreps = [...userData.mealPreps].sort((a, b) =>
-      (a.name || "").localeCompare(b.name || "", currentLang === "nl" ? "nl" : "en", { sensitivity: "base" })
-    );
-    listEl.innerHTML = sortedDiaryPreps.map(mp => {
-      const fridgeQty = userData.fridge
-        .filter(f => f.kind === "mealprep" && f.mealPrepId === mp.id && f.location === "fridge")
-        .reduce((s, x) => s + Number(x.portions || 0), 0);
-      const freezerQty = userData.fridge
-        .filter(f => f.kind === "mealprep" && f.mealPrepId === mp.id && f.location === "freezer")
-        .reduce((s, x) => s + Number(x.portions || 0), 0);
-      const pantryQty = userData.fridge
-        .filter(f => f.kind === "mealprep" && f.mealPrepId === mp.id && f.location === "pantry")
-        .reduce((s, x) => s + Number(x.portions || 0), 0);
+    listEl.innerHTML = availableStock.map(stock => {
+      const loc = stock.locationName || STOCK_LOCATION_NAMES[stock.locationId] || stock.locationId || "Voorraad";
+      const macros = normalizeMacroValues(stock.macrosPerServing);
+      const stockId = escapeHtml(String(stock.id));
       return `
-        <button onclick="selectMealPrepForDiary('${mp.id}')" class="w-full text-left p-3 rounded-2xl border border-amber-200/80 hover:border-amber-400 bg-amber-50/50 transition flex items-center justify-between gap-2">
+        <button onclick="selectMealPrepForDiary('${stockId}')" class="w-full text-left p-3 rounded-2xl border border-amber-200/80 hover:border-amber-400 bg-amber-50/50 transition flex items-center justify-between gap-2">
           <div class="min-w-0">
-            <div class="font-extrabold text-xs text-slate-900 truncate">🍱 ${escapeHtml(mp.name)}</div>
-            <div class="text-[11px] text-slate-600">${Math.round(mp.kcal)} kcal • P ${mp.protein.toFixed(1)}g • C ${mp.carbs.toFixed(1)}g • F ${mp.fat.toFixed(1)}g</div>
+            <div class="font-extrabold text-xs text-slate-900 truncate">🍱 ${escapeHtml(stock.title || "Mealprep")}</div>
+            <div class="text-[11px] text-slate-600">${escapeHtml(loc)} · ${Number(stock.portions)} ${t.portionsUnit} · ${Math.round(macros.kcal)} kcal / portie</div>
+            <div class="text-[10px] text-slate-500">${escapeHtml(stock.productionDate || "-")} · ${escapeHtml(stock.expiryDate || "-")}</div>
           </div>
-          <div class="flex flex-wrap justify-end gap-1 shrink-0 max-w-[130px]">
-            <span class="px-1.5 py-0.5 rounded bg-white border border-teal-200 text-[10px] font-extrabold text-teal-800">🧊 ${fridgeQty}</span>
-            <span class="px-1.5 py-0.5 rounded bg-white border border-sky-200 text-[10px] font-extrabold text-sky-800">❄️ ${freezerQty}</span>
-            <span class="px-1.5 py-0.5 rounded bg-white border border-amber-300 text-[10px] font-extrabold text-amber-900">🗄️ ${pantryQty}</span>
-          </div>
+          <span class="text-xs font-extrabold text-teal-700">+</span>
         </button>
       `;
     }).join("");
@@ -2971,33 +2963,21 @@ function populateStockLocationDropdown(isPrep, itemId) {
   let freezerAvail = 0;
   let pantryAvail = 0;
 
-  if (isPrep) {
-    fridgeAvail = userData.fridge
-      .filter(f => f.kind === "mealprep" && f.mealPrepId === itemId && f.location === "fridge")
-      .reduce((s, x) => s + Number(x.portions || 0), 0);
-    freezerAvail = userData.fridge
-      .filter(f => f.kind === "mealprep" && f.mealPrepId === itemId && f.location === "freezer")
-      .reduce((s, x) => s + Number(x.portions || 0), 0);
-    pantryAvail = userData.fridge
-      .filter(f => f.kind === "mealprep" && f.mealPrepId === itemId && f.location === "pantry")
-      .reduce((s, x) => s + Number(x.portions || 0), 0);
-  } else {
-    fridgeAvail = userData.fridge
-      .filter(f => f.kind !== "mealprep" && f.productId === itemId && f.location === "fridge")
-      .reduce((s, x) => s + Number(x.grams || 0), 0);
-    freezerAvail = userData.fridge
-      .filter(f => f.kind !== "mealprep" && f.productId === itemId && f.location === "freezer")
-      .reduce((s, x) => s + Number(x.grams || 0), 0);
-    pantryAvail = userData.fridge
-      .filter(f => f.kind !== "mealprep" && f.productId === itemId && f.location === "pantry")
-      .reduce((s, x) => s + Number(x.grams || 0), 0);
-  }
+  fridgeAvail = userData.fridge
+    .filter(item => item.kind !== "mealprep" && item.productId === itemId && item.location === "fridge")
+    .reduce((sum, item) => sum + Number(item.grams || 0), 0);
+  freezerAvail = userData.fridge
+    .filter(item => item.kind !== "mealprep" && item.productId === itemId && item.location === "freezer")
+    .reduce((sum, item) => sum + Number(item.grams || 0), 0);
+  pantryAvail = userData.fridge
+    .filter(item => item.kind !== "mealprep" && item.productId === itemId && item.location === "pantry")
+    .reduce((sum, item) => sum + Number(item.grams || 0), 0);
 
   const unitStr = `${t.portionsUnit}`;
   sel.innerHTML = `
-    <option value="fridge">${t.stockOptionFridge.replace("{0}", isPrep ? fridgeAvail + " " + unitStr : fridgeAvail + "g")}</option>
-    <option value="freezer">${t.stockOptionFreezer.replace("{0}", isPrep ? freezerAvail + " " + unitStr : freezerAvail + "g")}</option>
-    <option value="pantry">${t.stockOptionPantry.replace("{0}", isPrep ? pantryAvail + " " + unitStr : pantryAvail + "g")}</option>
+    <option value="fridge">${t.stockOptionFridge.replace("{0}", fridgeAvail + "g")}</option>
+    <option value="freezer">${t.stockOptionFreezer.replace("{0}", freezerAvail + "g")}</option>
+    <option value="pantry">${t.stockOptionPantry.replace("{0}", pantryAvail + "g")}</option>
   `;
 
   if (fridgeAvail > 0) {
@@ -3040,45 +3020,24 @@ window.selectProductForMeal = function (prodId) {
   updateSelectedFoodPreview();
 };
 
-window.selectMealPrepForDiary = function (prepId) {
-  const mp = userData.mealPreps.find(m => m.id === prepId);
-  if (!mp) return;
-  selectedFoodForMeal = { kind: "mealprep", data: mp };
+window.selectMealPrepForDiary = function (stockId) {
+  const stock = (Array.isArray(window.mealprepStock) ? window.mealprepStock : [])
+    .find(item => String(item.id) === String(stockId));
+  if (!stock) return;
+  selectedFoodForMeal = { kind: "mealprepStock", data: stock };
   document.getElementById("selectedFoodBox")?.classList.remove("hidden");
   const stockCheckbox = document.getElementById("deductFromFridgeCheck");
   if (stockCheckbox) {
-    stockCheckbox.disabled = false;
-    stockCheckbox.closest("label")?.classList.remove("hidden");
-  }
-  document.getElementById("selectedFoodName").textContent = `🍱 ${mp.name}`;
-  document.getElementById("lblGramsInput").textContent = I18N[currentLang].portionsLabel;
-  const qtyInput = document.getElementById("foodGramsInput");
-  qtyInput.value = 1;
-  qtyInput.step = "0.5";
-  populateStockLocationDropdown(true, prepId);
-  updateSelectedFoodPreview();
-};
-
-window.selectRecipeForDiary = function (recipeId) {
-  const recipe = getRecipesList().find(item => item.id === String(recipeId));
-  if (!recipe) return;
-
-  const { perServing } = computeRecipeMacros(recipe);
-  selectedFoodForMeal = { kind: "recipe", data: recipe, perServing };
-  document.getElementById("selectedFoodBox")?.classList.remove("hidden");
-  document.getElementById("selectedFoodName").textContent = `🍽️ ${recipe.title}`;
-  document.getElementById("lblGramsInput").textContent = I18N[currentLang].portionsLabel;
-
-  const qtyInput = document.getElementById("foodGramsInput");
-  qtyInput.value = 1;
-  qtyInput.step = "0.5";
-
-  const stockCheckbox = document.getElementById("deductFromFridgeCheck");
-  if (stockCheckbox) {
-    stockCheckbox.checked = false;
+    stockCheckbox.checked = true;
     stockCheckbox.disabled = true;
     stockCheckbox.closest("label")?.classList.add("hidden");
   }
+  document.getElementById("selectedFoodName").textContent = `🍱 ${stock.title || "Mealprep"} · ${stock.locationName || stock.locationId}`;
+  document.getElementById("lblGramsInput").textContent = I18N[currentLang].portionsLabel;
+  const qtyInput = document.getElementById("foodGramsInput");
+  qtyInput.value = 1;
+  qtyInput.max = Number(stock.portions) || 1;
+  qtyInput.step = "0.5";
   document.getElementById("stockSourceSelectorRow")?.classList.add("hidden");
   updateSelectedFoodPreview();
 };
@@ -3086,12 +3045,9 @@ window.selectRecipeForDiary = function (recipeId) {
 window.updateSelectedFoodPreview = function () {
   if (!selectedFoodForMeal) return;
   const qty = Math.max(0.1, Number(document.getElementById("foodGramsInput")?.value || 1));
-  if (selectedFoodForMeal.kind === "mealprep") {
+  if (selectedFoodForMeal.kind === "mealprepStock") {
     const mp = selectedFoodForMeal.data;
-    document.getElementById("selectedFoodPreviewMacros").textContent =
-      `${Math.round(mp.kcal * qty)} kcal • P ${(mp.protein * qty).toFixed(1)}g`;
-  } else if (selectedFoodForMeal.kind === "recipe") {
-    const macros = selectedFoodForMeal.perServing;
+    const macros = normalizeMacroValues(mp.macrosPerServing);
     document.getElementById("selectedFoodPreviewMacros").textContent =
       `${Math.round(macros.kcal * qty)} kcal • P ${(macros.protein * qty).toFixed(1)}g`;
   } else {
@@ -3105,7 +3061,7 @@ window.updateSelectedFoodPreview = function () {
 window.confirmAddFoodToMeal = async function () {
   if (!selectedFoodForMeal) return;
   const qty = Math.max(0.1, Number(document.getElementById("foodGramsInput")?.value || 1));
-  const deductStock = selectedFoodForMeal.kind !== "recipe" && !!document.getElementById("deductFromFridgeCheck")?.checked;
+  const deductStock = !!document.getElementById("deductFromFridgeCheck")?.checked;
   const chosenLocation = document.getElementById("deductFromLocationSelect")?.value || "fridge";
   const status = document.getElementById("mealConsumptionStatus")?.value || "consumed";
   const slotSelVal = document.getElementById("addFoodMealSlotSelect")?.value;
@@ -3117,52 +3073,51 @@ window.confirmAddFoodToMeal = async function () {
 
   let actuallyDeducted = false;
 
-  if (selectedFoodForMeal.kind === "mealprep") {
-    const mp = selectedFoodForMeal.data;
-    if (deductStock) {
-      let remainingToDeduct = qty;
-      userData.fridge.forEach(f => {
-        if (remainingToDeduct > 0 && f.kind === "mealprep" && f.mealPrepId === mp.id && f.location === chosenLocation) {
-          const take = Math.min(Number(f.portions || 0), remainingToDeduct);
-          f.portions = Number((Number(f.portions || 0) - take).toFixed(2));
-          remainingToDeduct -= take;
-          if (take > 0) actuallyDeducted = true;
-        }
-      });
-      userData.fridge = userData.fridge.filter(f => (f.kind === "mealprep" ? Number(f.portions) > 0 : Number(f.grams) > 0));
+  if (selectedFoodForMeal.kind === "mealprepStock") {
+    const stock = selectedFoodForMeal.data;
+    const macros = normalizeMacroValues(stock.macrosPerServing);
+    if (qty > Number(stock.portions) + 0.0001) {
+      showToast(
+        currentLang === "en" ? "Not enough portions at this location." : "Niet genoeg porties op deze locatie.",
+        "bg-rose-600"
+      );
+      return;
     }
-
+    const allocationSnapshot = { ...stock };
+    if (status !== "planned") {
+      try {
+        await changeMealPrepStockPortions(stock.id, -qty, allocationSnapshot);
+      } catch (err) {
+        console.error("Mealprepvoorraad kon niet worden afgeschreven:", err);
+        showToast(
+          currentLang === "en" ? "Mealprep stock could not be updated." : "Mealprepvoorraad kon niet worden bijgewerkt.",
+          "bg-rose-600"
+        );
+        return;
+      }
+      actuallyDeducted = true;
+    }
     day.meals[slotKey].push({
       isMealPrep: true,
-      mealPrepId: mp.id,
-      name: mp.name,
+      stockCollection: "mealprepStock",
+      sourceStockId: stock.id,
+      sourceBatchId: stock.batchId,
+      recipeId: stock.recipeId || null,
+      stockAllocationSnapshot: allocationSnapshot,
+      name: stock.title || "Mealprep",
       portions: qty,
       status,
+      planned: status === "planned",
       deductedFromStock: actuallyDeducted,
-      deductedLocation: actuallyDeducted ? chosenLocation : null,
-      kcal: Number((mp.kcal * qty).toFixed(1)),
-      protein: Number((mp.protein * qty).toFixed(1)),
-      carbs: Number((mp.carbs * qty).toFixed(1)),
-      fat: Number((mp.fat * qty).toFixed(1)),
-      fiber: Number(((mp.fiber || 0) * qty).toFixed(1))
-    });
-  } else if (selectedFoodForMeal.kind === "recipe") {
-    const recipe = selectedFoodForMeal.data;
-    const macros = selectedFoodForMeal.perServing;
-    day.meals[slotKey].push({
-      isMealPrep: false,
-      isRecipe: true,
-      recipeId: recipe.id,
-      name: recipe.title,
-      portions: qty,
-      status,
-      deductedFromStock: false,
-      deductedLocation: null,
-      kcal: Number((macros.kcal * qty).toFixed(1)),
-      protein: Number((macros.protein * qty).toFixed(1)),
-      carbs: Number((macros.carbs * qty).toFixed(1)),
-      fat: Number((macros.fat * qty).toFixed(1)),
-      fiber: Number((macros.fiber * qty).toFixed(1))
+      deductedLocation: stock.locationName || stock.locationId,
+      location: stock.locationName || stock.locationId,
+      productionDate: stock.productionDate || null,
+      expiryDate: stock.expiryDate || null,
+      kcal: Number((macros.kcal * qty).toFixed(2)),
+      protein: Number((macros.protein * qty).toFixed(2)),
+      carbs: Number((macros.carbs * qty).toFixed(2)),
+      fat: Number((macros.fat * qty).toFixed(2)),
+      fiber: Number((macros.fiber * qty).toFixed(2)),
     });
   } else {
     const p = selectedFoodForMeal.data;
@@ -3196,71 +3151,93 @@ window.confirmAddFoodToMeal = async function () {
     });
   }
 
-  await saveUserData(false);
+  try {
+    const saved = await saveUserData(false);
+    if (saved === false) throw new Error("Dagboek kon niet naar Firestore worden opgeslagen.");
+  } catch (err) {
+    const loggedItem = day.meals[slotKey][day.meals[slotKey].length - 1];
+    if (loggedItem?.stockCollection === "mealprepStock") {
+      if (loggedItem.deductedFromStock) {
+        try {
+          await changeMealPrepStockPortions(
+            loggedItem.sourceStockId,
+            Number(loggedItem.portions) || 1,
+            loggedItem.stockAllocationSnapshot
+          );
+        } catch (restoreErr) {
+          console.error("Mealprepvoorraad kon niet worden hersteld na logfout:", restoreErr);
+        }
+      }
+      day.meals[slotKey].pop();
+    }
+    console.error("Maaltijd kon niet worden opgeslagen:", err);
+    showToast(
+      currentLang === "en" ? "Meal could not be saved." : "Maaltijd kon niet worden opgeslagen.",
+      "bg-rose-600"
+    );
+    return;
+  }
   closeModal("addFoodModal");
   renderAllViews();
 };
 
 // ==================== 12. MEAL PREP BUILDER ====================
+function formatMealPrepMacros(macros) {
+  const amount = key => {
+    const value = Number(macros?.[key]) || 0;
+    return String(Number(value.toFixed(1)));
+  };
+  return `${FUEL_ICONS.kcal} ${fmtInt(macros?.kcal)} kcal · ${FUEL_ICONS.fat} ${amount("fat")}g · ${FUEL_ICONS.carbs} ${amount("carbs")}g · ${FUEL_ICONS.fiber} ${amount("fiber")}g · ${FUEL_ICONS.protein} ${amount("protein")}g`;
+}
+
 function calculateMealPrepTotals(ingredients) {
-  let totalGrams = 0, kcal = 0, protein = 0, carbs = 0, fat = 0, fiber = 0;
-  ingredients.forEach(ing => {
-    totalGrams += Number(ing.grams || 0);
-    kcal += Number(ing.kcal || 0);
-    protein += Number(ing.protein || 0);
-    carbs += Number(ing.carbs || 0);
-    fat += Number(ing.fat || 0);
-    fiber += Number(ing.fiber || 0);
-  });
+  return ingredients.reduce((totals, ingredient) => {
+    const macros = normalizeMacroValues(ingredient.macros || ingredient);
+    totals.amount += Number(ingredient.amount ?? ingredient.grams) || 0;
+    Object.keys(macros).forEach(key => { totals[key] += macros[key]; });
+    return totals;
+  }, { amount: 0, kcal: 0, protein: 0, carbs: 0, fat: 0, fiber: 0 });
+}
+
+function snapshotMealPrepIngredient(ingredient) {
+  const productId = String(ingredient?.productId || "");
+  const amount = Math.max(0, Number(ingredient?.amount ?? ingredient?.grams) || 0);
+  const unit = ingredient?.unit === "ml" ? "ml" : "g";
+  const rawProduct = productsMap.get(productId);
+  const product = rawProduct ? normalizeProductRecord(rawProduct) : null;
+  const macros = ingredient?.macros && typeof ingredient.macros === "object"
+    ? normalizeMacroValues(ingredient.macros)
+    : Object.fromEntries(
+        Object.entries(normalizeMacroValues(product || {}))
+          .map(([key, value]) => [key, Number((value * amount / 100).toFixed(2))])
+      );
   return {
-    totalGrams: Math.round(totalGrams),
-    kcal: Number(kcal.toFixed(1)),
-    protein: Number(protein.toFixed(1)),
-    carbs: Number(carbs.toFixed(1)),
-    fat: Number(fat.toFixed(1)),
-    fiber: Number(fiber.toFixed(1))
+    productId,
+    name: String(ingredient?.name || product?.name || ""),
+    amount,
+    unit,
+    macros,
   };
 }
 
-window.openMealPrepBuilderModal = function (prepId = null, isCopy = false) {
+window.openMealPrepBuilderModal = function (recipeId) {
   const t = I18N[currentLang];
-  const ingSearch = document.getElementById("prepIngSearch");
-  const visibilityLabel = document.getElementById("lblPrepVisibility");
-  if (visibilityLabel) visibilityLabel.textContent = currentLang === "en" ? "Visibility" : "Zichtbaarheid";
-  const visibilitySelect = document.getElementById("prepVisibilitySelect");
-  if (ingSearch) ingSearch.value = "";
-
-  if (prepId) {
-    const existing = userData.mealPreps.find(m => m.id === prepId);
-    if (!existing) return;
-    document.getElementById("editPrepId").value = isCopy ? "" : existing.id;
-    document.getElementById("mealPrepBuilderTitle").textContent = isCopy ? t.copyMealPrepTitle : t.editMealPrepTitle;
-    document.getElementById("prepMealNameInput").value = isCopy ? `${existing.name} (Copy)` : existing.name;
-    if (visibilitySelect) visibilitySelect.value = isCopy ? window.getDefaultVisibility() : (existing.visibility || "private");
-    const storedPortions = Math.max(1, Number(existing.batchPortions || 1));
-    document.getElementById("prepPortionsCountInput").value = storedPortions;
-    document.getElementById("prepFridgePortionsInput").value = 0;
-    document.getElementById("prepFreezerPortionsInput").value = 0;
-    tempPrepIngredients = existing.ingredients.map(i => ({
-      ...i,
-      grams: Math.round(Number(i.grams || 0) * storedPortions),
-      kcal: Number((Number(i.kcal || 0) * storedPortions).toFixed(1)),
-      protein: Number((Number(i.protein || 0) * storedPortions).toFixed(1)),
-      carbs: Number((Number(i.carbs || 0) * storedPortions).toFixed(1)),
-      fat: Number((Number(i.fat || 0) * storedPortions).toFixed(1)),
-      fiber: Number((Number(i.fiber || 0) * storedPortions).toFixed(1))
-    }));
-  } else {
-    document.getElementById("editPrepId").value = "";
-    document.getElementById("mealPrepBuilderTitle").textContent = t.createMealPrepTitle;
-    document.getElementById("prepMealNameInput").value = "";
-    if (visibilitySelect) visibilitySelect.value = window.getDefaultVisibility();
-    document.getElementById("prepPortionsCountInput").value = 1;
-    document.getElementById("prepFridgePortionsInput").value = 0;
-    document.getElementById("prepFreezerPortionsInput").value = 0;
-    tempPrepIngredients = [];
-  }
-
+  const recipe = getRecipesList().find(item => item.id === String(recipeId));
+  if (!recipe) return;
+  document.getElementById("editPrepId").value = recipe.id;
+  document.getElementById("mealPrepBuilderTitle").textContent = t.createMealPrepTitle;
+  document.getElementById("prepMealNameInput").value = recipe.title;
+  document.getElementById("prepPortionsCountInput").value = recipe.defaultServings;
+  document.getElementById("mealPrepProductionDateInput").value = getTodayIsoDate();
+  document.getElementById("prepIngSearch").value = "";
+  tempPrepIngredients = recipe.ingredients.map(snapshotMealPrepIngredient);
+  const allocationRows = document.getElementById("mealPrepAllocationRows");
+  if (allocationRows) allocationRows.innerHTML = "";
+  window.addMealPrepAllocationRow({
+    locationId: "fridge",
+    locationName: currentLang === "en" ? "Fridge" : "Koelkast",
+    portions: recipe.defaultServings,
+  });
   renderPrepIngSearchResults();
   renderPrepBuilderIngredients();
   document.getElementById("mealPrepBuilderModal")?.classList.remove("hidden");
@@ -3268,6 +3245,7 @@ window.openMealPrepBuilderModal = function (prepId = null, isCopy = false) {
 
 window.onPrepPortionsChanged = function () {
   renderPrepBuilderIngredients();
+  updateMealPrepAllocationSummary();
 };
 
 window.renderPrepIngSearchResults = function () {
@@ -3283,9 +3261,9 @@ window.renderPrepIngSearchResults = function () {
     .slice(0, 12);
 
   box.innerHTML = matches.map(p => `
-    <button onclick="addIngredientToPrepBuilder('${p.id}')" class="w-full text-left px-2.5 py-1.5 rounded-lg bg-white hover:bg-amber-50 border border-slate-100 text-xs flex justify-between items-center">
+    <button onclick="addIngredientToPrepBuilder('${escapeHtml(p.id)}')" class="w-full text-left px-2.5 py-1.5 rounded-lg bg-white hover:bg-amber-50 border border-slate-100 text-xs flex justify-between items-center">
       <span class="font-bold text-slate-800 truncate">${escapeHtml(p.name)}</span>
-      <span class="text-amber-700 font-extrabold shrink-0 ml-2">+ ${p.kcal} kcal</span>
+      <span class="text-amber-700 font-extrabold shrink-0 ml-2">+ ${Number(p.macros?.kcal ?? p.kcal) || 0} kcal / 100g</span>
     </button>
   `).join("");
 };
@@ -3293,17 +3271,12 @@ window.renderPrepIngSearchResults = function () {
 window.addIngredientToPrepBuilder = function (prodId) {
   const p = productsMap.get(prodId);
   if (!p) return;
-  const grams = 100;
-  tempPrepIngredients.push({
+  tempPrepIngredients.push(snapshotMealPrepIngredient({
     productId: p.id,
     name: p.name,
-    grams,
-    kcal: p.kcal,
-    protein: p.protein,
-    carbs: p.carbs,
-    fat: p.fat,
-    fiber: p.fiber || 0
-  });
+    amount: 100,
+    unit: "g",
+  }));
   const prepIngSearch = document.getElementById("prepIngSearch");
   if (prepIngSearch) prepIngSearch.value = "";
   const prepIngSearchResults = document.getElementById("prepIngSearchResults");
@@ -3311,29 +3284,32 @@ window.addIngredientToPrepBuilder = function (prodId) {
   renderPrepBuilderIngredients();
 };
 
-window.updatePrepIngredientGrams = function (idx, newGrams) {
+window.updatePrepIngredientAmount = function (idx, newAmount, newUnit) {
   const item = tempPrepIngredients[idx];
   if (!item) return;
-  const g = Math.max(1, Number(newGrams || 1));
-  const prod = productsMap.get(item.productId);
-  const f = g / 100;
-  if (prod) {
-    item.grams = g;
-    item.kcal = Number((prod.kcal * f).toFixed(1));
-    item.protein = Number((prod.protein * f).toFixed(1));
-    item.carbs = Number((prod.carbs * f).toFixed(1));
-    item.fat = Number((prod.fat * f).toFixed(1));
-    item.fiber = Number(((prod.fiber || 0) * f).toFixed(1));
+  const amount = Math.max(0, Number(newAmount) || 0);
+  const oldAmount = Number(item.amount) || 0;
+  const product = productsMap.get(item.productId);
+  if (product) {
+    const normalizedProduct = normalizeProductRecord(product);
+    item.macros = Object.fromEntries(
+      Object.entries(normalizeMacroValues(normalizedProduct))
+        .map(([key, value]) => [key, Number((value * amount / 100).toFixed(2))])
+    );
   } else {
-    const ratio = g / Math.max(1, item.grams);
-    item.grams = g;
-    item.kcal = Number((item.kcal * ratio).toFixed(1));
-    item.protein = Number((item.protein * ratio).toFixed(1));
-    item.carbs = Number((item.carbs * ratio).toFixed(1));
-    item.fat = Number((item.fat * ratio).toFixed(1));
-    item.fiber = Number(((item.fiber || 0) * ratio).toFixed(1));
+    const ratio = oldAmount > 0 ? amount / oldAmount : 0;
+    item.macros = Object.fromEntries(
+      Object.entries(normalizeMacroValues(item.macros))
+        .map(([key, value]) => [key, Number((value * ratio).toFixed(2))])
+    );
   }
+  item.amount = amount;
+  item.unit = newUnit === "ml" ? "ml" : "g";
   renderPrepBuilderIngredients();
+};
+
+window.updatePrepIngredientGrams = function (idx, amount) {
+  window.updatePrepIngredientAmount(idx, amount, "g");
 };
 
 window.removePrepIngredient = function (idx) {
@@ -3343,30 +3319,33 @@ window.removePrepIngredient = function (idx) {
 
 function renderPrepBuilderIngredients() {
   const t = I18N[currentLang];
-  const portions = Math.max(1, Number(document.getElementById("prepPortionsCountInput")?.value || 1));
   const listEl = document.getElementById("prepBuilderIngredientsList");
   if (!listEl) return;
 
   listEl.innerHTML = tempPrepIngredients.map((ing, idx) => {
-    const perPortionGrams = Math.round(Number(ing.grams || 0) / portions);
+    const macros = normalizeMacroValues(ing.macros);
     return `
       <div class="flex items-center justify-between gap-2 bg-slate-50 p-2.5 rounded-xl border border-slate-200 text-xs">
         <div class="min-w-0 flex-1">
           <div class="font-bold text-slate-800 truncate">${escapeHtml(ing.name)}</div>
-          <div class="text-[11px] text-slate-500">${Math.round(ing.kcal)} kcal • P ${ing.protein}g • C ${ing.carbs}g • F ${ing.fat}g${portions > 1 ? ` <span class="text-teal-700 font-bold">(→ ${perPortionGrams}g / portie)</span>` : ""}</div>
+          <div class="text-[11px] text-slate-500">${formatMealPrepMacros(macros)}</div>
         </div>
         <div class="flex items-center gap-1.5 shrink-0">
-          <input type="number" value="${ing.grams}" min="1" onchange="updatePrepIngredientGrams(${idx}, this.value)" class="w-16 px-2 py-1 rounded-lg bg-white border border-slate-300 text-xs font-extrabold text-center" />
-          <span class="text-[11px] font-bold text-slate-500">g</span>
-          <button onclick="removePrepIngredient(${idx})" class="text-rose-500 font-bold px-1">✕</button>
+          <input type="number" value="${ing.amount}" min="0" step="0.1" onchange="updatePrepIngredientAmount(${idx}, this.value, this.nextElementSibling.value)" class="w-20 px-2 py-1 rounded-lg bg-white border border-slate-300 text-xs font-extrabold text-center" />
+          <select onchange="updatePrepIngredientAmount(${idx}, this.previousElementSibling.value, this.value)" class="px-1 py-1 rounded-lg bg-white border border-slate-300 text-xs font-bold">
+            <option value="g" ${ing.unit === "g" ? "selected" : ""}>g</option>
+            <option value="ml" ${ing.unit === "ml" ? "selected" : ""}>ml</option>
+          </select>
+          <button type="button" onclick="removePrepIngredient(${idx})" class="text-rose-500 font-bold px-1">✕</button>
         </div>
       </div>
     `;
   }).join("");
 
   const batchTotals = calculateMealPrepTotals(tempPrepIngredients);
+  const portions = Math.max(0.25, Number(document.getElementById("prepPortionsCountInput")?.value || 1));
   const perPortion = {
-    totalGrams: Math.round(batchTotals.totalGrams / portions),
+    totalGrams: Math.round(batchTotals.amount / portions),
     kcal: Number((batchTotals.kcal / portions).toFixed(1)),
     protein: Number((batchTotals.protein / portions).toFixed(1)),
     carbs: Number((batchTotals.carbs / portions).toFixed(1)),
@@ -3375,189 +3354,192 @@ function renderPrepBuilderIngredients() {
   };
 
   const prepTotalWeightEl = document.getElementById("lblPrepTotalWeight");
-  if (prepTotalWeightEl) prepTotalWeightEl.textContent = `${batchTotals.totalGrams}g (${t.prepTotalBatchMacroTitle})`;
+  if (prepTotalWeightEl) prepTotalWeightEl.textContent = `${Math.round(batchTotals.amount)}g (${t.prepTotalBatchMacroTitle})`;
   const prepTotalMacrosTitleEl = document.getElementById("lblPrepTotalMacrosTitle");
   if (prepTotalMacrosTitleEl) prepTotalMacrosTitleEl.textContent = t.prepPerPortionMacroTitle;
   const perPortionWeightEl = document.getElementById("lblPrepPerPortionWeight");
   if (perPortionWeightEl) perPortionWeightEl.textContent = `${perPortion.totalGrams}g / ${t.portionsUnit.replace(/s$/, "")}`;
   const macroSummaryEl = document.getElementById("prepBuilderMacroSummary");
   if (macroSummaryEl) {
-    macroSummaryEl.textContent =
-      `${Math.round(perPortion.kcal)} kcal • P: ${perPortion.protein}g • C: ${perPortion.carbs}g • F: ${perPortion.fat}g • Fib: ${perPortion.fiber}g`;
+    macroSummaryEl.textContent = formatMealPrepMacros(perPortion);
   }
   const batchSummaryEl = document.getElementById("prepBuilderBatchSummary");
   if (batchSummaryEl) {
     batchSummaryEl.textContent =
       portions > 1
-        ? `${t.prepTotalBatchMacroTitle} (${portions}x): ${Math.round(batchTotals.kcal)} kcal • P: ${batchTotals.protein}g • C: ${batchTotals.carbs}g • F: ${batchTotals.fat}g • Fib: ${batchTotals.fiber}g`
+        ? `${t.prepTotalBatchMacroTitle} (${portions}x): ${formatMealPrepMacros(batchTotals)}`
         : "";
   }
 }
 
-function addMealPrepPortionsToLocation(mp, portions, location) {
-  if (portions <= 0) return;
-  const existing = userData.fridge.find(f => f.kind === "mealprep" && f.mealPrepId === mp.id && f.location === location);
-  if (existing) {
-    existing.portions = Number(existing.portions || 0) + portions;
-  } else {
-    userData.fridge.push({
-      id: `${Date.now()}_${location}`,
-      kind: "mealprep",
-      mealPrepId: mp.id,
-      name: mp.name,
-      portions,
-      location
-    });
-  }
+function mealPrepLocationId(locationName) {
+  const normalized = String(locationName || "").trim().toLowerCase();
+  if (["fridge", "koelkast"].includes(normalized)) return "fridge";
+  if (["freezer", "diepvries", "vriezer"].includes(normalized)) return "freezer";
+  if (["pantry", "voorraadkast"].includes(normalized)) return "pantry";
+  return `custom_${migrationDocPart(normalized)}`;
 }
 
-window.saveMealPrepRecipe = async function () {
-  const name = (document.getElementById("prepMealNameInput")?.value || "").trim();
-  if (!name || tempPrepIngredients.length === 0) return;
+function getMealPrepLocationOptions() {
+  const t = I18N[currentLang];
+  return [
+    { id: "fridge", name: t.locFridge },
+    { id: "freezer", name: t.locFreezer },
+    { id: "pantry", name: t.locPantry },
+  ];
+}
 
-  const editId = document.getElementById("editPrepId")?.value || "";
-  const portions = Math.max(1, Number(document.getElementById("prepPortionsCountInput")?.value || 1));
-  const fridgePortions = Math.max(0, Number(document.getElementById("prepFridgePortionsInput")?.value || 0));
-  const freezerPortions = Math.max(0, Number(document.getElementById("prepFreezerPortionsInput")?.value || 0));
+window.addMealPrepAllocationRow = function (allocation = {}) {
+  const wrap = document.getElementById("mealPrepAllocationRows");
+  if (!wrap) return;
+  const locations = getMealPrepLocationOptions();
+  const selectedLocationId = locations.some(location => location.id === allocation.locationId)
+    ? allocation.locationId
+    : "fridge";
+  const row = document.createElement("div");
+  row.className = "mealprep-allocation-row grid grid-cols-1 sm:grid-cols-[1.3fr_0.8fr_1fr_auto] gap-2 items-end rounded-xl border border-slate-200 bg-white p-2.5";
+  row.innerHTML = `
+    <label class="text-[10px] font-bold text-slate-600">
+      ${currentLang === "en" ? "Location" : "Locatie"}
+      <select class="mealprep-location mt-1 w-full px-2.5 py-2 rounded-lg border border-slate-200 text-xs font-bold" required>
+        ${locations.map(location => `<option value="${location.id}" ${location.id === selectedLocationId ? "selected" : ""}>${escapeHtml(location.name)}</option>`).join("")}
+      </select>
+    </label>
+    <label class="text-[10px] font-bold text-slate-600">
+      ${currentLang === "en" ? "Portions" : "Porties"}
+      <input class="mealprep-allocation-portions mt-1 w-full px-2.5 py-2 rounded-lg border border-slate-200 text-xs font-bold" type="number" min="0" step="0.25" value="${Number(allocation.portions) || 0}" oninput="updateMealPrepAllocationSummary()" />
+    </label>
+    <label class="text-[10px] font-bold text-slate-600">
+      ${currentLang === "en" ? "Best before" : "THT-datum"}
+      <input class="mealprep-allocation-expiry mt-1 w-full px-2.5 py-2 rounded-lg border border-slate-200 text-xs font-bold" type="date" value="${escapeHtml(allocation.expiryDate || "")}" />
+    </label>
+    <button type="button" onclick="this.closest('.mealprep-allocation-row').remove(); updateMealPrepAllocationSummary()" class="w-8 h-8 rounded-lg border border-slate-200 text-rose-500 font-bold">✕</button>
+  `;
+  wrap.appendChild(row);
+  updateMealPrepAllocationSummary();
+};
 
-  const perPortionIngredients = tempPrepIngredients.map(i => ({
-    productId: i.productId,
-    name: i.name,
-    grams: Number((Number(i.grams || 0) / portions).toFixed(1)),
-    kcal: Number((Number(i.kcal || 0) / portions).toFixed(1)),
-    protein: Number((Number(i.protein || 0) / portions).toFixed(1)),
-    carbs: Number((Number(i.carbs || 0) / portions).toFixed(1)),
-    fat: Number((Number(i.fat || 0) / portions).toFixed(1)),
-    fiber: Number((Number(i.fiber || 0) / portions).toFixed(1))
-  }));
+window.updateMealPrepAllocationSummary = function () {
+  const total = Math.max(0, Number(document.getElementById("prepPortionsCountInput")?.value) || 0);
+  const allocated = Array.from(document.querySelectorAll("#mealPrepAllocationRows .mealprep-allocation-row"))
+    .reduce((sum, row) => sum + Math.max(0, Number(row.querySelector(".mealprep-allocation-portions")?.value) || 0), 0);
+  const summary = document.getElementById("mealPrepAllocationSummary");
+  if (!summary) return;
+  const exceeds = allocated > total + 0.0001;
+  summary.className = exceeds
+    ? "text-xs font-extrabold text-rose-700 tabular-nums"
+    : "text-xs font-extrabold text-slate-700 tabular-nums";
+  summary.textContent = `${allocated} / ${total} ${I18N[currentLang].portionsUnit}`;
+};
 
-  const perPortionTotals = calculateMealPrepTotals(perPortionIngredients);
-  const record = {
-    id: editId || `prep_${Date.now()}`,
-    name,
-    visibility: document.getElementById("prepVisibilitySelect")?.value === "friends" ? "friends" : "private",
-    batchPortions: portions,
-    ingredients: perPortionIngredients,
-    ...perPortionTotals
-  };
+window.saveMealPrepBatch = async function () {
+  try {
+    const recipeId = String(document.getElementById("editPrepId")?.value || "");
+    const recipe = getRecipesList().find(item => item.id === recipeId);
+    const title = String(document.getElementById("prepMealNameInput")?.value || "").trim();
+    const portionsTotal = Math.max(0, Number(document.getElementById("prepPortionsCountInput")?.value) || 0);
+    const productionDate = document.getElementById("mealPrepProductionDateInput")?.value || "";
+    const ingredients = tempPrepIngredients
+      .map(snapshotMealPrepIngredient)
+      .filter(ingredient => ingredient.amount > 0);
+    const totals = calculateMealPrepTotals(ingredients);
+    const macrosPerServing = Object.fromEntries(
+      ["kcal", "protein", "carbs", "fat", "fiber"]
+        .map(key => [key, Number((totals[key] / Math.max(portionsTotal, 0.01)).toFixed(2))])
+    );
+    const macrosTotal = Object.fromEntries(
+      ["kcal", "protein", "carbs", "fat", "fiber"]
+        .map(key => [key, Number(totals[key].toFixed(2))])
+    );
+    const allocationRows = Array.from(document.querySelectorAll("#mealPrepAllocationRows .mealprep-allocation-row"));
+    const locationOptions = getMealPrepLocationOptions();
+    const allocations = allocationRows
+      .map((row, index) => {
+        const selectedLocation = locationOptions.find(
+          location => location.id === row.querySelector(".mealprep-location")?.value
+        );
+        const locationId = selectedLocation?.id || "";
+        const locationName = selectedLocation?.name || "";
+        const portions = Math.max(0, Number(row.querySelector(".mealprep-allocation-portions")?.value) || 0);
+        if (!locationId || portions <= 0) return null;
+        return {
+          id: `mealprep_stock_${Date.now()}_${index}_${Math.random().toString(36).slice(2, 6)}`,
+          batchId: "",
+          recipeId,
+          title,
+          portions,
+          locationId,
+          locationName,
+          productionDate,
+          expiryDate: row.querySelector(".mealprep-allocation-expiry")?.value || null,
+          macrosPerServing,
+        };
+      })
+      .filter(Boolean);
+    const allocatedPortions = allocations.reduce((sum, allocation) => sum + allocation.portions, 0);
 
-  if (editId) {
-    const idx = userData.mealPreps.findIndex(m => m.id === editId);
-    if (idx >= 0) userData.mealPreps[idx] = record;
-    else userData.mealPreps.push(record);
-  } else {
-    userData.mealPreps.push(record);
+    if (!recipe || !title || ingredients.length === 0 || portionsTotal <= 0 || !productionDate || allocations.length === 0) {
+      showToast(
+        currentLang === "en"
+          ? "Complete the recipe, portions, production date, and at least one stock location."
+          : "Vul het recept, aantal porties, productiedatum en minstens één voorraadlocatie in.",
+        "bg-rose-600"
+      );
+      return;
+    }
+    if (allocatedPortions > portionsTotal + 0.0001) {
+      showToast(
+        currentLang === "en"
+          ? "Allocated portions cannot exceed the prepared batch."
+          : "De verdeelde porties mogen niet groter zijn dan de bereide batch.",
+        "bg-rose-600"
+      );
+      return;
+    }
+
+    const uid = getActiveFirebaseUid();
+    const batchId = `mealprep_${Date.now()}_${Math.random().toString(36).slice(2, 7)}`;
+    const batchRecord = {
+      id: batchId,
+      recipeId: recipe.id,
+      title,
+      ingredients,
+      portionsTotal,
+      macrosTotal,
+      macrosPerServing,
+      productionDate,
+      ownerId: uid,
+      createdAt: new Date().toISOString(),
+    };
+    allocations.forEach(allocation => { allocation.batchId = batchId; });
+    await saveMealPrepBatchToFirestore(batchRecord, allocations);
+    window.mealprepBatches.push(batchRecord);
+    window.mealprepStock.push(...allocations);
+    closeModal("mealPrepBuilderModal");
+    renderInventoryTab();
+    renderDashboardTab();
+    showToast(
+      currentLang === "en" ? "Mealprep saved to your stock." : "Mealprep opgeslagen in je voorraad.",
+      "bg-teal-600"
+    );
+  } catch (err) {
+    console.error("saveMealPrepBatch failed:", err);
+    showToast(
+      currentLang === "en" ? "Mealprep could not be saved." : "Mealprep kon niet worden opgeslagen.",
+      "bg-rose-600"
+    );
   }
-
-  addMealPrepPortionsToLocation(record, fridgePortions, "fridge");
-  addMealPrepPortionsToLocation(record, freezerPortions, "freezer");
-
-  await saveUserData(false);
-  window.publishFriendFeed?.({
-    sourceId: record.id,
-    type: "recipe",
-    visibility: record.visibility,
-    title: record.name,
-    summary: `${record.ingredients.length} ${currentLang === "en" ? "ingredients" : "ingrediënten"}`
-  });
-  closeModal("mealPrepBuilderModal");
-  renderFridgeTab();
-  renderDashboardTab();
-  showToast(
-    (fridgePortions + freezerPortions > 0) ? I18N[currentLang].toastMealPrepStored : I18N[currentLang].toastMealPrepSaved,
-    "bg-amber-600"
-  );
-};
-
-window.deleteMealPrepRecipe = async function (prepId) {
-  const removed = userData.mealPreps.find((mealPrep) => mealPrep.id === prepId);
-  userData.mealPreps = userData.mealPreps.filter(m => m.id !== prepId);
-  await saveUserData(false);
-  if (removed) {
-    window.publishFriendFeed?.({
-      sourceId: removed.id,
-      type: "recipe",
-      visibility: "private"
-    });
-  }
-  renderFridgeTab();
-};
-
-window.openStorePrepModal = function (prepId) {
-  const mp = userData.mealPreps.find(m => m.id === prepId);
-  if (!mp) return;
-  document.getElementById("storePrepMealId").value = mp.id;
-  document.getElementById("storePrepMealLabel").textContent = `🍱 ${mp.name} (${Math.round(mp.kcal)} kcal / portion)`;
-  document.getElementById("storePortionCountInput").value = 4;
-  document.getElementById("storePrepModal")?.classList.remove("hidden");
-};
-
-window.confirmStoreMealPrep = async function () {
-  const prepId = document.getElementById("storePrepMealId")?.value;
-  const mp = userData.mealPreps.find(m => m.id === prepId);
-  if (!mp) return;
-  const portions = Math.max(1, Number(document.getElementById("storePortionCountInput")?.value || 1));
-  const location = document.getElementById("storePrepLocationSelect")?.value || "fridge";
-
-  addMealPrepPortionsToLocation(mp, portions, location);
-
-  await saveUserData(false);
-  closeModal("storePrepModal");
-  renderFridgeTab();
-  renderDashboardTab();
-  showToast(I18N[currentLang].toastMealPrepStored, "bg-teal-600");
 };
 
 function renderFridgeTab() {
   const t = I18N[currentLang];
-
-  const prepsEl = document.getElementById("mealPrepsList");
-  if (prepsEl) {
-    const prepQuery = (document.getElementById("mealPrepSearchInput")?.value || "").toLowerCase().trim();
-    const sortedPreps = [...userData.mealPreps].sort((a, b) =>
-      (a.name || "").localeCompare(b.name || "", currentLang === "nl" ? "nl" : "en", { sensitivity: "base" })
-    );
-    const filteredPreps = sortedPreps.filter(mp => {
-      if (!prepQuery) return true;
-      const nameMatch = (mp.name || "").toLowerCase().includes(prepQuery);
-      const ingMatch = (mp.ingredients || []).some(i => (i.name || "").toLowerCase().includes(prepQuery));
-      return nameMatch || ingMatch;
-    });
-
-    if (userData.mealPreps.length === 0) {
-      prepsEl.innerHTML = `<p class="text-xs text-slate-400 italic py-3 text-center">${t.emptyMealPreps}</p>`;
-    } else if (filteredPreps.length === 0) {
-      prepsEl.innerHTML = `<p class="text-xs text-slate-400 italic py-3 text-center">${t.emptyMealPrepSearch}</p>`;
-    } else {
-      prepsEl.innerHTML = filteredPreps.map(mp => {
-        const ingSummary = mp.ingredients.map(i => `${escapeHtml(i.name)} (${i.grams}g)`).join(", ");
-        return `
-          <div class="rounded-2xl bg-amber-50/70 border border-amber-200/80 p-3.5 space-y-2">
-            <div class="flex items-start justify-between gap-2">
-              <div class="min-w-0">
-                <div class="font-extrabold text-sm text-slate-900">🍱 ${escapeHtml(mp.name)} <span class="text-xs font-semibold text-slate-500">(${mp.totalGrams}g)</span></div>
-                <div class="text-xs font-extrabold text-amber-900 mt-0.5">${Math.round(mp.kcal)} kcal • P: ${mp.protein}g • C: ${mp.carbs}g • F: ${mp.fat}g • Fib: ${mp.fiber || 0}g</div>
-                <p class="text-[11px] text-slate-600 mt-1 line-clamp-2">${ingSummary}</p>
-              </div>
-              <button onclick="deleteMealPrepRecipe('${mp.id}')" class="text-rose-500 font-bold text-xs p-1">✕</button>
-            </div>
-            <div class="flex flex-wrap gap-1.5 pt-1">
-              <button onclick="openStorePrepModal('${mp.id}')" class="px-3 py-1.5 rounded-xl bg-teal-600 text-white text-xs font-extrabold shadow-2xs">${t.storeBtn}</button>
-              <button onclick="openMealPrepBuilderModal('${mp.id}', false)" class="px-3 py-1.5 rounded-xl bg-white border border-slate-200 text-slate-700 text-xs font-bold">✏️ ${t.editBtn}</button>
-              <button onclick="openMealPrepBuilderModal('${mp.id}', true)" class="px-3 py-1.5 rounded-xl bg-white border border-slate-200 text-slate-700 text-xs font-bold">📋 ${t.copyBtn}</button>
-            </div>
-          </div>
-        `;
-      }).join("");
-    }
-  }
 
   const renderLocationBlock = (locKey, containerId, emptyMsg) => {
     const box = document.getElementById(containerId);
     if (!box) return;
     const indexedItems = userData.fridge
       .map((item, idx) => ({ item, idx }))
-      .filter(({ item }) => (item.location || "fridge") === locKey);
+      .filter(({ item }) => item.kind !== "mealprep" && (item.location || "fridge") === locKey);
 
     if (indexedItems.length === 0) {
       box.innerHTML = `<p class="text-xs text-slate-400 italic py-3 text-center">${emptyMsg}</p>`;
@@ -3565,19 +3547,16 @@ function renderFridgeTab() {
     }
 
     box.innerHTML = indexedItems.map(({ item, idx }) => {
-      const isPrep = item.kind === "mealprep";
-      const stockText = isPrep
-        ? `${item.portions} ${t.portionsUnit}`
-        : `${item.grams}g`;
+      const stockText = `${item.grams}g`;
       return `
-        <div class="flex items-center justify-between p-3 rounded-2xl ${isPrep ? "bg-amber-50/50 border-amber-200" : "bg-slate-50 border-slate-100"} border text-xs gap-2">
+        <div class="flex items-center justify-between p-3 rounded-2xl bg-slate-50 border border-slate-100 text-xs gap-2">
           <div class="min-w-0 flex-1">
-            <div class="font-bold text-slate-900 truncate">${isPrep ? "🍱 " : ""}${escapeHtml(item.name)}</div>
+            <div class="font-bold text-slate-900 truncate">${escapeHtml(item.name)}</div>
             <div class="text-[11px] text-slate-500">${getLocationIcon(locKey)} ${getLocationLabel(locKey)} • <strong>${stockText}</strong></div>
           </div>
           <div class="flex items-center gap-1.5 shrink-0">
-            <button onclick="adjustFridgeItem(${idx}, ${isPrep ? -1 : -50})" class="px-2 py-1 rounded-lg bg-white border font-bold">${isPrep ? "-1" : "-50g"}</button>
-            <button onclick="adjustFridgeItem(${idx}, ${isPrep ? 1 : 50})" class="px-2 py-1 rounded-lg bg-white border font-bold">${isPrep ? "+1" : "+50g"}</button>
+            <button onclick="adjustFridgeItem(${idx}, -50)" class="px-2 py-1 rounded-lg bg-white border font-bold">-50g</button>
+            <button onclick="adjustFridgeItem(${idx}, 50)" class="px-2 py-1 rounded-lg bg-white border font-bold">+50g</button>
             <button onclick="deleteFridgeItem(${idx})" class="text-rose-500 font-bold px-2">✕</button>
           </div>
         </div>
@@ -3677,7 +3656,7 @@ function toProductDoc2027(raw = {}, fallbackOwnerId = "") {
     unitVolume: num(src.unitVolume ?? src.portionSize, 0),
     unit,
     scope,
-    ownerId: String(src.ownerId || fallbackOwnerId || ""),
+    ownerId: String(fallbackOwnerId || src.ownerId || ""),
     reviewStatus,
     macros,
     // Tijdelijke compatibiliteit tot alle callers macros.* lezen
@@ -4015,11 +3994,418 @@ function getRecipeCategoryLabel(cat) {
   return RECIPE_CATEGORIES.find((c) => c.id === norm)?.label || "Salades";
 }
 
-// helpers voor firestore recipes en stock batches
-async function saveRecipeToFirestore(recipe) {
-  const uid = (typeof currentUser !== "undefined" && currentUser?.uid) ? currentUser.uid : null;
-  if (!uid || typeof db === "undefined" || !recipe?.id) return;
+// Firestore is the only source of truth for recipes, mealprep batches, and allocations.
+const MEALPREP_MIGRATION_DOC = "mealprep_v1";
+const STOCK_LOCATION_NAMES = {
+  fridge: "Koelkast",
+  freezer: "Diepvries",
+  pantry: "Pantry",
+};
 
+window.recipesMap = (window.recipesMap instanceof Map) ? window.recipesMap : new Map();
+window.stockBatches = Array.isArray(window.stockBatches) ? window.stockBatches : [];
+window.mealprepBatches = Array.isArray(window.mealprepBatches) ? window.mealprepBatches : [];
+window.mealprepStock = Array.isArray(window.mealprepStock) ? window.mealprepStock : [];
+
+function getActiveFirebaseUid(expectedUid = "") {
+  const authUid = auth.currentUser?.uid || "";
+  const appUid = currentUser?.uid || "";
+  if (!authUid) throw new Error("Aangemelde Firebase-gebruiker ontbreekt.");
+  if ((appUid && appUid !== authUid) || (expectedUid && expectedUid !== authUid)) {
+    throw new Error("De actieve Firebase-gebruiker is gewijzigd.");
+  }
+  return authUid;
+}
+
+function normalizeMacroValues(raw = {}) {
+  const value = raw?.macros && typeof raw.macros === "object" ? raw.macros : raw;
+  const number = key => {
+    const parsed = Number(value?.[key] ?? raw?.[key] ?? 0);
+    return Number.isFinite(parsed) ? parsed : 0;
+  };
+  return {
+    kcal: number("kcal"),
+    protein: number("protein"),
+    carbs: number("carbs"),
+    fat: number("fat"),
+    fiber: number("fiber"),
+  };
+}
+
+function getLegacyMacroSnapshot(source) {
+  if (!source || typeof source !== "object") return null;
+  const candidates = [
+    source.macrosPerServing,
+    source.macrosPerPortion,
+    source.macros,
+    source,
+  ];
+  const keys = ["kcal", "protein", "carbs", "fat", "fiber"];
+  for (const candidate of candidates) {
+    if (!candidate || typeof candidate !== "object") continue;
+    if (keys.some(key => candidate[key] !== undefined && candidate[key] !== null)) {
+      return normalizeMacroValues(candidate);
+    }
+  }
+  return null;
+}
+
+function migrationDocPart(value) {
+  return encodeURIComponent(String(value || "unknown"))
+    .replace(/%/g, "_")
+    .replace(/[^A-Za-z0-9_-]/g, "_")
+    .slice(0, 100);
+}
+
+function normalizeMealPrepDate(value) {
+  if (!value) return null;
+  if (value instanceof Date) return Number.isNaN(value.getTime()) ? null : value.toISOString().slice(0, 10);
+  if (typeof value === "object" && typeof value.toDate === "function") {
+    return normalizeMealPrepDate(value.toDate());
+  }
+  if (typeof value === "object" && Number.isFinite(Number(value.seconds))) {
+    return normalizeMealPrepDate(new Date(Number(value.seconds) * 1000));
+  }
+  const text = String(value);
+  const isoDate = text.slice(0, 10);
+  if (/^\d{4}-\d{2}-\d{2}$/.test(isoDate)) return isoDate;
+  const parsed = new Date(text);
+  return Number.isNaN(parsed.getTime()) ? null : parsed.toISOString().slice(0, 10);
+}
+
+function makeLegacyRecipeStub(legacyPrep, fallbackId, ownerId, fallbackStock = {}) {
+  const defaultServings = Math.max(
+    1,
+    Number(legacyPrep?.defaultServings) ||
+      Number(legacyPrep?.servings) ||
+      Number(legacyPrep?.batchPortions) ||
+      Number(fallbackStock.portions) ||
+      1
+  );
+  const ingredientSnapshots = (Array.isArray(legacyPrep?.ingredients) ? legacyPrep.ingredients : [])
+    .map(ingredient => normalizeMacroValues(ingredient));
+  const derivedMacros = ingredientSnapshots.reduce((sum, macros) => {
+    Object.keys(sum).forEach(key => { sum[key] += macros[key]; });
+    return sum;
+  }, { kcal: 0, protein: 0, carbs: 0, fat: 0, fiber: 0 });
+  const perServing =
+    getLegacyMacroSnapshot(fallbackStock) ||
+    getLegacyMacroSnapshot(legacyPrep) ||
+    derivedMacros;
+  const ingredients = (Array.isArray(legacyPrep?.ingredients) ? legacyPrep.ingredients : []).map(ingredient => {
+    const amount = Math.max(0, Number(ingredient?.amount ?? ingredient?.grams) || 0);
+    const ingredientPerServing = normalizeMacroValues(ingredient);
+    return {
+      productId: String(ingredient?.productId || ""),
+      name: String(ingredient?.name || ""),
+      amount: Number((amount * defaultServings).toFixed(2)),
+      unit: ingredient?.unit === "ml" ? "ml" : "g",
+      macros: Object.fromEntries(
+        Object.entries(ingredientPerServing).map(([key, value]) => [key, Number((value * defaultServings).toFixed(2))])
+      ),
+    };
+  });
+  const macrosTotal = Object.fromEntries(
+    Object.entries(perServing).map(([key, value]) => [key, Number((value * defaultServings).toFixed(2))])
+  );
+
+  return {
+    id: fallbackId,
+    title: String(legacyPrep?.name || legacyPrep?.title || fallbackStock.title || "Oud mealprep-recept"),
+    category: normalizeRecipeCategory(legacyPrep?.category),
+    defaultServings,
+    servings: defaultServings,
+    ingredients,
+    instructions: String(legacyPrep?.instructions || legacyPrep?.notes || ""),
+    notes: String(legacyPrep?.instructions || legacyPrep?.notes || ""),
+    visibility: "private",
+    macrosTotal,
+    macrosPerServing: perServing,
+    ownerId,
+    migratedFromMealPrep: true,
+    updatedAt: new Date().toISOString(),
+  };
+}
+
+function snapshotLegacyMealPrepIngredients(ingredients, portions) {
+  if (!Array.isArray(ingredients)) return [];
+  const scale = Math.max(0, Number(portions) || 0);
+  return ingredients.map(ingredient => {
+    const amountPerServing = Math.max(0, Number(ingredient?.amount ?? ingredient?.grams) || 0);
+    const macrosPerServing = getLegacyMacroSnapshot(ingredient) || normalizeMacroValues({});
+    return {
+      productId: String(ingredient?.productId || ""),
+      name: String(ingredient?.name || ""),
+      amount: Number((amountPerServing * scale).toFixed(2)),
+      unit: ingredient?.unit === "ml" ? "ml" : "g",
+      macros: Object.fromEntries(
+        Object.entries(macrosPerServing).map(([key, value]) => [key, Number((value * scale).toFixed(2))])
+      ),
+    };
+  }).filter(ingredient => ingredient.amount > 0);
+}
+
+async function commitMigrationWrites(writes) {
+  for (let offset = 0; offset < writes.length; offset += 450) {
+    const chunk = writes.slice(offset, offset + 450);
+    const batch = writeBatch(db);
+    chunk.forEach(({ ref, data }) => batch.set(ref, data, { merge: true }));
+    await batch.commit();
+  }
+}
+
+async function migrateLegacyMealPrepData(uid) {
+  getActiveFirebaseUid(uid);
+  const migrationRef = doc(db, "users", uid, "migrations", MEALPREP_MIGRATION_DOC);
+  const migrationSnap = await getDoc(migrationRef);
+  if (migrationSnap.exists() && migrationSnap.data()?.status === "completed") return;
+
+  const [userSnap, recipesSnap, legacyStockSnap] = await Promise.all([
+    getDoc(doc(db, "users", uid)),
+    getDocs(collection(db, "users", uid, "recipes")),
+    getDocs(collection(db, "users", uid, "stockBatches")),
+  ]);
+  const rootData = userSnap.exists() ? userSnap.data() : {};
+  const recipeById = new Map();
+  const recipeByTitle = new Map();
+  const writes = [];
+  const expected = { recipes: new Set(), mealprepBatches: new Set(), mealprepStock: new Set() };
+  recipesSnap.forEach(recipeDoc => {
+    const recipe = normalizeRecipeRecord({ ...recipeDoc.data(), id: recipeDoc.id }, uid);
+    recipeById.set(recipe.id, recipe);
+    if (recipe.title) recipeByTitle.set(recipe.title.trim().toLowerCase(), recipe);
+    expected.recipes.add(recipe.id);
+    writes.push({
+      ref: doc(db, "users", uid, "recipes", recipe.id),
+      data: { ...recipe, ownerId: uid },
+    });
+  });
+
+  const legacyPrepById = new Map(
+    (Array.isArray(rootData.mealPreps) ? rootData.mealPreps : [])
+      .filter(prep => prep && prep.id)
+      .map(prep => [String(prep.id), prep])
+  );
+  const migratedRecipeIds = new Map();
+
+  const ensureLegacyRecipe = (prepId, legacyPrep, stock = {}) => {
+    const key = String(prepId || legacyPrep?.id || stock.mealPrepId || stock.id || "legacy");
+    const existingId = migratedRecipeIds.get(key);
+    if (existingId) return existingId;
+
+    const byId = recipeById.get(key);
+    const title = String(legacyPrep?.name || legacyPrep?.title || stock.title || "").trim();
+    const byTitle = title ? recipeByTitle.get(title.toLowerCase()) : null;
+    const existing = byId || byTitle;
+    if (existing) {
+      migratedRecipeIds.set(key, existing.id);
+      return existing.id;
+    }
+
+    const recipeId = migrationDocPart(key);
+    const recipe = makeLegacyRecipeStub(legacyPrep, recipeId, uid, stock);
+    recipeById.set(recipeId, recipe);
+    recipeByTitle.set(recipe.title.trim().toLowerCase(), recipe);
+    migratedRecipeIds.set(key, recipeId);
+    expected.recipes.add(recipeId);
+    writes.push({
+      ref: doc(db, "users", uid, "recipes", recipeId),
+      data: recipe,
+    });
+    return recipeId;
+  };
+
+  legacyPrepById.forEach((prep, prepId) => ensureLegacyRecipe(prepId, prep));
+
+  const legacyAllocations = [];
+  const oldFridgeMealPreps = Array.isArray(rootData.fridge)
+    ? rootData.fridge.filter(item => item?.kind === "mealprep" && Number(item.portions) > 0)
+    : [];
+  const batchGroups = new Map();
+  oldFridgeMealPreps.forEach((item, index) => {
+    const prepId = String(item.mealPrepId || item.id || `legacy_${index}`);
+    const legacyPrep = legacyPrepById.get(prepId) || null;
+    const recipeId = ensureLegacyRecipe(prepId, legacyPrep, item);
+    const productionDate = normalizeMealPrepDate(
+      item.productionDate || item.preparedDate || legacyPrep?.productionDate
+    );
+    const macrosPerServing =
+      getLegacyMacroSnapshot(item) ||
+      getLegacyMacroSnapshot(legacyPrep) ||
+      recipeById.get(recipeId)?.macrosPerServing ||
+      normalizeMacroValues({});
+    const groupKey = `${prepId}|${productionDate || "unknown"}|${JSON.stringify(macrosPerServing)}`;
+    const group = batchGroups.get(groupKey) || {
+      prepId,
+      legacyPrep,
+      recipeId,
+      productionDate,
+      macrosPerServing,
+      allocations: [],
+    };
+    group.allocations.push({ item, index });
+    batchGroups.set(groupKey, group);
+  });
+
+  batchGroups.forEach(group => {
+    const totalPortions = group.allocations.reduce((sum, entry) => sum + Math.max(0, Number(entry.item.portions) || 0), 0);
+    const recipe = recipeById.get(group.recipeId);
+    const sourceId = `legacy_fridge_${migrationDocPart(group.prepId)}_${migrationDocPart(group.productionDate || "unknown")}_${migrationDocPart(JSON.stringify(group.macrosPerServing))}`;
+    const batchId = sourceId;
+    const macrosPerServing = group.macrosPerServing || recipe?.macrosPerServing || normalizeMacroValues({});
+    const portionsTotal = Math.max(totalPortions, Number(group.legacyPrep?.batchPortions) || 0);
+    const macrosTotal = Object.fromEntries(
+      Object.entries(macrosPerServing).map(([key, value]) => [key, Number((value * portionsTotal).toFixed(2))])
+    );
+    const batch = {
+      id: batchId,
+      recipeId: group.recipeId || null,
+      title: String(group.legacyPrep?.name || group.allocations[0]?.item?.name || recipe?.title || "Mealprep"),
+      ingredients: snapshotLegacyMealPrepIngredients(group.legacyPrep?.ingredients, portionsTotal),
+      portionsTotal,
+      macrosTotal,
+      macrosPerServing,
+      productionDate: group.productionDate,
+      ownerId: uid,
+      migratedFrom: "userData.fridge",
+      createdAt: new Date().toISOString(),
+    };
+    expected.mealprepBatches.add(batchId);
+    writes.push({ ref: doc(db, "users", uid, "mealprepBatches", batchId), data: batch });
+
+    group.allocations.forEach(({ item, index }) => {
+      const sourceAllocationId = String(item.id || `${group.prepId}_${index}`);
+      const stockId = `legacy_fridge_${migrationDocPart(sourceAllocationId)}`;
+      const locationSource = String(item.locationName || item.locationId || item.location || "fridge");
+      const locationId = mealPrepLocationId(locationSource);
+      const stock = {
+        id: stockId,
+        batchId,
+        recipeId: group.recipeId || null,
+        title: batch.title,
+        portions: Math.max(0, Number(item.portions) || 0),
+        locationId,
+        locationName: String(item.locationName || STOCK_LOCATION_NAMES[locationId] || locationSource),
+        productionDate: group.productionDate,
+        expiryDate: normalizeMealPrepDate(item.expiryDate || item.thtDate),
+        macrosPerServing,
+        ownerId: uid,
+        migratedFrom: "userData.fridge",
+      };
+      expected.mealprepStock.add(stockId);
+      writes.push({ ref: doc(db, "users", uid, "mealprepStock", stockId), data: stock });
+    });
+  });
+
+  const oldBatchesById = new Map();
+  (Array.isArray(rootData.stockBatches) ? rootData.stockBatches : []).forEach(batch => {
+    if (batch?.id) oldBatchesById.set(String(batch.id), batch);
+  });
+  legacyStockSnap.forEach(stockDoc => oldBatchesById.set(stockDoc.id, { id: stockDoc.id, ...stockDoc.data() }));
+
+  oldBatchesById.forEach(oldBatch => {
+    if (!["recipe", "mealprep"].includes(String(oldBatch.kind || "").toLowerCase())) return;
+    const oldId = String(oldBatch.id);
+    const recipeId = oldBatch.refId
+      ? (recipeById.has(String(oldBatch.refId)) ? String(oldBatch.refId) : null)
+      : null;
+    const recipe = recipeId ? recipeById.get(recipeId) : null;
+    const batchId = `legacy_stockbatch_${migrationDocPart(oldId)}`;
+    const stockId = `legacy_stockbatch_${migrationDocPart(oldId)}`;
+    const portions = Math.max(0, Number(oldBatch.portions) || 0);
+    const macrosPerServing = normalizeMacroValues(oldBatch.macrosPerServing || oldBatch);
+    const batch = {
+      id: batchId,
+      recipeId,
+      title: String(oldBatch.title || recipe?.title || "Mealprep"),
+      ingredients: snapshotLegacyMealPrepIngredients(oldBatch.ingredients, 1),
+      portionsTotal: portions,
+      macrosTotal: Object.fromEntries(
+        Object.entries(macrosPerServing).map(([key, value]) => [key, Number((value * portions).toFixed(2))])
+      ),
+      macrosPerServing,
+      productionDate: normalizeMealPrepDate(oldBatch.productionDate || oldBatch.preparedDate),
+      ownerId: uid,
+      migratedFrom: "stockBatches",
+      createdAt: oldBatch.createdAt || new Date().toISOString(),
+    };
+    const locationSource = String(oldBatch.locationName || oldBatch.locationId || oldBatch.location || "fridge");
+    const locationId = mealPrepLocationId(locationSource);
+    const stock = {
+      id: stockId,
+      batchId,
+      recipeId,
+      title: batch.title,
+      portions,
+      locationId,
+      locationName: String(oldBatch.locationName || STOCK_LOCATION_NAMES[locationId] || locationSource),
+      productionDate: batch.productionDate,
+      expiryDate: normalizeMealPrepDate(oldBatch.expiryDate || oldBatch.thtDate),
+      macrosPerServing,
+      ownerId: uid,
+      migratedFrom: "stockBatches",
+    };
+    expected.mealprepBatches.add(batchId);
+    expected.mealprepStock.add(stockId);
+    writes.push({ ref: doc(db, "users", uid, "mealprepBatches", batchId), data: batch });
+    writes.push({ ref: doc(db, "users", uid, "mealprepStock", stockId), data: stock });
+  });
+
+  await commitMigrationWrites(writes);
+  const [verifiedRecipes, verifiedBatches, verifiedStock] = await Promise.all([
+    getDocs(collection(db, "users", uid, "recipes")),
+    getDocs(collection(db, "users", uid, "mealprepBatches")),
+    getDocs(collection(db, "users", uid, "mealprepStock")),
+  ]);
+  const hasAllIds = (snapshot, ids) => {
+    const found = new Set(snapshot.docs.map(item => item.id));
+    return Array.from(ids).every(id => found.has(id));
+  };
+  const expectedDocuments = new Map(writes.map(write => [write.ref.path, write.data]));
+  const stableValue = value => {
+    if (Array.isArray(value)) return `[${value.map(stableValue).join(",")}]`;
+    if (value && typeof value === "object") {
+      return `{${Object.keys(value).sort().map(key => `${JSON.stringify(key)}:${stableValue(value[key])}`).join(",")}}`;
+    }
+    return JSON.stringify(value);
+  };
+  const hasExpectedData = (snapshot, collectionName) => {
+    const found = new Map(snapshot.docs.map(item => [item.ref.path, item.data()]));
+    const prefix = `users/${uid}/${collectionName}/`;
+    for (const [path, expectedData] of expectedDocuments) {
+      if (!path.startsWith(prefix)) continue;
+      const actualData = found.get(path);
+      if (!actualData) return false;
+      if (Object.entries(expectedData).some(([key, value]) => stableValue(actualData[key]) !== stableValue(value))) {
+        return false;
+      }
+    }
+    return true;
+  };
+  if (
+    !hasAllIds(verifiedRecipes, expected.recipes) ||
+    !hasAllIds(verifiedBatches, expected.mealprepBatches) ||
+    !hasAllIds(verifiedStock, expected.mealprepStock) ||
+    !hasExpectedData(verifiedRecipes, "recipes") ||
+    !hasExpectedData(verifiedBatches, "mealprepBatches") ||
+    !hasExpectedData(verifiedStock, "mealprepStock")
+  ) {
+    throw new Error("De mealprep-migratie kon niet volledig worden geverifieerd.");
+  }
+
+  await setDoc(migrationRef, {
+    status: "completed",
+    ownerId: uid,
+    completedAt: new Date().toISOString(),
+    migratedRecipeCount: expected.recipes.size,
+    migratedBatchCount: expected.mealprepBatches.size,
+    migratedStockCount: expected.mealprepStock.size,
+  }, { merge: true });
+}
+
+async function saveRecipeToFirestore(recipe) {
+  const uid = getActiveFirebaseUid();
+  if (!recipe?.id) throw new Error("Recept-id ontbreekt.");
   await setDoc(doc(db, "users", uid, "recipes", recipe.id), {
     ...recipe,
     ownerId: uid,
@@ -4028,121 +4414,174 @@ async function saveRecipeToFirestore(recipe) {
 }
 
 async function deleteRecipeFromFirestore(recipeId) {
-  const uid = (typeof currentUser !== "undefined" && currentUser?.uid) ? currentUser.uid : null;
-  if (!uid || typeof db === "undefined" || !recipeId) return;
+  const uid = getActiveFirebaseUid();
+  if (!recipeId) throw new Error("Recept-id ontbreekt.");
   await deleteDoc(doc(db, "users", uid, "recipes", String(recipeId)));
 }
 
-async function saveStockBatchToFirestore(batch) {
-  const uid = (typeof currentUser !== "undefined" && currentUser?.uid) ? currentUser.uid : null;
-  if (!uid || typeof db === "undefined" || !batch?.id) return;
+async function changeMealPrepStockPortions(stockId, delta, allocationSnapshot = null) {
+  const uid = getActiveFirebaseUid();
+  if (!stockId || !Number.isFinite(Number(delta))) {
+    throw new Error("Ongeldige mealprep-voorraadmutatie.");
+  }
+  const stock = Array.isArray(window.mealprepStock) ? window.mealprepStock : [];
+  const currentIndex = stock.findIndex(item => String(item.id) === String(stockId));
+  const current = currentIndex >= 0 ? stock[currentIndex] : allocationSnapshot;
+  if (!current) throw new Error("Mealprep-voorraadlocatie niet gevonden.");
+  if (currentIndex < 0 && Number(delta) < 0) {
+    throw new Error("Mealprep-voorraadlocatie is niet meer beschikbaar.");
+  }
 
+  const startingPortions = currentIndex >= 0 ? Number(current.portions) || 0 : 0;
+  const portions = Number((startingPortions + Number(delta)).toFixed(2));
+  if (portions < -0.0001) throw new Error("Onvoldoende porties op deze voorraadlocatie.");
+  const batch = (Array.isArray(window.mealprepBatches) ? window.mealprepBatches : [])
+    .find(item => String(item.id) === String(current.batchId));
+  if (batch && Number(batch.portionsTotal) > 0) {
+    const portionsAtOtherLocations = stock
+      .filter(item => String(item.batchId) === String(current.batchId) && String(item.id) !== String(stockId))
+      .reduce((sum, item) => sum + Math.max(0, Number(item.portions) || 0), 0);
+    if (portionsAtOtherLocations + portions > Number(batch.portionsTotal) + 0.0001) {
+      throw new Error("De voorraadverdeling mag niet groter zijn dan de bereide batch.");
+    }
+  }
+  const ref = doc(db, "users", uid, "mealprepStock", String(stockId));
+
+  if (portions <= 0.0001) {
+    await deleteDoc(ref);
+    if (currentIndex >= 0) stock.splice(currentIndex, 1);
+    return null;
+  }
+
+  const updated = { ...current, id: String(stockId), portions, ownerId: uid };
+  await setDoc(ref, updated, { merge: true });
+  if (currentIndex >= 0) stock[currentIndex] = updated;
+  else stock.push(updated);
+  window.mealprepStock = stock;
+  return updated;
+}
+
+async function saveStockBatchToFirestore(batch) {
+  const uid = getActiveFirebaseUid();
+  if (!batch?.id) throw new Error("Voorraad-id ontbreekt.");
   await setDoc(doc(db, "users", uid, "stockBatches", batch.id), {
     ...batch,
     ownerId: uid,
   }, { merge: true });
 }
 
+async function saveMealPrepBatchToFirestore(batchRecord, allocations) {
+  const uid = getActiveFirebaseUid();
+  if (!batchRecord?.id || !Array.isArray(allocations) || allocations.length === 0) {
+    throw new Error("Mealprep-batch of voorraadverdeling ontbreekt.");
+  }
+  const firestoreBatch = writeBatch(db);
+  firestoreBatch.set(
+    doc(db, "users", uid, "mealprepBatches", batchRecord.id),
+    { ...batchRecord, ownerId: uid },
+    { merge: true }
+  );
+  allocations.forEach(allocation => {
+    firestoreBatch.set(
+      doc(db, "users", uid, "mealprepStock", allocation.id),
+      { ...allocation, ownerId: uid },
+      { merge: true }
+    );
+  });
+  await firestoreBatch.commit();
+}
+
 async function loadRecipesAndStockFromFirestore(uid) {
-  if (!uid || typeof db === "undefined") return;
-
-  // Recepten laden
-  const recSnap = await getDocs(collection(db, "users", uid, "recipes"));
+  getActiveFirebaseUid(uid);
   window.recipesMap.clear();
-  recSnap.forEach(d => {
-    const norm = normalizeRecipeRecord({ id: d.id, ...d.data() }, uid);
-    if (norm.id) window.recipesMap.set(norm.id, norm);
-  });
-
-  // Voorraadbatches laden
-  const stockSnap = await getDocs(collection(db, "users", uid, "stockBatches"));
+  window.mealprepBatches = [];
+  window.mealprepStock = [];
   window.stockBatches = [];
-  stockSnap.forEach(d => {
-    const data = d.data();
-    if (Number(data?.portions) > 0) {
-      window.stockBatches.push({ id: d.id, ...data });
-    }
+  await migrateLegacyMealPrepData(uid);
+  const [recipesSnap, batchesSnap, mealprepStockSnap, stockSnap] = await Promise.all([
+    getDocs(collection(db, "users", uid, "recipes")),
+    getDocs(collection(db, "users", uid, "mealprepBatches")),
+    getDocs(collection(db, "users", uid, "mealprepStock")),
+    getDocs(collection(db, "users", uid, "stockBatches")),
+  ]);
+
+  recipesSnap.forEach(recipeDoc => {
+    const recipe = normalizeRecipeRecord({ ...recipeDoc.data(), id: recipeDoc.id }, uid);
+    if (recipe.id) window.recipesMap.set(recipe.id, recipe);
   });
+  window.mealprepBatches = batchesSnap.docs.map(batchDoc => ({
+    ...batchDoc.data(),
+    id: batchDoc.id,
+    ownerId: uid,
+  }));
+  window.mealprepStock = mealprepStockSnap.docs
+    .map(stockDoc => ({ ...stockDoc.data(), id: stockDoc.id, ownerId: uid }))
+    .filter(stock => Number(stock.portions) > 0);
+  window.stockBatches = stockSnap.docs
+    .map(stockDoc => ({ ...stockDoc.data(), id: stockDoc.id, ownerId: uid }))
+    .filter(stock => !["recipe", "mealprep"].includes(String(stock.kind || "").toLowerCase()) && Number(stock.portions) > 0);
 
   if (typeof renderRecipesTab === "function") renderRecipesTab();
   if (typeof renderInventoryTab === "function") renderInventoryTab();
 }
 
-// -- helperfuncties voor recipes en stock bewaren
-const EMPULSE_RECIPES_LS_KEY = "empulse_recipes_v2027";
-const EMPULSE_STOCK_LS_KEY = "empulse_stock_batches_v2027";
-
-window.recipesMap = (window.recipesMap instanceof Map) ? window.recipesMap : new Map();
-window.stockBatches = Array.isArray(window.stockBatches) ? window.stockBatches : [];
-
-window.hydrateRecipesAndStock = function () {
-  const ud = (typeof getSafeUserData === "function") ? getSafeUserData() : null;
-
-  // 1. Recepten laden (voorkeur: userData -> localStorage)
-  let rawRecipes = Array.isArray(ud?.recipes) ? ud.recipes : null;
-  if (!rawRecipes) {
-    try {
-      const saved = localStorage.getItem(EMPULSE_RECIPES_LS_KEY);
-      if (saved) rawRecipes = JSON.parse(saved);
-    } catch (_) {}
-  }
-  if (Array.isArray(rawRecipes)) {
-    window.recipesMap.clear();
-    rawRecipes.forEach(r => {
-      const norm = normalizeRecipeRecord(r);
-      if (norm.id) window.recipesMap.set(norm.id, norm);
-    });
-  }
-
-  // 2. Voorraad-batches laden (voorkeur: userData -> localStorage)
-  let rawBatches = Array.isArray(ud?.stockBatches) ? ud.stockBatches : null;
-  if (!rawBatches) {
-    try {
-      const saved = localStorage.getItem(EMPULSE_STOCK_LS_KEY);
-      if (saved) rawBatches = JSON.parse(saved);
-    } catch (_) {}
-  }
-  if (Array.isArray(rawBatches)) {
-    window.stockBatches = rawBatches.filter(b => b && b.id && Number(b.portions) > 0);
-  }
-};
-
-window.persistRecipesAndStockLocal = function () {
-  try {
-    localStorage.setItem(
-      EMPULSE_RECIPES_LS_KEY,
-      JSON.stringify(Array.from(window.recipesMap.values()))
-    );
-    localStorage.setItem(
-      EMPULSE_STOCK_LS_KEY,
-      JSON.stringify(window.stockBatches)
-    );
-  } catch (err) {
-    console.warn("Kon recepten/voorraad niet lokaal opslaan:", err);
-  }
-};
-
 function normalizeRecipeRecord(raw = {}, fallbackOwnerId = "") {
   const src = (raw && typeof raw === "object") ? raw : {};
-  const servings = Math.max(1, Number(src.servings) || 1);
-  const ingredients = Array.isArray(src.ingredients)
-    ? src.ingredients
-        .map(ing => ({
-          productId: String(ing?.productId || "").trim(),
-          amount: Math.max(0, Number(ing?.amount) || 0),
-          unit: ing?.unit === "ml" ? "ml" : "mg",
-        }))
-        .filter(ing => ing.productId && ing.amount > 0)
-    : [];
+  const defaultServings = Math.max(1, Number(src.defaultServings ?? src.servings) || 1);
+  const ingredients = (Array.isArray(src.ingredients) ? src.ingredients : [])
+    .map(ingredient => {
+      const productId = String(ingredient?.productId || "").trim();
+      const amount = Math.max(0, Number(ingredient?.amount ?? ingredient?.grams) || 0);
+      const unit = ingredient?.unit === "ml" ? "ml" : "g";
+      const product = productsMap instanceof Map ? productsMap.get(productId) : null;
+      const normalizedProduct = product ? normalizeProductRecord(product) : null;
+      const macros = ingredient?.macros && typeof ingredient.macros === "object"
+        ? normalizeMacroValues(ingredient.macros)
+        : normalizedProduct
+          ? Object.fromEntries(
+              Object.entries(normalizeMacroValues(normalizedProduct))
+                .map(([key, value]) => [key, Number((value * amount / 100).toFixed(2))])
+            )
+          : null;
+      return {
+        productId,
+        name: String(ingredient?.name || normalizedProduct?.name || ""),
+        amount,
+        unit,
+        ...(macros ? { macros } : {}),
+      };
+    })
+    .filter(ingredient => (ingredient.productId || ingredient.name) && ingredient.amount > 0);
+  const calculatedTotal = ingredients.reduce((total, ingredient) => {
+    const macros = normalizeMacroValues(ingredient.macros);
+    Object.keys(total).forEach(key => { total[key] += macros[key]; });
+    return total;
+  }, { kcal: 0, protein: 0, carbs: 0, fat: 0, fiber: 0 });
+  const storedMacrosTotal = src.macrosTotal || src.totals || src.macros;
+  const macrosTotal = storedMacrosTotal && typeof storedMacrosTotal === "object"
+    ? normalizeMacroValues(storedMacrosTotal)
+    : calculatedTotal;
+  const storedMacrosPerServing = src.macrosPerServing || src.macrosPerPortion || src.perServingMacros;
+  const macrosPerServing = storedMacrosPerServing && typeof storedMacrosPerServing === "object"
+    ? normalizeMacroValues(storedMacrosPerServing)
+    : Object.fromEntries(
+        Object.entries(macrosTotal).map(([key, value]) => [key, Number((value / defaultServings).toFixed(2))])
+      );
+  const instructions = String(src.instructions || src.notes || "");
 
   return {
     id: String(src.id || "").trim(),
     title: String(src.title || "").trim(),
     category: normalizeRecipeCategory(src.category),
-    servings,
+    defaultServings,
+    servings: defaultServings,
     imageUrl: String(src.imageUrl || src.photoUrl || "").trim(),
-    notes: String(src.notes || "").trim(),
+    instructions,
+    notes: instructions,
+    visibility: src.visibility === "friends" ? "friends" : "private",
     ingredients,
+    macrosTotal,
+    macrosPerServing,
     ownerId: String(src.ownerId || fallbackOwnerId || ""),
     updatedAt: src.updatedAt || null,
   };
@@ -4157,52 +4596,54 @@ function getSafeUserData() {
 window.getSafeUserData = getSafeUserData;
 
 function getRecipesList() {
-  if (window.recipesMap instanceof Map && window.recipesMap.size > 0) {
-    return Array.from(window.recipesMap.values()).map(r => normalizeRecipeRecord(r));
-  }
-  const ud = getSafeUserData();
-  if (Array.isArray(ud?.recipes)) {
-    return ud.recipes.map(r => normalizeRecipeRecord(r));
-  }
-  return [];
+  if (!(window.recipesMap instanceof Map)) return [];
+  return Array.from(window.recipesMap.values()).map(recipe => normalizeRecipeRecord(recipe));
 }
 
 function computeRecipeMacros(recipe) {
-  const total = { kcal: 0, fat: 0, carbs: 0, fiber: 0, protein: 0 };
-  const map = (typeof productsMap !== "undefined" && productsMap instanceof Map) ? productsMap : null;
-
-  for (const ing of (recipe.ingredients || [])) {
-    const rawProd = map?.get(ing.productId);
-    if (!rawProd) continue;
-    const p = normalizeProductRecord(rawProd);
-    const factor = (Number(ing.amount) || 0) / 100; // waarden per 100 g/ml
-    total.kcal += (p.macros?.kcal ?? p.kcal ?? 0) * factor;
-    total.fat += (p.macros?.fat ?? p.fat ?? 0) * factor;
-    total.carbs += (p.macros?.carbs ?? p.carbs ?? 0) * factor;
-    total.fiber += (p.macros?.fiber ?? p.fiber ?? 0) * factor;
-    total.protein += (p.macros?.protein ?? p.protein ?? 0) * factor;
-  }
-
-  const servings = Math.max(1, Number(recipe.servings) || 1);
-  const perServing = {
-    kcal: total.kcal / servings,
-    fat: total.fat / servings,
-    carbs: total.carbs / servings,
-    fiber: total.fiber / servings,
-    protein: total.protein / servings,
-  };
-
+  const normalized = normalizeRecipeRecord(recipe);
+  const map = productsMap instanceof Map ? productsMap : null;
+  const total = normalized.ingredients.reduce((sum, ingredient) => {
+    const product = map?.get(ingredient.productId);
+    const productMacros = product ? normalizeMacroValues(normalizeProductRecord(product)) : null;
+    const macros = ingredient.macros
+      ? normalizeMacroValues(ingredient.macros)
+      : Object.fromEntries(
+          Object.entries(productMacros || normalizeMacroValues({}))
+            .map(([key, value]) => [key, value * Number(ingredient.amount || 0) / 100])
+        );
+    Object.keys(sum).forEach(key => { sum[key] += macros[key]; });
+    return sum;
+  }, { kcal: 0, protein: 0, carbs: 0, fat: 0, fiber: 0 });
+  const perServing = Object.fromEntries(
+    Object.entries(total).map(([key, value]) => [
+      key,
+      Number((value / normalized.defaultServings).toFixed(2)),
+    ])
+  );
   return { total, perServing };
 }
 
 function readRecipeIngredientsFromDom() {
   return Array.from(document.querySelectorAll("#recipeIngredientsContainer .recipe-ing-row"))
-    .map(row => ({
-      productId: row.querySelector(".ing-product")?.value || "",
-      amount: Number(row.querySelector(".ing-amount")?.value || 0),
-      unit: row.querySelector(".ing-unit")?.value === "ml" ? "ml" : "mg",
-    }))
-    .filter(ing => ing.productId && ing.amount > 0);
+    .map(row => {
+      const productId = row.querySelector(".ing-product")?.value || "";
+      const amount = Number(row.querySelector(".ing-amount")?.value || 0);
+      const unit = row.querySelector(".ing-unit")?.value === "ml" ? "ml" : "g";
+      const product = productsMap.get(productId);
+      const normalizedProduct = product ? normalizeProductRecord(product) : null;
+      return {
+        productId,
+        name: normalizedProduct?.name || "",
+        amount,
+        unit,
+        macros: Object.fromEntries(
+          Object.entries(normalizeMacroValues(normalizedProduct || {}))
+            .map(([key, value]) => [key, Number((value * amount / 100).toFixed(2))])
+        ),
+      };
+    })
+    .filter(ingredient => ingredient.productId && ingredient.amount > 0);
 }
 
 // Macro's zonder decimalen en met icoontjes in de mockup-volgorde: kcal, vet, koolhydraten, eiwit, vezels
@@ -4227,155 +4668,6 @@ function formatRecipeMacrosPreview(m) {
 function getTodayIsoDate() {
   return new Date().toISOString().slice(0, 10);
 }
-
-window.openRecipeStockModal = function (recipeId) {
-  const recipe = getRecipesList().find(r => r.id === String(recipeId));
-  if (!recipe) return;
-
-  document.getElementById("stockRecipeId").value = recipe.id;
-  document.getElementById("recipeStockTitle").textContent = "Porties naar voorraad";
-  document.getElementById("recipeStockSubtitle").textContent = `${recipe.title} · ${recipe.servings} porties totaal`;
-
-  const wrap = document.getElementById("recipeStockRows");
-  if (wrap) wrap.innerHTML = "";
-
-  addRecipeStockRow({
-    portions: recipe.servings,
-    location: "fridge",
-    productionDate: getTodayIsoDate(),
-    expiryDate: "",
-  });
-
-  document.getElementById("recipeStockModal")?.classList.remove("hidden");
-};
-
-window.closeRecipeStockModal = function () {
-  document.getElementById("recipeStockModal")?.classList.add("hidden");
-};
-
-window.addRecipeStockRow = function (batch = {}) {
-  const wrap = document.getElementById("recipeStockRows");
-  if (!wrap) return;
-
-  const prodDate = batch.productionDate || getTodayIsoDate();
-  const expDate = batch.expiryDate || "";
-  const loc = batch.location || "fridge";
-  const portions = Number(batch.portions ?? 1) || 1;
-
-  const row = document.createElement("div");
-  row.className = "stock-alloc-row bg-slate-50 border border-slate-200 rounded-2xl p-3 space-y-2.5";
-  row.innerHTML = `
-    <div class="flex items-center gap-2">
-      <select class="stock-loc min-w-0 flex-1 w-full px-3 py-2 rounded-xl bg-white border border-slate-200 text-xs font-bold text-slate-800 focus:outline-none focus:ring-2 focus:ring-teal-500">
-        <option value="fridge" ${loc === "fridge" ? "selected" : ""}>Koelkast</option>
-        <option value="freezer" ${loc === "freezer" ? "selected" : ""}>Diepvries</option>
-        <option value="pantry" ${loc === "pantry" ? "selected" : ""}>Voorraadkast</option>
-      </select>
-      <div class="relative w-24 shrink-0">
-        <input type="number" min="0.25" step="0.25" value="${portions}" oninput="updateRecipeStockSummary()"
-          class="stock-portions w-full px-2.5 py-2 pr-10 rounded-xl bg-white border border-slate-200 text-xs font-extrabold text-slate-800 tabular-nums focus:outline-none focus:ring-2 focus:ring-teal-500" />
-        <span class="pointer-events-none absolute right-2.5 top-1/2 -translate-y-1/2 text-[10px] font-bold text-slate-400">port.</span>
-      </div>
-      <button type="button" onclick="this.closest('.stock-alloc-row').remove(); updateRecipeStockSummary();"
-        class="w-8 h-8 rounded-xl bg-white border border-slate-200 text-slate-400 hover:text-rose-600 font-bold shrink-0">
-        ✕
-      </button>
-    </div>
-    <div class="grid grid-cols-1 sm:grid-cols-2 gap-2">
-      <div class="min-w-0">
-        <label class="block text-[10px] font-bold text-slate-500 mb-0.5">Bereidingsdatum</label>
-        <input type="date" value="${prodDate}" class="stock-prod-date w-full min-w-0 px-2.5 py-1.5 rounded-xl bg-white border border-slate-200 text-xs font-semibold text-slate-800" />
-      </div>
-      <div class="min-w-0">
-        <label class="block text-[10px] font-bold text-slate-500 mb-0.5">THT-datum (optioneel)</label>
-        <input type="date" value="${expDate}" class="stock-exp-date w-full min-w-0 px-2.5 py-1.5 rounded-xl bg-white border border-slate-200 text-xs font-semibold text-slate-800" />
-      </div>
-    </div>
-  `;
-  wrap.appendChild(row);
-  updateRecipeStockSummary();
-};
-
-window.updateRecipeStockSummary = function () {
-  const recipeId = document.getElementById("stockRecipeId")?.value;
-  const recipe = getRecipesList().find(r => r.id === recipeId);
-  const totalServings = recipe ? recipe.servings : 0;
-
-  const allocated = Array.from(document.querySelectorAll("#recipeStockRows .stock-alloc-row"))
-    .reduce((sum, row) => sum + (Number(row.querySelector(".stock-portions")?.value) || 0), 0);
-
-  const el = document.getElementById("recipeStockSummary");
-  if (!el) return;
-  const over = totalServings > 0 && allocated > totalServings;
-  el.className = over
-    ? "text-xs font-extrabold text-amber-700 tabular-nums"
-    : "text-xs font-extrabold text-slate-700 tabular-nums";
-  el.textContent = `${allocated} / ${totalServings} porties verdeeld`;
-};
-
-window.saveRecipeStockAllocations = async function (event) {
-  event?.preventDefault();
-  try {
-    const recipeId = document.getElementById("stockRecipeId")?.value;
-    const recipe = getRecipesList().find(r => r.id === recipeId);
-    if (!recipe) return;
-
-    const { perServing } = computeRecipeMacros(recipe);
-    const rows = Array.from(document.querySelectorAll("#recipeStockRows .stock-alloc-row"));
-    const uid = (typeof currentUser !== "undefined" && currentUser?.uid) ? currentUser.uid : "";
-
-    const newBatches = rows
-      .map(row => {
-        const prodDate = row.querySelector(".stock-prod-date")?.value || getTodayIsoDate();
-        const expDate = row.querySelector(".stock-exp-date")?.value || "";
-        return {
-          id: `batch_${Date.now()}_${Math.random().toString(36).slice(2, 6)}`,
-          kind: "recipe",
-          refId: recipe.id,
-          title: recipe.title,
-          category: recipe.category || "salades",
-          imageUrl: recipe.imageUrl || "",
-          location: row.querySelector(".stock-loc")?.value || "fridge",
-          portions: Number(row.querySelector(".stock-portions")?.value) || 0,
-          productionDate: prodDate,
-          preparedDate: prodDate,
-          expiryDate: expDate,
-          bestBeforeDate: expDate || null,
-          macrosPerServing: perServing,
-          ownerId: uid,
-          createdAt: new Date().toISOString(),
-        };
-      })
-      .filter(b => b.portions > 0);
-
-    if (newBatches.length === 0) return;
-
-    window.stockBatches.push(...newBatches);
-
-    const ud = (typeof getSafeUserData === "function") ? getSafeUserData() : null;
-    if (ud) {
-      ud.stockBatches = Array.isArray(ud.stockBatches) ? ud.stockBatches : [];
-      ud.stockBatches.push(...newBatches);
-    }
-
-    if (typeof saveStockBatchToFirestore === "function") {
-      await Promise.all(newBatches.map(batch => saveStockBatchToFirestore(batch)));
-    } else if (typeof persistUserData === "function") {
-      await persistUserData();
-    }
-
-    if (typeof persistRecipesAndStockLocal === "function") {
-      persistRecipesAndStockLocal();
-    }
-    if (typeof renderInventoryTab === "function") {
-      renderInventoryTab();
-    }
-
-    closeRecipeStockModal();
-  } catch (err) {
-    console.error("saveRecipeStockAllocations failed:", err);
-  }
-};
 
 // ==================== RENDEREN, CATEGORIEËN, KOPIËREN & OPSLAAN ====================
 
@@ -4445,31 +4737,21 @@ window.duplicateRecipe = async function (recipeId) {
     const source = getRecipesList().find(r => r.id === String(recipeId));
     if (!source) return;
 
-    const uid = (typeof currentUser !== "undefined" && currentUser?.uid) ? currentUser.uid : "";
     const copy = normalizeRecipeRecord({
       ...source,
       id: `rec_${Date.now()}_${Math.random().toString(36).slice(2, 5)}`,
-      title: `${source.title} (kopie)`,
+      title: `${source.title} (${currentLang === "en" ? "copy" : "kopie"})`,
       updatedAt: new Date().toISOString(),
-    }, uid);
-
+    }, getActiveFirebaseUid());
+    await saveRecipeToFirestore(copy);
     window.recipesMap.set(copy.id, copy);
-
-    const ud = getSafeUserData();
-    if (ud) {
-      ud.recipes = Array.isArray(ud.recipes) ? ud.recipes : [];
-      ud.recipes.push(copy);
-    }
-
-    if (typeof saveRecipeToFirestore === "function") {
-      await saveRecipeToFirestore(copy);
-    }
-    if (typeof persistRecipesAndStockLocal === "function") {
-      persistRecipesAndStockLocal();
-    }
     renderRecipesTab();
   } catch (err) {
     console.error("duplicateRecipe failed:", err);
+    showToast(
+      currentLang === "en" ? "Recipe could not be duplicated." : "Recept kon niet worden gekopieerd.",
+      "bg-rose-600"
+    );
   }
 };
 
@@ -4489,8 +4771,6 @@ window.deleteRecipe = async function (recipeId) {
     const ud = getSafeUserData();
     let favoritesChanged = false;
     if (ud) {
-      ud.recipes = (Array.isArray(ud.recipes) ? ud.recipes : [])
-        .filter((item) => String(item.id) !== String(recipe.id));
       const favorites = Array.isArray(ud.favoriteRecipeIds) ? ud.favoriteRecipeIds : [];
       const nextFavorites = favorites.filter((id) => String(id) !== String(recipe.id));
       if (nextFavorites.length !== favorites.length) {
@@ -4499,9 +4779,8 @@ window.deleteRecipe = async function (recipeId) {
       }
     }
 
-    if (typeof persistRecipesAndStockLocal === "function") persistRecipesAndStockLocal();
-    renderRecipesTab();
     if (favoritesChanged && typeof saveUserData === "function") await saveUserData(false);
+    renderRecipesTab();
   } catch (err) {
     console.error("deleteRecipe failed:", err);
     showToast(
@@ -4529,9 +4808,12 @@ window.renderRecipesTab = function () {
   if (categoryFilterEl) categoryFilterEl.innerHTML = filterBarHtml;
 
   if (recipes.length === 0) {
+    const emptyText = q || activeCat !== "all"
+      ? (currentLang === "en" ? "No recipes match this filter." : "Geen recepten gevonden voor deze filter.")
+      : I18N[currentLang].emptyMealPreps;
     listEl.innerHTML = `
       <div class="bg-white rounded-3xl p-6 text-center text-xs text-slate-400 border border-slate-100">
-        Geen recepten gevonden voor deze filter.
+        ${escapeHtml(emptyText)}
       </div>`;
     return;
   }
@@ -4559,7 +4841,9 @@ window.renderRecipesTab = function () {
             </div>
             <div class="flex items-center gap-1.5 flex-wrap mt-0.5">
               <span class="text-[10px] font-bold px-2 py-0.5 rounded-full bg-slate-100 text-slate-600">
-                ${r.servings} ${r.servings === 1 ? "portie" : "porties"}
+                ${r.defaultServings} ${r.defaultServings === 1
+                  ? (currentLang === "en" ? "serving" : "portie")
+                  : (currentLang === "en" ? "servings" : "porties")}
               </span>
               <span class="text-[10px] font-bold px-2 py-0.5 rounded-full bg-teal-50 text-teal-700">
                 ${escapeHtml(getRecipeCategoryLabel(r.category))}
@@ -4570,10 +4854,10 @@ window.renderRecipesTab = function () {
         </div>
 
         <div class="flex items-center gap-1 shrink-0">
-          <button type="button" onclick="openRecipeStockModal('${idEsc}')"
-            title="Naar voorraad (koelkast / diepvries / voorraadkast)" aria-label="Naar voorraad"
-            class="w-8 h-8 rounded-lg border border-slate-200 bg-white hover:bg-teal-50 hover:border-teal-300 text-slate-700 flex items-center justify-center text-xs transition">
-            📦
+          <button type="button" onclick="openMealPrepBuilderModal('${idEsc}')"
+            title="${currentLang === "en" ? "Prepare a mealprep" : "Mealpreppen"}" aria-label="${currentLang === "en" ? "Prepare a mealprep" : "Mealpreppen"}"
+            class="px-2.5 h-8 rounded-lg border border-amber-200 bg-amber-50 hover:bg-amber-100 text-amber-800 flex items-center justify-center gap-1 text-xs font-extrabold transition">
+            🍱 <span>${currentLang === "en" ? "Prep" : "Mealpreppen"}</span>
           </button>
           <button type="button" onclick="openRecipeEditorModal('${idEsc}')"
             title="Bewerken" aria-label="Bewerken"
@@ -4639,7 +4923,7 @@ window.updateRecipeMacrosPreview = function () {
   `;
 };
 
-window.addRecipeIngredientRow = function (ing = { productId: "", amount: 100, unit: "mg" }) {
+window.addRecipeIngredientRow = function (ing = { productId: "", amount: 100, unit: "g" }) {
   const wrap = document.getElementById("recipeIngredientsContainer");
   if (!wrap) return;
 
@@ -4661,7 +4945,7 @@ window.addRecipeIngredientRow = function (ing = { productId: "", amount: 100, un
         class="ing-amount min-w-0 flex-1 px-3 py-2 rounded-xl bg-white border border-slate-200 text-xs font-extrabold text-slate-800 tabular-nums focus:outline-none focus:ring-2 focus:ring-teal-500" />
       <select onchange="updateRecipeMacrosPreview()"
         class="ing-unit w-28 px-2.5 py-2 rounded-xl bg-white border border-slate-200 text-xs font-bold text-slate-800 shrink-0 focus:outline-none focus:ring-2 focus:ring-teal-500">
-        <option value="mg" ${ing.unit === "mg" ? "selected" : ""}>g (totale)</option>
+        <option value="g" ${ing.unit !== "ml" ? "selected" : ""}>g (totale)</option>
         <option value="ml" ${ing.unit === "ml" ? "selected" : ""}>ml (totale)</option>
       </select>
     </div>
@@ -4675,12 +4959,16 @@ window.openRecipeEditorModal = function (recipeId = null) {
   const wrap = document.getElementById("recipeIngredientsContainer");
   if (wrap) wrap.innerHTML = "";
 
-  document.getElementById("recipeEditorTitle").textContent = existing ? "Recept bewerken" : "Nieuw recept";
+  document.getElementById("recipeEditorTitle").textContent = existing
+    ? (currentLang === "en" ? "Edit recipe" : "Recept bewerken")
+    : (currentLang === "en" ? "New recipe" : "Nieuw recept");
   document.getElementById("editRecipeId").value = existing?.id || "";
   document.getElementById("recipeTitleInput").value = existing?.title || "";
   const catSel = document.getElementById("recipeCategorySelect");
   if (catSel) catSel.value = normalizeRecipeCategory(existing?.category);
-  document.getElementById("recipeServingsInput").value = existing?.servings || 1;
+  document.getElementById("recipeServingsInput").value = existing?.defaultServings || 1;
+  const visibilitySelect = document.getElementById("recipeVisibilitySelect");
+  if (visibilitySelect) visibilitySelect.value = existing?.visibility || "private";
 
   const fileInput = document.getElementById("recipeImageFileInput");
   if (fileInput) fileInput.value = "";
@@ -4691,9 +4979,9 @@ window.openRecipeEditorModal = function (recipeId = null) {
     if (imgInput) imgInput.value = existing?.imageUrl || "";
   }
 
-  document.getElementById("recipeNotesInput").value = existing?.notes || "";
+  document.getElementById("recipeNotesInput").value = existing?.instructions || "";
 
-  const rows = existing?.ingredients?.length ? existing.ingredients : [{ productId: "", amount: 100, unit: "mg" }];
+  const rows = existing?.ingredients?.length ? existing.ingredients : [{ productId: "", amount: 100, unit: "g" }];
   rows.forEach(addRecipeIngredientRow);
 
   window.updateRecipeMacrosPreview();
@@ -4781,44 +5069,41 @@ window.closeRecipeEditorModal = function () {
 window.saveRecipeFromEditor = async function (event) {
   event?.preventDefault();
   try {
-    const uid = (typeof currentUser !== "undefined" && currentUser?.uid) ? currentUser.uid : "";
     const id = String(document.getElementById("editRecipeId")?.value || "").trim() || `rec_${Date.now()}`;
+    const ingredients = readRecipeIngredientsFromDom();
+    const defaultServings = Math.max(1, Number(document.getElementById("recipeServingsInput")?.value) || 1);
+    const { total: macrosTotal, perServing: macrosPerServing } = computeRecipeMacros({
+      defaultServings,
+      ingredients,
+    });
 
     const recipe = normalizeRecipeRecord({
       id,
       title: document.getElementById("recipeTitleInput")?.value || "",
       category: document.getElementById("recipeCategorySelect")?.value || "salades",
-      servings: document.getElementById("recipeServingsInput")?.value || 1,
+      defaultServings,
+      macrosTotal,
+      macrosPerServing,
+      visibility: document.getElementById("recipeVisibilitySelect")?.value || "private",
       imageUrl: document.getElementById("recipeImageInput")?.value || "",
-      notes: document.getElementById("recipeNotesInput")?.value || "",
-      ingredients: readRecipeIngredientsFromDom(),
+      instructions: document.getElementById("recipeNotesInput")?.value || "",
+      ingredients,
       updatedAt: new Date().toISOString(),
-    }, uid);
+    }, getActiveFirebaseUid());
 
-    if (!recipe.title) return;
+    if (!recipe.title) {
+      showToast(
+        currentLang === "en" ? "Enter a recipe title." : "Vul een recepttitel in.",
+        "bg-rose-600"
+      );
+      return;
+    }
 
     if (!(window.recipesMap instanceof Map)) {
       window.recipesMap = new Map();
     }
+    await saveRecipeToFirestore(recipe);
     window.recipesMap.set(recipe.id, recipe);
-
-    const ud = (typeof getSafeUserData === "function") ? getSafeUserData() : null;
-    if (ud) {
-      ud.recipes = Array.isArray(ud.recipes) ? ud.recipes : [];
-      const idx = ud.recipes.findIndex(r => r.id === recipe.id);
-      if (idx >= 0) ud.recipes[idx] = recipe;
-      else ud.recipes.push(recipe);
-    }
-
-    if (typeof saveRecipeToFirestore === "function") {
-      await saveRecipeToFirestore(recipe);
-    } else if (typeof persistUserData === "function") {
-      await persistUserData();
-    }
-
-    if (typeof persistRecipesAndStockLocal === "function") {
-      persistRecipesAndStockLocal();
-    }
 
     const searchEl = document.getElementById("recipeSearchInput");
     if (searchEl) searchEl.value = "";
@@ -4992,18 +5277,22 @@ window.setConsumeStockStatus = function (status) {
 };
 
 window.openConsumeStockModal = function (batchId, preferredSlotIdx) {
-  const batch = (Array.isArray(window.stockBatches) ? window.stockBatches : [])
+  const productBatch = (Array.isArray(window.stockBatches) ? window.stockBatches : [])
     .find((b) => b && String(b.id) === String(batchId));
+  const mealPrepAllocation = (Array.isArray(window.mealprepStock) ? window.mealprepStock : [])
+    .find((b) => b && String(b.id) === String(batchId));
+  const batch = mealPrepAllocation || productBatch;
   if (!batch) return;
 
   window._consumeStockBatchId = String(batch.id);
+  window._consumeStockCollection = mealPrepAllocation ? "mealprepStock" : "stockBatches";
   const titleEl = document.getElementById("consumeStockTitle");
   const subEl = document.getElementById("consumeStockSubtitle");
   const dateEl = document.getElementById("consumeStockDate");
   const qtyEl = document.getElementById("consumeStockQty");
 
   if (titleEl) titleEl.textContent = batch.title || "Naar Diary";
-  if (subEl) subEl.textContent = `${Number(batch.portions)} porties op voorraad`;
+  if (subEl) subEl.textContent = `${Number(batch.portions)} porties op voorraad${mealPrepAllocation ? ` · ${batch.locationName || batch.locationId}` : ""}`;
 
   // Standaard de bovenaan geselecteerde dag in de app
   const activeDate =
@@ -5034,6 +5323,7 @@ window.openConsumeStockModal = function (batchId, preferredSlotIdx) {
 window.closeConsumeStockModal = function () {
   document.getElementById("consumeStockModal")?.classList.add("hidden");
   window._consumeStockBatchId = null;
+  window._consumeStockCollection = null;
 };
 
 window.confirmConsumeStockToDiary = async function () {
@@ -5079,13 +5369,19 @@ window.confirmConsumeStockToDiary = async function () {
 
 // Verbruik vanuit voorraadbatch naar diary loggen
 window.consumeStockBatchToDiary = async function (batchId, amount = 1, options = {}) {
+  let mealPrepDiaryLog = null;
+  let mealPrepStockSnapshot = null;
+  let mealPrepStockDeducted = false;
   try {
     const qty = Math.max(0.01, Number(amount) || 1);
     const batches = Array.isArray(window.stockBatches) ? window.stockBatches : [];
     const idx = batches.findIndex((b) => b && String(b.id) === String(batchId));
-    if (idx < 0) return;
+    const mealPrepStock = Array.isArray(window.mealprepStock) ? window.mealprepStock : [];
+    const mealPrepIdx = mealPrepStock.findIndex((b) => b && String(b.id) === String(batchId));
+    const isMealPrepAllocation = mealPrepIdx >= 0;
+    if (idx < 0 && !isMealPrepAllocation) return;
 
-    const batch = batches[idx];
+    const batch = isMealPrepAllocation ? mealPrepStock[mealPrepIdx] : batches[idx];
     const isPlanned = Boolean(options.planned);
 
     const rawDate =
@@ -5111,7 +5407,13 @@ window.consumeStockBatchToDiary = async function (batchId, amount = 1, options =
     const slotKey = String(slotIdx);
 
     const currentPortions = Number(batch.portions) || 0;
-    if (!isPlanned && currentPortions <= 0) return;
+    if (currentPortions <= 0 || qty > currentPortions + 0.0001) {
+      showToast(
+        currentLang === "en" ? "Not enough portions at this location." : "Niet genoeg porties op deze locatie.",
+        "bg-rose-600"
+      );
+      return;
+    }
 
     const consumedQty = isPlanned ? 0 : Math.min(qty, currentPortions);
     const logQty = isPlanned ? qty : consumedQty;
@@ -5119,25 +5421,20 @@ window.consumeStockBatchToDiary = async function (batchId, amount = 1, options =
       ? currentPortions
       : Math.max(0, Number((currentPortions - consumedQty).toFixed(2)));
 
-    const m = batch.macrosPerServing || {};
+    const m = normalizeMacroValues(batch.macrosPerServing);
     const locLabel =
-      (typeof STOCK_LOCATION_LABELS === "object" && STOCK_LOCATION_LABELS?.[batch.location]) ||
+      batch.locationName ||
+      (typeof STOCK_LOCATION_LABELS === "object" && STOCK_LOCATION_LABELS?.[batch.location || batch.locationId]) ||
       (typeof STOCK_LOC_META === "object" && STOCK_LOC_META?.[batch.location]?.label) ||
       batch.location ||
+      batch.locationId ||
       "Voorraad";
 
     const titleText = batch.title || batch.name || "Voorraaditem";
 
-    const linkedRecipe =
-      (Array.isArray(window.recipes) && window.recipes.find((r) => r && r.id === batch.refId)) ||
-      (Array.isArray(window.mealPreps) && window.mealPreps.find((r) => r && r.id === batch.refId)) ||
-      null;
-
     const servingGrams =
       Number(batch.servingSize) ||
       Number(batch.gramsPerServing) ||
-      Number(linkedRecipe?.servingGrams) ||
-      Number(linkedRecipe?.gramsPerServing) ||
       (Number(batch.totalGrams) && Number(batch.portions)
         ? Number(batch.totalGrams) / Number(batch.portions)
         : 0) ||
@@ -5153,18 +5450,21 @@ window.consumeStockBatchToDiary = async function (batchId, amount = 1, options =
       meal: slotKey,
       planned: isPlanned,
       status: isPlanned ? "planned" : "consumed",
-      source: "stock",
-      sourceBatchId: batch.id,
-      kind: batch.kind || "product",
+      source: isMealPrepAllocation ? "mealprepStock" : "stock",
+      sourceBatchId: isMealPrepAllocation ? batch.batchId : batch.id,
+      sourceStockId: isMealPrepAllocation ? batch.id : null,
+      stockCollection: isMealPrepAllocation ? "mealprepStock" : "stockBatches",
+      stockAllocationSnapshot: isMealPrepAllocation ? { ...batch } : null,
+      kind: isMealPrepAllocation ? "mealprep" : (batch.kind || "product"),
       refId: batch.refId ?? null,
       productKey: batch.productKey ?? null,
       title: titleText,
       name: titleText,
-      location: batch.location || null,
+      location: batch.locationName || batch.locationId || batch.location || null,
       locationLabel: locLabel,
       servings: logQty,
       portions: logQty,
-      isMealPrep: isRecipeBatch && totalGrams === 0,
+      isMealPrep: isMealPrepAllocation || (isRecipeBatch && totalGrams === 0),
       grams: totalGrams,
       amount: totalGrams || logQty,
       servingSize: servingGrams || batch.servingSize || null,
@@ -5182,6 +5482,7 @@ window.consumeStockBatchToDiary = async function (batchId, amount = 1, options =
     let loggedViaHelper = false;
     if (
       !isPlanned &&
+      !isMealPrepAllocation &&
       batch.kind === "recipe" &&
       batch.refId &&
       typeof window.logRecipeServingToDiary === "function"
@@ -5205,6 +5506,10 @@ window.consumeStockBatchToDiary = async function (batchId, amount = 1, options =
             ? dayRec.meals[slotKey]
             : [];
           dayRec.meals[slotKey].push(diaryPayload);
+          if (isMealPrepAllocation) {
+            mealPrepDiaryLog = { items: dayRec.meals[slotKey], payload: diaryPayload };
+            mealPrepStockSnapshot = { ...batch };
+          }
         }
       } else {
         const udDiary = typeof getSafeUserData === "function" ? getSafeUserData() : window.userData;
@@ -5216,12 +5521,24 @@ window.consumeStockBatchToDiary = async function (batchId, amount = 1, options =
             ? udDiary.days[dateKey].meals[slotKey]
             : [];
           udDiary.days[dateKey].meals[slotKey].push(diaryPayload);
+          if (isMealPrepAllocation) {
+            mealPrepDiaryLog = { items: udDiary.days[dateKey].meals[slotKey], payload: diaryPayload };
+            mealPrepStockSnapshot = { ...batch };
+          }
         }
       }
     }
 
+    if (isMealPrepAllocation && !mealPrepDiaryLog) {
+      throw new Error("Dagboekdatum kon niet worden geopend.");
+    }
+
     // 2. Voorraad alleen aanpassen bij 'Onmiddellijk verbruikt'
-    if (!isPlanned) {
+    if (!isPlanned && isMealPrepAllocation) {
+      await changeMealPrepStockPortions(batch.id, -consumedQty, { ...batch });
+      mealPrepStockDeducted = true;
+      diaryPayload.deductedFromStock = true;
+    } else if (!isPlanned) {
       batch.portions = remaining;
 
       if (remaining <= 0) {
@@ -5248,12 +5565,13 @@ window.consumeStockBatchToDiary = async function (batchId, amount = 1, options =
       ud.stockBatches = window.stockBatches.slice();
     }
 
-    if (typeof persistRecipesAndStockLocal === "function") {
-      persistRecipesAndStockLocal();
-    }
     if (typeof saveUserData === "function") {
-      await saveUserData(false);
+      const saved = await saveUserData(false);
+      if (saved === false && isMealPrepAllocation) {
+        throw new Error("Dagboek kon niet naar Firestore worden opgeslagen.");
+      }
     } else if (typeof saveUserDataLocal === "function") {
+      if (isMealPrepAllocation) throw new Error("Dagboekopslag via Firestore is niet beschikbaar.");
       saveUserDataLocal();
     }
 
@@ -5262,7 +5580,26 @@ window.consumeStockBatchToDiary = async function (batchId, amount = 1, options =
     if (typeof renderDiaryTab === "function") renderDiaryTab();
     if (typeof renderDiary === "function") renderDiary();
   } catch (err) {
+    if (mealPrepDiaryLog) {
+      const logIndex = mealPrepDiaryLog.items.indexOf(mealPrepDiaryLog.payload);
+      if (logIndex >= 0) mealPrepDiaryLog.items.splice(logIndex, 1);
+    }
+    if (mealPrepStockDeducted && mealPrepDiaryLog?.payload?.sourceStockId) {
+      try {
+        await changeMealPrepStockPortions(
+          mealPrepDiaryLog.payload.sourceStockId,
+          Number(mealPrepDiaryLog.payload.portions) || 1,
+          mealPrepStockSnapshot
+        );
+      } catch (restoreErr) {
+        console.error("Mealprepvoorraad kon niet worden hersteld na logfout:", restoreErr);
+      }
+    }
     console.error("consumeStockBatchToDiary failed:", err);
+    showToast(
+      currentLang === "en" ? "Stock could not be logged." : "Voorraad kon niet worden gelogd.",
+      "bg-rose-600"
+    );
   }
 };
 
@@ -5497,8 +5834,8 @@ async function safeSaveStockBatchToFirestore(batch) {
 
 // optionele delete-helper voor firestore
 async function deleteStockBatchFromFirestore(batchId) {
-  const uid = currentUser?.uid || auth.currentUser?.uid || window.dbUserId || null;
-  if (!uid || !batchId) return;
+  const uid = getActiveFirebaseUid();
+  if (!batchId) throw new Error("Voorraad-id ontbreekt.");
 
   const batches = Array.isArray(window.stockBatches) ? window.stockBatches.slice() : [];
   const userData = typeof getSafeUserData === "function" ? getSafeUserData() : null;
@@ -5516,11 +5853,11 @@ const STOCK_LOC_META = {
   pantry: { label: "Pantry", icon: "🗄️" },
 };
 
-function formatShortDayMonth(isoDate) {
+function formatInventoryDate(isoDate) {
   if (!isoDate) return "--/--";
   const parts = String(isoDate).split("-");
   if (parts.length !== 3) return isoDate;
-  return `${parts[2]}/${parts[1]}`;
+  return `${parts[2]}/${parts[1]}/${parts[0]}`;
 }
 
 window.toggleInventorySearch = function () {
@@ -5545,6 +5882,26 @@ window.setStockLocationFilter = function (loc) {
 };
 
 window.adjustStockBatchPortions = async function (batchId, delta) {
+  const mealPrepAllocation = (Array.isArray(window.mealprepStock) ? window.mealprepStock : [])
+    .find((item) => item && String(item.id) === String(batchId));
+  if (mealPrepAllocation) {
+    try {
+      if (delta < 0) {
+        await consumeStockBatchToDiary(batchId, Math.abs(delta));
+      } else {
+        await changeMealPrepStockPortions(batchId, Number(delta), mealPrepAllocation);
+        renderInventoryTab();
+      }
+    } catch (err) {
+      console.error("Mealprepvoorraad kon niet worden aangepast:", err);
+      showToast(
+        currentLang === "en" ? "Mealprep stock could not be updated." : "Mealprepvoorraad kon niet worden bijgewerkt.",
+        "bg-rose-600"
+      );
+    }
+    return;
+  }
+
   const batch = (Array.isArray(window.stockBatches) ? window.stockBatches : [])
     .find((b) => b && b.id === String(batchId));
   if (!batch) return;
@@ -5560,13 +5917,27 @@ window.adjustStockBatchPortions = async function (batchId, delta) {
   if (typeof saveStockBatchToFirestore === "function") {
     await saveStockBatchToFirestore(batch);
   }
-  if (typeof persistRecipesAndStockLocal === "function") {
-    persistRecipesAndStockLocal();
-  }
   renderInventoryTab();
 };
 
 window.deleteStockBatch = async function (batchId) {
+  const mealPrepStock = Array.isArray(window.mealprepStock) ? window.mealprepStock : [];
+  const mealPrepIdx = mealPrepStock.findIndex((item) => item && String(item.id) === String(batchId));
+  if (mealPrepIdx >= 0) {
+    const allocation = mealPrepStock[mealPrepIdx];
+    try {
+      await changeMealPrepStockPortions(allocation.id, -Number(allocation.portions), allocation);
+      renderInventoryTab();
+    } catch (err) {
+      console.error("Mealprep-voorraadlocatie kon niet worden verwijderd:", err);
+      showToast(
+        currentLang === "en" ? "Mealprep stock could not be deleted." : "Mealprepvoorraad kon niet worden verwijderd.",
+        "bg-rose-600"
+      );
+    }
+    return;
+  }
+
   const idx = (Array.isArray(window.stockBatches) ? window.stockBatches : [])
     .findIndex((b) => b && b.id === String(batchId));
   if (idx < 0) return;
@@ -5578,9 +5949,6 @@ window.deleteStockBatch = async function (batchId) {
   const ud = typeof getSafeUserData === "function" ? getSafeUserData() : null;
   if (ud && Array.isArray(ud.stockBatches)) {
     ud.stockBatches = window.stockBatches.slice();
-  }
-  if (typeof persistRecipesAndStockLocal === "function") {
-    persistRecipesAndStockLocal();
   }
   renderInventoryTab();
 };
@@ -5594,12 +5962,22 @@ window.renderInventoryTab = function () {
     .trim()
     .toLowerCase();
 
-  const batches = (Array.isArray(window.stockBatches) ? window.stockBatches : [])
+  const batches = [
+    ...(Array.isArray(window.stockBatches) ? window.stockBatches : [])
+      .map(batch => ({ ...batch, stockCollection: "stockBatches" })),
+    ...(Array.isArray(window.mealprepStock) ? window.mealprepStock : [])
+      .map(allocation => ({
+        ...allocation,
+        kind: "mealprep",
+        location: allocation.locationId,
+        stockCollection: "mealprepStock",
+      })),
+  ]
     .filter((b) => b && Number(b.portions) > 0)
     .filter((b) => locFilter === "all" || b.location === locFilter)
     .filter((b) => {
       if (!query) return true;
-      const locLabel = STOCK_LOC_META[b.location]?.label || b.location || "";
+      const locLabel = b.locationName || STOCK_LOC_META[b.location]?.label || b.location || "";
       return `${b.title || ""} ${locLabel}`.toLowerCase().includes(query);
     })
     .slice()
@@ -5619,10 +5997,13 @@ window.renderInventoryTab = function () {
   }
 
   listEl.innerHTML = batches.map((b) => {
-    const meta = STOCK_LOC_META[b.location] || { label: b.location || "Voorraad", icon: "📦" };
+    const meta = {
+      ...(STOCK_LOC_META[b.location] || { label: b.location || "Voorraad", icon: "📦" }),
+      label: b.locationName || STOCK_LOC_META[b.location]?.label || b.location || "Voorraad",
+    };
     const exp = getStockExpiryMeta(b.expiryDate);
-    const prodShort = formatShortDayMonth(b.productionDate);
-    const expShort = b.expiryDate ? formatShortDayMonth(b.expiryDate) : "--/--";
+    const prodShort = formatInventoryDate(b.productionDate);
+    const expShort = b.expiryDate ? formatInventoryDate(b.expiryDate) : "--/--";
     const batchIdEsc = escapeHtml(String(b.id));
 
     return `
@@ -5662,11 +6043,11 @@ window.renderInventoryTab = function () {
                 title="1 portie toevoegen"
                 class="emp-stock-stepper-btn text-slate-700 hover:bg-slate-50 font-bold">+</button>
             </div>
-            <button type="button" onclick="openEditStockBatchModal('${batchIdEsc}')"
+            ${b.stockCollection === "mealprepStock" ? "" : `<button type="button" onclick="openEditStockBatchModal('${batchIdEsc}')"
               title="Batch bewerken"
               class="emp-stock-batch-icon-btn rounded-xl border border-slate-200 text-slate-500 hover:text-teal-700 hover:border-teal-200 flex items-center justify-center">
               ✏️
-            </button>
+            </button>`}
             <button type="button" onclick="deleteStockBatch('${batchIdEsc}')"
               title="Batch verwijderen"
               class="emp-stock-batch-icon-btn rounded-xl border border-slate-200 text-slate-500 hover:text-rose-600 hover:border-rose-200 flex items-center justify-center">
@@ -5678,15 +6059,6 @@ window.renderInventoryTab = function () {
     `;
   }).join("");
 };
-window._addStockSource = "recipe";
-
-function getAvailableRecipesForStock() {
-  if (typeof getRecipesList === "function") return getRecipesList() || [];
-  if (Array.isArray(window.recipes)) return window.recipes;
-  const ud = typeof getSafeUserData === "function" ? getSafeUserData() : null;
-  return Array.isArray(ud?.recipes) ? ud.recipes : [];
-}
-
 function getAvailableProductsForStock() {
   if (Array.isArray(window.sharedProducts) && window.sharedProducts.length) return window.sharedProducts;
   if (Array.isArray(window.products)) return window.products;
@@ -5698,34 +6070,7 @@ function todayIsoDate() {
   return new Date().toISOString().slice(0, 10);
 }
 
-window.setAddStockSource = function (source) {
-  window._addStockSource = source === "product" ? "product" : "recipe";
-  const isRecipe = window._addStockSource === "recipe";
-
-  document.getElementById("addStockRecipeWrap")?.classList.toggle("hidden", !isRecipe);
-  document.getElementById("addStockProductWrap")?.classList.toggle("hidden", isRecipe);
-
-  const recBtn = document.getElementById("stockSourceRecipeBtn");
-  const prodBtn = document.getElementById("stockSourceProductBtn");
-  if (recBtn) {
-    recBtn.className = isRecipe
-      ? "py-1.5 rounded-xl text-xs font-extrabold bg-white text-slate-900 shadow-sm"
-      : "py-1.5 rounded-xl text-xs font-bold text-slate-600";
-  }
-  if (prodBtn) {
-    prodBtn.className = !isRecipe
-      ? "py-1.5 rounded-xl text-xs font-extrabold bg-white text-slate-900 shadow-sm"
-      : "py-1.5 rounded-xl text-xs font-bold text-slate-600";
-  }
-
-  const qtyLabel = document.getElementById("addStockPortionsLabel");
-  if (qtyLabel) qtyLabel.textContent = isRecipe ? "Porties" : "Aantal / porties";
-
-  syncAddStockDefaults();
-};
-
 window.syncAddStockDefaults = function () {
-  if (window._addStockSource !== "product") return;
   const prodSel = document.getElementById("addStockProductSelect");
   const selectedVal = String(prodSel?.value || "");
 
@@ -5764,22 +6109,9 @@ window.syncAddStockDefaults = function () {
 };
 
 window.openAddStockModal = function () {
-  const recipes = typeof getAvailableRecipesForStock === "function"
-    ? getAvailableRecipesForStock()
-    : [];
-
   const catalog = typeof window.getCatalogProductsForStock === "function"
     ? window.getCatalogProductsForStock()
     : { personal: [], global: [], all: [] };
-
-  const recSel = document.getElementById("addStockRecipeSelect");
-  if (recSel) {
-    recSel.innerHTML = recipes.length
-      ? recipes
-          .map((r) => `<option value="${escapeHtml(String(r.id))}">${escapeHtml(r.title || r.name || "Recept")}</option>`)
-          .join("")
-      : `<option value="">Geen recepten beschikbaar</option>`;
-  }
 
   const prodSel = document.getElementById("addStockProductSelect");
   if (prodSel) {
@@ -5832,10 +6164,7 @@ window.openAddStockModal = function () {
   const expDateEl = document.getElementById("addStockExpDate");
   if (expDateEl) expDateEl.value = "";
 
-  window.setAddStockSource(recipes.length ? "recipe" : "product");
-  if (typeof window.syncAddStockDefaults === "function") {
-    window.syncAddStockDefaults();
-  }
+  window.syncAddStockDefaults();
 
   document.getElementById("addStockModal")?.classList.remove("hidden");
 };
@@ -5847,89 +6176,56 @@ window.closeAddStockModal = function () {
 window.saveNewStockFromModal = async function (event) {
   event?.preventDefault();
   try {
-    const isRecipe = window._addStockSource === "recipe";
     const location = document.getElementById("addStockLocation")?.value || "fridge";
     const portions = Math.max(0.25, Number(document.getElementById("addStockPortions")?.value) || 1);
     const productionDate = document.getElementById("addStockProdDate")?.value || todayIsoDate();
     const expiryDate = document.getElementById("addStockExpDate")?.value || "";
 
-    let batch;
-    if (isRecipe) {
-      const recId = document.getElementById("addStockRecipeSelect")?.value;
-      const recipe = getAvailableRecipesForStock().find((r) => String(r.id) === String(recId));
-      if (!recipe) return;
-
-      const servings = Number(recipe.servings) || 1;
-      const totals = recipe.totals || recipe.macros || {};
-      const macrosPerServing = recipe.macrosPerServing || {
-        kcal: (Number(totals.kcal) || 0) / servings,
-        protein: (Number(totals.protein) || 0) / servings,
-        carbs: (Number(totals.carbs) || 0) / servings,
-        fat: (Number(totals.fat) || 0) / servings,
-        fiber: (Number(totals.fiber) || 0) / servings,
-      };
-
-      batch = {
-        id: `batch_${Date.now()}_${Math.random().toString(36).slice(2, 6)}`,
-        kind: "recipe",
-        refId: recipe.id,
-        title: recipe.title || recipe.name || "Recept",
-        location,
-        portions,
-        productionDate,
-        expiryDate,
-        macrosPerServing,
-      };
-} else {
-      const prodSel = document.getElementById("addStockProductSelect");
-      const selectedVal = String(prodSel?.value || "");
-
-      const catalog = typeof window.getCatalogProductsForStock === "function"
-        ? window.getCatalogProductsForStock()
-        : { all: [] };
-
-      const chosen =
-        catalog.all.find((p) => p.key === selectedVal || String(p.id) === selectedVal) ||
-        (typeof getAvailableProductsForStock === "function"
-          ? getAvailableProductsForStock().find((p, i) => String(p.id ?? i) === selectedVal)
-          : null);
-
-      const title = chosen?.name || chosen?.title || "Product";
-      const rawAmt = chosen?.servingAmount ?? chosen?.servingSize ?? 1;
-      const rawUnit = chosen?.servingUnit ?? "portie";
-      const normalized = typeof normalizeServingUnitAndAmount === "function"
-        ? normalizeServingUnitAndAmount(rawAmt, rawUnit, chosen?.servingGrams)
-        : {
-            amount: Number(rawAmt) || 1,
-            unit: String(rawUnit || "portie").toLowerCase() === "mg" ? "g" : String(rawUnit || "portie"),
-          };
-
-      const servingUnit = normalized.unit === "mg" ? "g" : normalized.unit;
-      const servingSize = normalized.amount;
-      const servingLabel = chosen?.servingLabel || `${servingSize} ${servingUnit}`;
-
-      batch = {
-        id: `batch_${Date.now()}_${Math.random().toString(36).slice(2, 6)}`,
-        kind: "product",
-        refId: chosen?.id ?? null,
-        productKey: chosen?.key ?? null,
-        title,
-        location,
-        portions,
-        productionDate,
-        expiryDate,
-        servingSize,
-        servingUnit,
-        servingLabel,
-        macrosPerServing: {
-          kcal: Number(document.getElementById("addStockKcal")?.value) || 0,
-          protein: Number(document.getElementById("addStockProtein")?.value) || 0,
-          carbs: Number(document.getElementById("addStockCarbs")?.value) || 0,
-          fat: Number(document.getElementById("addStockFat")?.value) || 0,
-          fiber: Number(chosen?.fiber) || 0,
-        },
-      };
+    const prodSel = document.getElementById("addStockProductSelect");
+    const selectedVal = String(prodSel?.value || "");
+    const catalog = typeof window.getCatalogProductsForStock === "function"
+      ? window.getCatalogProductsForStock()
+      : { all: [] };
+    const chosen =
+      catalog.all.find((p) => p.key === selectedVal || String(p.id) === selectedVal) ||
+      getAvailableProductsForStock().find((p, i) => String(p.id ?? i) === selectedVal);
+    if (!chosen) {
+      showToast(
+        currentLang === "en" ? "Select a product first." : "Selecteer eerst een product.",
+        "bg-rose-600"
+      );
+      return;
     }
+
+    const rawAmt = chosen.servingAmount ?? chosen.servingSize ?? 1;
+    const rawUnit = chosen.servingUnit ?? "portie";
+    const normalized = typeof normalizeServingUnitAndAmount === "function"
+      ? normalizeServingUnitAndAmount(rawAmt, rawUnit, chosen.servingGrams)
+      : { amount: Number(rawAmt) || 1, unit: String(rawUnit || "portie") };
+    const servingUnit = normalized.unit === "mg" ? "g" : normalized.unit;
+    const servingSize = normalized.amount;
+    const servingLabel = chosen.servingLabel || `${servingSize} ${servingUnit}`;
+    const batch = {
+      id: `batch_${Date.now()}_${Math.random().toString(36).slice(2, 6)}`,
+      kind: "product",
+      refId: chosen.id ?? null,
+      productKey: chosen.key ?? null,
+      title: chosen.name || chosen.title || "Product",
+      location,
+      portions,
+      productionDate,
+      expiryDate,
+      servingSize,
+      servingUnit,
+      servingLabel,
+      macrosPerServing: {
+        kcal: Number(document.getElementById("addStockKcal")?.value) || 0,
+        protein: Number(document.getElementById("addStockProtein")?.value) || 0,
+        carbs: Number(document.getElementById("addStockCarbs")?.value) || 0,
+        fat: Number(document.getElementById("addStockFat")?.value) || 0,
+        fiber: Number(chosen.fiber) || 0,
+      },
+    };
 
     if (!Array.isArray(window.stockBatches)) window.stockBatches = [];
     window.stockBatches.push(batch);
@@ -5940,9 +6236,6 @@ window.saveNewStockFromModal = async function (event) {
     const ud = typeof getSafeUserData === "function" ? getSafeUserData() : null;
     if (ud) {
       ud.stockBatches = window.stockBatches.slice();
-    }
-    if (typeof persistRecipesAndStockLocal === "function") {
-      persistRecipesAndStockLocal();
     }
 
     window.closeAddStockModal();
@@ -9025,13 +9318,13 @@ function renderFavoritesPickerList() {
       ${favoriteRecipes.map(recipe => {
         const { perServing } = computeRecipeMacros(recipe);
         return `
-          <button type="button" data-favorite-recipe-select="${escapeHtml(recipe.id)}"
+          <button type="button" data-favorite-recipe-prep="${escapeHtml(recipe.id)}"
             class="w-full text-left p-3 rounded-2xl border border-amber-200/80 hover:border-amber-400 bg-amber-50/50 transition flex items-center justify-between gap-2">
             <span class="min-w-0">
               <span class="block font-extrabold text-xs text-slate-900 truncate">⭐ ${escapeHtml(recipe.title)}</span>
-              <span class="block text-[11px] text-slate-600">${recipe.servings} ${recipe.servings === 1 ? (currentLang === "en" ? "serving" : "portie") : (currentLang === "en" ? "servings" : "porties")} · ${formatRecipeIconMacros(perServing)}</span>
+              <span class="block text-[11px] text-slate-600">${recipe.defaultServings} ${recipe.defaultServings === 1 ? (currentLang === "en" ? "serving" : "portie") : (currentLang === "en" ? "servings" : "porties")} · ${formatRecipeIconMacros(perServing)}</span>
             </span>
-            <span class="shrink-0 text-xs font-extrabold text-amber-700">+</span>
+            <span class="shrink-0 text-[11px] font-extrabold text-amber-700">${currentLang === "en" ? "Prep" : "Mealpreppen"}</span>
           </button>
         `;
       }).join("")}
@@ -9042,8 +9335,11 @@ function renderFavoritesPickerList() {
   listEl.querySelectorAll("[data-favorite-product-select]").forEach(button => {
     button.addEventListener("click", () => window.selectProductForMeal(button.dataset.favoriteProductSelect));
   });
-  listEl.querySelectorAll("[data-favorite-recipe-select]").forEach(button => {
-    button.addEventListener("click", () => window.selectRecipeForDiary(button.dataset.favoriteRecipeSelect));
+  listEl.querySelectorAll("[data-favorite-recipe-prep]").forEach(button => {
+    button.addEventListener("click", () => {
+      closeModal("addFoodModal");
+      window.openMealPrepBuilderModal(button.dataset.favoriteRecipePrep);
+    });
   });
 }
 let activeChartTab = "weight";
@@ -9475,9 +9771,6 @@ window.saveEditedStockBatch = async function (event) {
       ud.stockBatches = batches.slice();
     }
 
-    if (typeof persistRecipesAndStockLocal === "function") {
-      persistRecipesAndStockLocal();
-    }
 
     window.closeEditStockBatchModal();
     if (typeof renderInventoryTab === "function") renderInventoryTab();
