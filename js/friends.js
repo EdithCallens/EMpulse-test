@@ -117,7 +117,9 @@ function reportError(error, action) {
   console.error(`[friends] ${action} failed:`, error);
   const messages = {
     "functions/unauthenticated": tx("Log in om deze actie uit te voeren.", "Sign in to complete this action."),
+    "unauthenticated": tx("Log in om deze actie uit te voeren.", "Sign in to complete this action."),
     "functions/permission-denied": tx("Je hebt geen toestemming voor deze actie.", "You do not have permission to do this."),
+    "permission-denied": tx("Je hebt geen toegang tot deze actie. Controleer of jullie vriendschap is bevestigd.", "You don't have access to this action. Check that the friendship has been accepted."),
     "functions/already-exists": tx("Dit verzoek of deze vriendschap bestaat al.", "This request or friendship already exists."),
     "functions/resource-exhausted": tx("Je hebt dit te vaak geprobeerd. Probeer het later opnieuw.", "Too many attempts. Please try again later."),
     "functions/not-found": tx("Dit item is niet meer beschikbaar.", "This item is no longer available."),
@@ -175,7 +177,7 @@ async function loadFeed(uid = state.uid, friends = state.friends, generation = s
   entries.sort((first, second) => timeValue(second.createdAt) - timeValue(first.createdAt));
   const visibleEntries = entries.slice(0, 20);
   const interactionCounts = await Promise.allSettled(visibleEntries.map(async (entry) => {
-    const base = collection(db, "feedItems", entry.id);
+    const base = doc(db, "feedItems", entry.id);
     const [kudos, comments, myKudo] = await Promise.all([
       getDocs(collection(base, "kudos")),
       getDocs(collection(base, "comments")),

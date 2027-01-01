@@ -20,7 +20,7 @@ self.addEventListener("fetch", (event) => {
   // Alleen eigen bestanden van de app cachen, geen Firebase-, Google- of CDN-verkeer.
   if (new URL(event.request.url).origin !== self.location.origin) return;
   event.respondWith(
-    fetch(event.request)
+    fetch(event.request, { cache: "no-cache" })
       .then((response) => {
         if (response.ok) {
           const clone = response.clone();
