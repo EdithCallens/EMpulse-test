@@ -320,7 +320,7 @@
   <div class="flex items-center justify-between gap-2">
     <input id="recipeSearchInput" type="search" oninput="renderRecipesTab()" placeholder="Zoek op recept..."
       class="w-full px-3.5 py-2 rounded-2xl bg-white border border-slate-200 text-sm focus:outline-none focus:ring-2 focus:ring-teal-500" />
-    <button type="button" onclick="openRecipeEditorModal()"
+    <button type="button" id="btnNewRecipe" onclick="openRecipeEditorModal()"
       class="px-3.5 py-2 rounded-2xl bg-teal-600 text-white text-xs font-extrabold shrink-0">
       + Recept
     </button>
@@ -718,15 +718,8 @@
       <div class="space-y-3">
         <div>
           <label id="lblPrepMealName" class="block text-xs font-bold text-slate-700 mb-1"></label>
-          <input type="text" id="prepMealNameInput" class="w-full px-3.5 py-2.5 rounded-2xl bg-slate-100 text-sm font-bold focus:outline-none focus:ring-2 focus:ring-amber-500" />
+          <input type="text" id="prepMealNameInput" readonly class="w-full px-3.5 py-2.5 rounded-2xl bg-slate-100 text-sm font-bold" />
         </div>
-        <label class="block text-xs font-bold text-slate-700">
-          <span id="lblPrepVisibility">Zichtbaarheid</span>
-          <select id="prepVisibilitySelect" class="mt-1 w-full px-3.5 py-2.5 rounded-2xl bg-white border border-slate-200 text-sm font-bold">
-            <option value="private">🔒 Privé</option>
-            <option value="friends">👥 Vrienden</option>
-          </select>
-        </label>
 
         <div class="rounded-2xl bg-slate-50 p-3 border border-slate-200 space-y-2">
           <label id="lblAddIngredientToPrep" class="block text-xs font-extrabold text-slate-700"></label>
@@ -745,17 +738,19 @@
         <div class="rounded-2xl bg-teal-50/70 border border-teal-200 p-3.5 space-y-2.5">
           <div class="flex items-center justify-between gap-2">
             <label id="lblPrepPortionsCount" class="text-xs font-extrabold text-teal-950"></label>
-            <input type="number" id="prepPortionsCountInput" value="1" min="1" max="50" oninput="onPrepPortionsChanged()" class="w-20 px-2.5 py-1.5 rounded-xl bg-white border border-teal-300 text-sm font-black text-center text-teal-900" />
+            <input type="number" id="prepPortionsCountInput" value="1" min="0.25" step="0.25" oninput="onPrepPortionsChanged()" class="w-20 px-2.5 py-1.5 rounded-xl bg-white border border-teal-300 text-sm font-black text-center text-teal-900" />
           </div>
-          <div class="grid grid-cols-2 gap-2 pt-1">
-            <div>
-              <label id="lblPrepFridgePortions" class="block text-[11px] font-bold text-slate-700 mb-1"></label>
-              <input type="number" id="prepFridgePortionsInput" value="0" min="0" max="50" class="w-full px-2.5 py-1.5 rounded-xl bg-white border border-slate-200 text-xs font-extrabold text-center" />
+          <div>
+            <label for="mealPrepProductionDateInput" class="block text-[11px] font-bold text-slate-700 mb-1" id="lblMealPrepProductionDate">Productiedatum</label>
+            <input type="date" id="mealPrepProductionDateInput" required class="w-full px-2.5 py-1.5 rounded-xl bg-white border border-slate-200 text-xs font-extrabold" />
+          </div>
+          <div class="space-y-2 pt-1">
+            <div class="flex items-center justify-between gap-2">
+              <span class="text-xs font-extrabold text-slate-800" id="lblMealPrepAllocations">Verdeling voorraad</span>
+              <button type="button" id="btnAddMealPrepAllocation" onclick="addMealPrepAllocationRow()" class="text-xs font-extrabold text-teal-700">+ Locatie</button>
             </div>
-            <div>
-              <label id="lblPrepFreezerPortions" class="block text-[11px] font-bold text-slate-700 mb-1"></label>
-              <input type="number" id="prepFreezerPortionsInput" value="0" min="0" max="50" class="w-full px-2.5 py-1.5 rounded-xl bg-white border border-slate-200 text-xs font-extrabold text-center" />
-            </div>
+            <div id="mealPrepAllocationRows" class="space-y-2"></div>
+            <div id="mealPrepAllocationSummary" class="text-xs font-extrabold text-slate-700 tabular-nums"></div>
           </div>
         </div>
 
@@ -764,42 +759,15 @@
             <span id="lblPrepTotalMacrosTitle" class="text-xs font-extrabold text-amber-900"></span>
             <span id="lblPrepPerPortionWeight" class="text-[11px] font-extrabold text-amber-800">0g / portie</span>
           </div>
-          <div id="prepBuilderMacroSummary" class="text-xs font-extrabold text-amber-950">0 kcal • P: 0g • C: 0g • F: 0g • Fib: 0g</div>
+          <div id="prepBuilderMacroSummary" class="text-xs font-extrabold text-amber-950">🔥 0 kcal · 🥑 0g · 🌾 0g · 🥦 0g · 🐟 0g</div>
           <div id="prepBuilderBatchSummary" class="text-[11px] font-semibold text-amber-700"></div>
         </div>
       </div>
 
       <div class="flex gap-2 pt-1">
         <button onclick="closeModal('mealPrepBuilderModal')" class="flex-1 py-3 rounded-2xl bg-slate-100 text-slate-700 font-bold text-sm" id="btnCancelPrepBuilder"></button>
-        <button onclick="saveMealPrepRecipe()" class="flex-1 py-3 rounded-2xl bg-amber-500 text-slate-950 font-extrabold text-sm shadow" id="btnSavePrepBuilder"></button>
+        <button onclick="saveMealPrepBatch()" class="flex-1 py-3 rounded-2xl bg-amber-500 text-slate-950 font-extrabold text-sm shadow" id="btnSavePrepBuilder"></button>
       </div>
-    </div>
-  </div>
-
-  <!-- 2B. STORE MEAL PREP PORTIONS MODAL -->
-  <div id="storePrepModal" class="hidden fixed inset-0 z-50 bg-slate-900/60 backdrop-blur-xs flex items-end sm:items-center justify-center p-0 sm:p-4">
-    <div class="bg-white w-full max-w-md rounded-t-3xl sm:rounded-3xl p-5 space-y-3 shadow-2xl">
-      <div class="flex items-center justify-between">
-        <h3 id="storePrepModalTitle" class="font-extrabold text-slate-900 text-base"></h3>
-        <button onclick="closeModal('storePrepModal')" class="w-8 h-8 rounded-full bg-slate-100 text-slate-600 font-bold">✕</button>
-      </div>
-      <p id="storePrepMealLabel" class="text-xs font-extrabold text-amber-700"></p>
-      <input type="hidden" id="storePrepMealId" />
-      <div class="grid grid-cols-2 gap-2">
-        <div>
-          <label id="lblStorePortionCount" class="text-xs font-bold text-slate-700"></label>
-          <input type="number" id="storePortionCountInput" value="4" min="1" class="w-full px-3 py-2 rounded-xl bg-slate-100 text-sm font-bold mt-1" />
-        </div>
-        <div>
-          <label id="lblStoreLocation" class="text-xs font-bold text-slate-700"></label>
-          <select id="storePrepLocationSelect" class="w-full px-3 py-2 rounded-xl bg-slate-100 text-sm font-bold mt-1">
-            <option value="fridge" id="optStoreFridge"></option>
-            <option value="freezer" id="optStoreFreezer"></option>
-            <option value="pantry" id="optStorePantry"></option>
-          </select>
-        </div>
-      </div>
-      <button onclick="confirmStoreMealPrep()" class="w-full py-3 rounded-2xl bg-teal-600 text-white font-bold text-sm" id="btnConfirmStorePrep"></button>
     </div>
   </div>
 
@@ -1016,14 +984,14 @@
     </div>
   </form>
 </div>
-<!-- Voorraad toevoegen (recept of product) -->
+<!-- Voorraad toevoegen (product) -->
 <div id="addStockModal" class="hidden fixed inset-0 z-[999] bg-slate-900/40 backdrop-blur-xs flex items-center justify-center p-4">
   <form onsubmit="saveNewStockFromModal(event)"
     class="bg-white rounded-3xl w-full max-w-md p-5 space-y-4 shadow-xl border border-slate-100">
     <div class="flex items-start justify-between gap-3">
       <div>
         <h3 class="text-base font-extrabold text-slate-900">Toevoegen aan voorraad</h3>
-        <p class="text-xs text-slate-500 mt-0.5">Kies een gerecht of product en wijs een locatie toe.</p>
+        <p class="text-xs text-slate-500 mt-0.5">Kies een product en wijs een locatie toe.</p>
       </div>
       <button type="button" onclick="closeAddStockModal()" aria-label="Sluiten"
         class="w-8 h-8 rounded-full bg-slate-100 text-slate-600 flex items-center justify-center hover:bg-slate-200">
@@ -1031,26 +999,7 @@
       </button>
     </div>
 
-    <!-- Bronkeuze -->
-    <div class="grid grid-cols-2 gap-1.5 p-1 rounded-2xl bg-slate-100">
-      <button type="button" id="stockSourceRecipeBtn" onclick="setAddStockSource('recipe')"
-        class="py-1.5 rounded-xl text-xs font-extrabold bg-white text-slate-900 shadow-sm">
-        Receptenboek
-      </button>
-      <button type="button" id="stockSourceProductBtn" onclick="setAddStockSource('product')"
-        class="py-1.5 rounded-xl text-xs font-bold text-slate-600">
-        Product
-      </button>
-    </div>
-
-    <!-- Selectie recept / product -->
-    <div id="addStockRecipeWrap">
-      <label class="block text-[11px] font-bold text-slate-600 mb-1">Gerecht</label>
-      <select id="addStockRecipeSelect" onchange="syncAddStockDefaults()"
-        class="w-full px-3 py-2 rounded-xl bg-white border border-slate-200 text-xs font-bold text-slate-800"></select>
-    </div>
-
-    <div id="addStockProductWrap" class="hidden space-y-2.5">
+    <div id="addStockProductWrap" class="space-y-2.5">
      <div>
         <label class="block text-[11px] font-bold text-slate-600 mb-1">Product (persoonlijk &amp; globaal)</label>
         <select id="addStockProductSelect" onchange="syncAddStockDefaults()"
@@ -1180,6 +1129,14 @@
   </div>
 </div>
 
+      <div>
+        <label id="lblRecipeVisibility" for="recipeVisibilitySelect" class="block text-xs font-bold text-slate-700 mb-1">Zichtbaarheid</label>
+        <select id="recipeVisibilitySelect" class="w-full px-3.5 py-2.5 rounded-2xl bg-slate-100 text-sm font-bold">
+          <option value="private" id="optRecipePrivate">🔒 Privé</option>
+          <option value="friends" id="optRecipeFriends">👥 Vrienden</option>
+        </select>
+      </div>
+
       <div class="space-y-2">
         <div class="flex items-center justify-between gap-2">
           <span class="text-xs font-bold text-slate-700">Ingrediënten (totale hoeveelheid van het gerecht)</span>
@@ -1198,32 +1155,6 @@
       <div class="flex justify-end gap-2 pt-1">
         <button type="button" onclick="closeRecipeEditorModal()" class="px-4 py-2 rounded-2xl bg-slate-100 text-slate-700 text-xs font-bold">Annuleren</button>
         <button type="submit" class="px-4 py-2 rounded-2xl bg-teal-600 text-white text-xs font-extrabold">Opslaan</button>
-      </div>
-    </form>
-  </div>
-</div>
-<div id="recipeStockModal" class="hidden fixed inset-0 z-50 bg-slate-900/60 backdrop-blur-xs flex items-end sm:items-center justify-center p-0 sm:p-4">
-  <div class="bg-white w-full max-w-lg rounded-t-3xl sm:rounded-3xl p-5 max-h-[90vh] overflow-y-auto space-y-3.5 shadow-2xl">
-    <div class="flex items-center justify-between">
-      <div>
-        <h3 id="recipeStockTitle" class="font-extrabold text-slate-900 text-base">Porties naar voorraad</h3>
-        <p id="recipeStockSubtitle" class="text-xs text-slate-500"></p>
-      </div>
-      <button type="button" onclick="closeRecipeStockModal()" class="w-8 h-8 rounded-full bg-slate-100 text-slate-600 font-bold">✕</button>
-    </div>
-
-    <form id="recipeStockForm" onsubmit="saveRecipeStockAllocations(event)" class="space-y-3">
-      <input type="hidden" id="stockRecipeId" />
-      <div id="recipeStockRows" class="space-y-2.5"></div>
-
-      <div class="flex items-center justify-between">
-        <button type="button" onclick="addRecipeStockRow()" class="text-xs font-bold text-teal-700">+ Locatie toevoegen</button>
-        <span id="recipeStockSummary" class="text-xs font-extrabold text-slate-700 tabular-nums"></span>
-      </div>
-
-      <div class="flex justify-end gap-2 pt-1">
-        <button type="button" onclick="closeRecipeStockModal()" class="px-4 py-2 rounded-2xl bg-slate-100 text-slate-700 text-xs font-bold">Annuleren</button>
-        <button type="submit" class="px-4 py-2 rounded-2xl bg-teal-600 text-white text-xs font-extrabold">Toevoegen aan voorraad</button>
       </div>
     </form>
   </div>
