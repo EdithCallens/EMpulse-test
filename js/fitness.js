@@ -203,13 +203,6 @@ sharedExercisesCache = sharedSnap.docs.map((d) => ({
       );
     }
 
-    function hasWorkoutDuration(workout) {
-      const details = workout?.details && typeof workout.details === "object" ? workout.details : {};
-      const sportId = getWorkoutSportId(workout);
-      if (sportId === "weight_training" && !details.durationEntered) return false;
-      return (Number(workout?.durationMin ?? details.durationMin) || 0) > 0;
-    }
-
     if (sDoc.exists()) {
       const s = sDoc.data() || {};
       pinnedSportsCache =
@@ -478,6 +471,13 @@ function getWorkoutSportId(workout) {
     workout?.sportId ||
     ""
   );
+}
+
+function hasWorkoutDuration(workout) {
+  const details = workout?.details && typeof workout.details === "object" ? workout.details : {};
+  const sportId = getWorkoutSportId(workout);
+  if (sportId === "weight_training" && !details.durationEntered) return false;
+  return (Number(workout?.durationMin ?? details.durationMin) || 0) > 0;
 }
 
 function getPrRecords() {
