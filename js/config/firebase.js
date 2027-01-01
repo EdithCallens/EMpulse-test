@@ -27,8 +27,7 @@ import {
   serverTimestamp
 } from "https://www.gstatic.com/firebasejs/10.12.2/firebase-firestore.js";
 
-// Existing Firebase project configuration
-const firebaseConfig = {
+const productionFirebaseConfig = {
   apiKey: "AIzaSyCNYxLFDV9HHpYztb6PH8wmuhbpiq7m1AU",
   authDomain: "empulse-1c521.firebaseapp.com",
   projectId: "empulse-1c521",
@@ -38,8 +37,7 @@ const firebaseConfig = {
   measurementId: "G-LG714JG8NL"
 };
 
-// Staging project configuration
-/* const stagingFirebaseConfig = {
+const stagingFirebaseConfig = {
   apiKey: "AIzaSyAgEqkm6QutH6Saev43UUyybcImf-o8afE",
   authDomain: "empulse-stageing.firebaseapp.com",
   projectId: "empulse-stageing",
@@ -47,7 +45,13 @@ const firebaseConfig = {
   messagingSenderId: "881899465261",
   appId: "1:881899465261:web:ec8d67b949f664ecca66a4",
   measurementId: "G-DB25CNQG6N"
-}; */
+};
+
+const isLocalHost = ["localhost", "127.0.0.1"].includes(window.location.hostname);
+const isTestSite = /^\/EMpulse-test(?:\/|$)/i.test(window.location.pathname);
+const firebaseConfig = isLocalHost || isTestSite
+  ? stagingFirebaseConfig
+  : productionFirebaseConfig;
 
 const app = initializeApp(firebaseConfig);
 const auth = getAuth(app);
