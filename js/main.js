@@ -34,6 +34,8 @@ import {
 
 import { functions, httpsCallable } from "./config/firebase.js";
 
+const USER_DATA_CACHE_PREFIX = "empulse_2027v1_";
+
 const FORBIDDEN_IMPORT_KEYS = new Set([
   "role",
   "roles",
@@ -768,7 +770,7 @@ async function loadCloudUserData(user) {
     window.currentUserClaims = { role: "basic" };
   }
 
-  const cacheKey = `empulse_v5_${user.uid}`;
+  const cacheKey = `${USER_DATA_CACHE_PREFIX}${user.uid}`;
   const legacyCacheKeys = [
     `empulse_v4_${user.uid}`,
     `empulse_v3_${user.uid}`,
@@ -812,9 +814,8 @@ async function loadCloudUserData(user) {
     }
   } catch (e) {
     console.error("Firestore read error, falling back to offline cache:", e);
-    const cachedRaw = [cacheKey, ...legacyCacheKeys]
-      .map(k => localStorage.getItem(k))
-      .find(Boolean);
+    // Older cache versions may be stale; only use the current cache when cloud is unavailable.
+    const cachedRaw = localStorage.getItem(cacheKey);
     const parsedCache = safeJsonParse(cachedRaw);
 
     if (parsedCache) {
@@ -1285,7 +1286,7 @@ async function saveUserData(showSavedToast = false) {
   if (!currentUser) return false;
   userData.schemaVersion = 5;
   userData.lang = currentLang;
-  localStorage.setItem(`empulse_v4_${currentUser.uid}`, JSON.stringify(userData));
+  localStorage.setItem(`${USER_DATA_CACHE_PREFIX}${currentUser.uid}`, JSON.stringify(userData));
   try {
     await setDoc(doc(db, "users", currentUser.uid), userData, { merge: true });
     if (showSavedToast) showToast(I18N[currentLang].toastSaved, "bg-emerald-600");
@@ -5496,34 +5497,15 @@ async function safeSaveStockBatchToFirestore(batch) {
 
 // optionele delete-helper voor firestore
 async function deleteStockBatchFromFirestore(batchId) {
-  const uid =
-    window.currentUser?.uid ||
-    window.auth?.currentUser?.uid ||
-    window.dbUserId ||
-    null;
-  const db = window.db || window.firestoreDb || null;
-  if (!uid || !db || !batchId) return;
+  const uid = currentUser?.uid || auth.currentUser?.uid || window.dbUserId || null;
+  if (!uid || !batchId) return;
 
-  const deleteDocFn =
-    typeof deleteDoc === "function"
-      ? deleteDoc
-      : window.firestoreDeleteDoc || window.fs?.deleteDoc || null;
+  const batches = Array.isArray(window.stockBatches) ? window.stockBatches.slice() : [];
+  const userData = typeof getSafeUserData === "function" ? getSafeUserData() : null;
+  if (userData) userData.stockBatches = batches;
 
-  const docFn =
-    typeof doc === "function"
-      ? doc
-      : window.firestoreDoc || window.fs?.doc || null;
-
-  if (typeof deleteDocFn === "function" && typeof docFn === "function") {
-    const ref = docFn(db, "users", uid, "stockBatches", String(batchId));
-    await deleteDocFn(ref);
-    return;
-  }
-
-  // Fallback als je een eigen REST/Firestore-helper of compat-db gebruikt
-  if (typeof db.collection === "function") {
-    await db.collection("users").doc(uid).collection("stockBatches").doc(String(batchId)).delete();
-  }
+  await deleteDoc(doc(db, "users", uid, "stockBatches", String(batchId)));
+  await setDoc(doc(db, "users", uid), { stockBatches: batches }, { merge: true });
 }
 
 window.activeStockLocation = window.activeStockLocation || "all";
@@ -5973,11 +5955,11 @@ window.saveNewStockFromModal = async function (event) {
     console.error("saveNewStockFromModal failed:", err);
   }
 };
-function readUserV4ProductsFromStorage() {
+function readUserProductsFromStorage() {
   const uid = window.currentUser?.uid || window.auth?.currentUser?.uid || "";
   const key =
-    (uid && localStorage.getItem(`empulse_v4_${uid}`) ? `empulse_v4_${uid}` : null) ||
-    Object.keys(localStorage).find((k) => k.startsWith("empulse_v4_"));
+    (uid && localStorage.getItem(`${USER_DATA_CACHE_PREFIX}${uid}`) ? `${USER_DATA_CACHE_PREFIX}${uid}` : null) ||
+    Object.keys(localStorage).find((k) => k.startsWith(USER_DATA_CACHE_PREFIX));
 
   if (!key) return { personal: [], global: [] };
 
@@ -9532,18 +9514,18 @@ function normalizeServingUnitAndAmount(rawAmount, rawUnit, fallbackGrams) {
 window.getCatalogProductsForStock = function () {
   const ud = typeof getSafeUserData === "function" ? getSafeUserData() : null;
 
-  let v4Custom = [];
+  let cachedCustomProducts = [];
   try {
     const uid = window.currentUser?.uid || window.auth?.currentUser?.uid || "";
     const key =
-      (uid && localStorage.getItem(`empulse_v4_${uid}`) ? `empulse_v4_${uid}` : null) ||
-      Object.keys(localStorage).find((k) => k.startsWith("empulse_v4_"));
+      (uid && localStorage.getItem(`${USER_DATA_CACHE_PREFIX}${uid}`) ? `${USER_DATA_CACHE_PREFIX}${uid}` : null) ||
+      Object.keys(localStorage).find((k) => k.startsWith(USER_DATA_CACHE_PREFIX));
     if (key) {
       const parsed = JSON.parse(localStorage.getItem(key) || "{}");
       if (Array.isArray(parsed.customProducts)) {
-        v4Custom = parsed.customProducts;
+        cachedCustomProducts = parsed.customProducts;
       } else if (parsed.customProducts && typeof parsed.customProducts === "object") {
-        v4Custom = Object.values(parsed.customProducts);
+        cachedCustomProducts = Object.values(parsed.customProducts);
       }
     }
   } catch (_) {}
@@ -9554,7 +9536,7 @@ window.getCatalogProductsForStock = function () {
     ...mapItems.filter((p) => p?.scope === "private" || p?.scope === "personal"),
     ...(Array.isArray(window.personalProducts) ? window.personalProducts : []),
     ...(Array.isArray(ud?.customProducts) ? ud.customProducts : []),
-    ...v4Custom,
+    ...cachedCustomProducts,
   ];
 
   const globalRaw = [
@@ -9617,18 +9599,18 @@ window.getCatalogProductsForStock = function () {
 window.getCatalogProductsForStock = function () {
   const ud = typeof getSafeUserData === "function" ? getSafeUserData() : null;
 
-  let v4Custom = [];
+  let cachedCustomProducts = [];
   try {
     const uid = window.currentUser?.uid || window.auth?.currentUser?.uid || "";
     const key =
-      (uid && localStorage.getItem(`empulse_v4_${uid}`) ? `empulse_v4_${uid}` : null) ||
-      Object.keys(localStorage).find((k) => k.startsWith("empulse_v4_"));
+      (uid && localStorage.getItem(`${USER_DATA_CACHE_PREFIX}${uid}`) ? `${USER_DATA_CACHE_PREFIX}${uid}` : null) ||
+      Object.keys(localStorage).find((k) => k.startsWith(USER_DATA_CACHE_PREFIX));
     if (key) {
       const parsed = JSON.parse(localStorage.getItem(key) || "{}");
       if (Array.isArray(parsed.customProducts)) {
-        v4Custom = parsed.customProducts;
+        cachedCustomProducts = parsed.customProducts;
       } else if (parsed.customProducts && typeof parsed.customProducts === "object") {
-        v4Custom = Object.values(parsed.customProducts);
+        cachedCustomProducts = Object.values(parsed.customProducts);
       }
     }
   } catch (_) {}
@@ -9639,7 +9621,7 @@ window.getCatalogProductsForStock = function () {
     ...mapItems.filter((p) => p?.scope === "private" || p?.scope === "personal"),
     ...(Array.isArray(window.personalProducts) ? window.personalProducts : []),
     ...(Array.isArray(ud?.customProducts) ? ud.customProducts : []),
-    ...v4Custom,
+    ...cachedCustomProducts,
   ];
 
   const globalRaw = [
