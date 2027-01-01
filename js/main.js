@@ -1313,7 +1313,7 @@ function withoutLocalFoodStockData(data) {
 }
 
 window.savePulseTiles = async function (tiles, readinessInputs) {
-  const keys = ["fitness", "fuel", "facts", "focus"];
+  const keys = ["fitness", "fuel", "facts", "focus", "friends"];
   userData.pulseTiles = Object.fromEntries(keys.map((key) => [key, tiles?.[key] === true]));
   const allowedReadinessInputs = ["nutrition", "hydration", "activity"];
   if (Array.isArray(readinessInputs)) {
@@ -1339,7 +1339,7 @@ window.savePersonalProfile = async function (payload = {}) {
     ? payload.defaultChartPeriod
     : "month";
   if (payload.pulseTiles && typeof payload.pulseTiles === "object") {
-    const keys = ["fitness", "fuel", "facts", "focus"];
+    const keys = ["fitness", "fuel", "facts", "focus", "friends"];
     userData.pulseTiles = Object.fromEntries(keys.map((key) => [key, payload.pulseTiles[key] === true]));
   }
   if (payload.lang === "nl" || payload.lang === "en") {

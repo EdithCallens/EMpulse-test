@@ -3,34 +3,105 @@ name: Push test naar productie
 on:
   workflow_dispatch:
     inputs:
+      confirm_project:
+        description: "Typ empulse-1c521 om de productie-release te bevestigen"
+        required: true
+        type: string
       commit_message:
         description: "Commitbericht voor productie"
         required: true
         default: "Release vanuit testomgeving"
+        type: string
+
+permissions:
+  contents: read
+  id-token: write
+
+concurrency:
+  group: production-release
+  cancel-in-progress: false
 
 jobs:
   promote:
     runs-on: ubuntu-latest
+    environment: production
     steps:
+      - name: Controleer releasebevestiging en configuratie
+        env:
+          CONFIRM_PROJECT: ${{ inputs.confirm_project }}
+          PROD_REPO_TOKEN: ${{ secrets.PROD_REPO_TOKEN }}
+          WIF_PROVIDER: ${{ vars.GCP_WORKLOAD_IDENTITY_PROVIDER }}
+          DEPLOY_SERVICE_ACCOUNT: ${{ vars.GCP_SERVICE_ACCOUNT }}
+        run: |
+          set -euo pipefail
+          if [[ "$GITHUB_REF" != "refs/heads/main" ]]; then
+            echo "Start deze productie-release vanaf de main-branch."
+            exit 1
+          fi
+          if [[ "$CONFIRM_PROJECT" != "empulse-1c521" ]]; then
+            echo "De productieprojectbevestiging klopt niet."
+            exit 1
+          fi
+          for value in "$PROD_REPO_TOKEN" "$WIF_PROVIDER" "$DEPLOY_SERVICE_ACCOUNT"; do
+            if [[ -z "$value" ]]; then
+              echo "Vereiste productie-releaseconfiguratie ontbreekt."
+              exit 1
+            fi
+          done
+
       - name: Checkout test repository
         uses: actions/checkout@v4
         with:
+          ref: main
           path: test-repo
-          fetch-depth: 0
+
+      - name: Node.js klaarzetten
+        uses: actions/setup-node@v4
+        with:
+          node-version: 22
+
+      - name: Controleer dependencies en syntax
+        working-directory: test-repo
+        run: |
+          npm ci --prefix functions
+          node --check functions/index.js
+          node --check js/main.js
+          node --check js/friends.js
+          node --check js/pulse.js
 
       - name: Checkout productie repository
         uses: actions/checkout@v4
         with:
           repository: EdithCallens/EMpulse
           token: ${{ secrets.PROD_REPO_TOKEN }}
+          ref: main
           path: prod-repo
-          fetch-depth: 0
+
+      - name: Google Cloud aanmelden via GitHub OIDC
+        uses: google-github-actions/auth@v2
+        with:
+          workload_identity_provider: ${{ vars.GCP_WORKLOAD_IDENTITY_PROVIDER }}
+          service_account: ${{ vars.GCP_SERVICE_ACCOUNT }}
+          project_id: empulse-1c521
+
+      - name: Firebase CLI klaarzetten
+        run: npm install --global firebase-tools@16.0.1
+
+      - name: Deploy Friends-backend en Firestore-configuratie
+        working-directory: test-repo
+        run: firebase deploy --only functions,firestore:rules,firestore:indexes --project empulse-1c521 --non-interactive
 
       - name: Synchroniseer bestanden naar productie
         run: |
           rsync -av --delete \
             --exclude='.git/' \
             --exclude='.github/' \
+            --exclude='node_modules/' \
+            --exclude='.firebase/' \
+            --exclude='.env' \
+            --exclude='.env.*' \
+            --exclude='*.log' \
+            --exclude='service-account*.json' \
             ./test-repo/ ./prod-repo/
 
       - name: Commit en push naar productie

@@ -285,6 +285,7 @@ async function refresh() {
         state.loading = false;
         state.refreshPromise = null;
         render();
+        window.dispatchEvent(new CustomEvent("empulse:friends-feed-updated"));
       }
     }
   })();
@@ -703,13 +704,12 @@ async function loadComments(itemId) {
     state.loadingComments = "";
   }
   render();
+  window.dispatchEvent(new CustomEvent("empulse:friends-feed-updated"));
 }
 
-async function addComment(form) {
-  const formData = new FormData(form);
-  const itemId = form.dataset.feedId;
-  const text = String(formData.get("text") || "").trim().slice(0, 280);
-  if (!text) return;
+async function addCommentText(itemId, rawText) {
+  const text = String(rawText || "").trim().slice(0, 280);
+  if (!itemId || !text) return false;
   const commentRef = doc(collection(db, "feedItems", itemId, "comments"));
   await setDoc(commentRef, {
     authorId: state.uid,
@@ -719,6 +719,12 @@ async function addComment(form) {
   delete state.comments[itemId];
   await loadComments(itemId);
   await loadFeed();
+  return true;
+}
+
+async function addComment(form) {
+  const formData = new FormData(form);
+  await addCommentText(form.dataset.feedId, formData.get("text"));
 }
 
 function challengeEndDate(startDate, duration) {
@@ -791,12 +797,17 @@ async function publishFeedItem(payload) {
     };
   }
   if (!summaryPayload.title) return;
+  const existing = await getDoc(itemRef);
+  const createdAt = existing.exists() ? existing.data()?.createdAt : null;
+  if (existing.exists() && !createdAt) {
+    throw new Error(tx("De bestaande activiteit mist een aanmaaktijd.", "The existing activity has no creation time."));
+  }
   await setDoc(itemRef, {
     authorId: uid,
     type,
     visibility: "friends",
     summaryPayload,
-    createdAt: serverTimestamp()
+    createdAt: createdAt || serverTimestamp()
   }, { merge: true });
   if (isVisible()) await refresh();
 }
@@ -926,14 +937,53 @@ function handleKeydown(event) {
 
 window.renderFriendsPage = render;
 window.refreshFriendsData = refresh;
+window.getFriendsPulseSnapshot = () => {
+  const activeUid = appContext().userId || auth.currentUser?.uid || "";
+  if (activeUid && activeUid !== state.uid) {
+    return { loading: true, hasFriends: false, items: [], error: "" };
+  }
+  return {
+    loading: Boolean(activeUid && (state.loading || state.loadedUid !== activeUid)),
+    hasFriends: state.friends.length > 0,
+    error: state.error,
+    items: state.feed.slice(0, 2).map((item) => ({
+      id: item.id,
+      author: authorFor(item),
+      isOwn: item.authorId === state.uid,
+      timeLabel: formatTime(item.createdAt),
+      title: item.summaryPayload?.title || tx("Activiteit", "Activity"),
+      summary: item.summaryPayload?.summary || "",
+      kudosCount: Number(item.kudosCount) || 0,
+      commentsCount: Number(item.commentsCount) || 0,
+      isKudoed: Boolean(item.isKudoed),
+      comments: Object.prototype.hasOwnProperty.call(state.comments, item.id)
+        ? state.comments[item.id].map((comment) => ({
+          ...comment,
+          author: authorFor(comment)
+        }))
+        : null
+    }))
+  };
+};
+async function runPulseFriendAction(action, callback) {
+  try {
+    return (await callback()) !== false;
+  } catch (error) {
+    reportError(error, action);
+    return false;
+  }
+}
+window.toggleFriendKudoFromPulse = (feedId) => runPulseFriendAction("kudo", () => toggleKudo(feedId));
+window.loadFriendCommentsFromPulse = (feedId) => runPulseFriendAction("comments", () => loadComments(feedId));
+window.addFriendCommentFromPulse = (feedId, text) => runPulseFriendAction("add comment", () => addCommentText(feedId, text));
 window.getFriendsPulseSummary = () => {
   const latest = state.feed[0];
   if (!state.friends.length) return { value: tx("Geen vrienden", "No friends"), detail: tx("Nodig vrienden uit", "Invite friends") };
-  if (!latest) return { value: `${state.friends.length} ${tx("vrienden", "friends")}`, detail: tx("Geen nieuwe activiteit", "No new activity") };
+  if (!latest) return { value: `${state.friends.length} ${tx("vrienden", "friends")}`, detail: tx("Nog geen gedeelde activiteit", "No shared activity yet") };
   const author = authorFor(latest);
   return {
     value: `${author.displayName} · ${formatTime(latest.createdAt)}`,
-    detail: latest.summaryPayload?.title || tx("Nieuwe activiteit", "New activity")
+    detail: latest.summaryPayload?.title || tx("Activiteit", "Activity")
   };
 };
 window.getFriendDisplayName = (uid) => findFriend(uid)?.displayName || tx("Vriend", "Friend");
