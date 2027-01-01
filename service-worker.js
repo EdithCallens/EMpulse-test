@@ -1,4 +1,4 @@
-const CACHE_NAME = "empulse-v7-cache-2";
+const CACHE_NAME = "empulse-v7-cache-3";
 
 // Installeer en activeer direct zonder oude Firebase/data-calls te blokkeren
 self.addEventListener("install", (event) => {
