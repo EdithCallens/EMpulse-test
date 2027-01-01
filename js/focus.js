@@ -1,11 +1,13 @@
 import { auth, db, collection, deleteDoc, doc, getDocs, setDoc } from "./config/firebase.js";
 
 const GOAL_TYPES = ["weight", "fitness", "nutrition", "cardio", "habit"];
+const CREATABLE_GOAL_TYPES = ["weight", "fitness", "cardio", "habit"];
 let context = null;
 let ownerKey = "";
 let goals = [];
 let factsWeightDoc = { activeGoal: null, goalHistory: [] };
 let latestFactsWeight = null;
+let fitnessGoalWorkouts = [];
 let settings = { defaultVisibility: "private", sort: "deadline" };
 let activeTab = "active";
 let sortMode = "deadline";
@@ -39,10 +41,6 @@ function ownerId() {
   return context?.userId || auth.currentUser?.uid || null;
 }
 
-function cacheKey() {
-  return `empulse_focus_v1_${ownerId() || "local"}`;
-}
-
 function toast(message, color) {
   context?.showToast?.(message, color || "bg-emerald-600");
 }
@@ -58,6 +56,8 @@ function createId() {
 function normalizeGoal(raw, fallbackId) {
   const goal = raw && typeof raw === "object" ? raw : {};
   const status = goal.status === "achieved" || goal.completed ? "achieved" : "active";
+  const freq = String(goal.freq || "weekly");
+  const trackerDay = Math.floor(Number(goal.trackerDay) || 1);
   return {
     ...goal,
     id: docId(goal.id || fallbackId || createId()),
@@ -68,7 +68,10 @@ function normalizeGoal(raw, fallbackId) {
     targetVal: Number(goal.targetVal ?? 1) || 1,
     unit: String(goal.unit || ""),
     targetDate: String(goal.targetDate || ""),
-    freq: String(goal.freq || "weekly"),
+    freq,
+    trackerDay: freq === "weekly"
+      ? Math.min(7, Math.max(1, trackerDay))
+      : Math.min(31, Math.max(1, trackerDay)),
     timelineMode: goal.timelineMode === "recurring"
       || (!goal.timelineMode && ["daily", "weekly", "monthly"].includes(goal.freq) && !["weight", "waist", "exercise"].includes(goal.goalType))
       ? "recurring"
@@ -80,23 +83,7 @@ function normalizeGoal(raw, fallbackId) {
   };
 }
 
-function localState() {
-  try {
-    const raw = localStorage.getItem(cacheKey());
-    return raw ? JSON.parse(raw) : null;
-  } catch (error) {
-    console.error("[focus] Could not read local Focus cache:", error);
-    return null;
-  }
-}
-
 function saveLocalState() {
-  try {
-    localStorage.setItem(cacheKey(), JSON.stringify({ goals, factsWeightDoc, latestFactsWeight, settings }));
-  } catch (error) {
-    console.error("[focus] Could not save local Focus cache:", error);
-    toast(text("Focus kon niet lokaal worden opgeslagen.", "Focus could not be saved locally."), "bg-rose-600");
-  }
   window.dispatchEvent(new CustomEvent("empulse:pulse-data-updated"));
 }
 
@@ -195,14 +182,16 @@ async function syncLegacyGoals(periodProgress = null) {
 
 async function loadRemoteState(uid, generation) {
   try {
-    const [goalsSnapshot, settingsSnapshot, logsSnapshot] = await Promise.all([
+    const [goalsSnapshot, settingsSnapshot, logsSnapshot, workoutsSnapshot] = await Promise.all([
       getDocs(collection(db, "users", uid, "goals")),
       getDocs(collection(db, "users", uid, "factsLogs")),
-      getDocs(collection(db, "users", uid, "settings"))
+      getDocs(collection(db, "users", uid, "settings")),
+      getDocs(collection(db, "users", uid, "fitnessWorkouts"))
     ]);
     if (generation !== loadGeneration) return;
 
     const remoteGoals = new Map(goalsSnapshot.docs.map((entry) => [entry.id, entry.data()]));
+    fitnessGoalWorkouts = workoutsSnapshot.docs.map((entry) => ({ id: entry.id, ...entry.data() }));
     factsWeightDoc = remoteGoals.has("weight")
       ? { activeGoal: null, goalHistory: [], ...remoteGoals.get("weight") }
       : { activeGoal: null, goalHistory: [] };
@@ -237,7 +226,29 @@ async function loadRemoteState(uid, generation) {
 
     goals = [...remoteGoals.entries()]
       .filter(([id]) => id !== "weight")
-      .map(([id, data]) => normalizeGoal({ ...data, id }, id));
+      .map(([id, data]) => updateFitnessGoalProgress(normalizeGoal({ ...data, id }, id)));
+    const changedProgress = goals.filter((goal) => {
+      const previous = remoteGoals.get(goal.id);
+      return ["fitness", "cardio"].includes(goal.goalType) && (
+        Number(previous?.currentVal || 0) !== Number(goal.currentVal || 0) ||
+        Number(previous?.startVal || 0) !== Number(goal.startVal || 0) ||
+        previous?.status !== goal.status ||
+        Boolean(previous?.completed) !== Boolean(goal.completed) ||
+        (previous?.achievedDate || null) !== (goal.achievedDate || null)
+      );
+    });
+    await Promise.all(changedProgress.map((goal) => setDoc(
+      doc(db, "users", uid, "goals", goal.id),
+      {
+        currentVal: goal.currentVal,
+        startVal: goal.startVal,
+        status: goal.status,
+        completed: goal.completed,
+        achievedDate: goal.achievedDate,
+        updatedAt: new Date().toISOString()
+      },
+      { merge: true }
+    )));
     lastLoadedAt = Date.now();
     saveLocalState();
     render();
@@ -245,13 +256,14 @@ async function loadRemoteState(uid, generation) {
   } catch (error) {
     console.error("[focus] Could not load Focus goals:", error);
     lastLoadedAt = Date.now();
-    toast(text("Doelen konden niet volledig uit de cloud worden geladen; lokale gegevens worden getoond.", "Goals could not fully load from the cloud; showing local data."), "bg-amber-600");
+    toast(text("Doelen konden niet volledig uit de cloud worden geladen.", "Goals could not fully load from the cloud."), "bg-amber-600");
     render();
   } finally {
     if (generation === loadGeneration) {
       loading = false;
       render();
       window.dispatchEvent(new CustomEvent("empulse:pulse-data-updated"));
+      window.dispatchEvent(new CustomEvent("empulse:focus-goals-updated", { detail: { userId: uid } }));
     }
   }
 }
@@ -263,15 +275,13 @@ function ensureOwnerState() {
   loadGeneration += 1;
   loading = Boolean(ownerId());
   lastLoadedAt = 0;
-  const cached = localState();
-  goals = (cached?.goals || normalizedLegacyGoals()).map((goal) => normalizeGoal(goal));
-  factsWeightDoc = cached?.factsWeightDoc || { activeGoal: null, goalHistory: [] };
-  latestFactsWeight = cached?.latestFactsWeight || null;
+  fitnessGoalWorkouts = [];
+  goals = normalizedLegacyGoals();
+  factsWeightDoc = { activeGoal: null, goalHistory: [] };
+  latestFactsWeight = null;
   settings = {
-    defaultVisibility: cached?.settings?.defaultVisibility === "friends" ? "friends"
-      : cached?.settings?.defaultVisibility === "private" ? "private"
-        : (context?.userData?.profile?.defaultVisibility === "friends" ? "friends" : "private"),
-    sort: ["deadline", "recent", "progress"].includes(cached?.settings?.sort) ? cached.settings.sort : "deadline"
+    defaultVisibility: context?.userData?.profile?.defaultVisibility === "friends" ? "friends" : "private",
+    sort: "deadline"
   };
   sortMode = settings.sort;
   if (ownerId()) {
@@ -289,9 +299,91 @@ function goalProgress(goal) {
   const target = Number(goal.targetVal || 0);
   const start = Number(goal.startVal ?? current);
   const distance = Math.abs(target - start);
-  const progressed = target < start ? start - current : current - start;
-  const percent = distance > 0 ? Math.max(0, Math.min(100, Math.round((progressed / distance) * 100))) : (current >= target ? 100 : 0);
+  const lowerIsBetter = goal.direction === "at_most" || target < start;
+  const progressed = lowerIsBetter ? start - current : current - start;
+  const percent = distance > 0
+    ? Math.max(0, Math.min(100, Math.round((progressed / distance) * 100)))
+    : (lowerIsBetter ? current <= target : current >= target) ? 100 : 0;
   return { current, target, percent };
+}
+
+function goalWorkoutValue(goal) {
+  const metric = goal.metric || (goal.goalType === "fitness" ? "max_weight_kg" : "distance_km");
+  const values = [];
+  const goalExercise = String(goal.exercise || "").trim().toLowerCase();
+  const goalExerciseId = String(goal.exerciseId || "");
+
+  fitnessGoalWorkouts.forEach((workout) => {
+    const goalCreatedAt = Date.parse(goal.createdAt || "");
+    if (Number.isFinite(goalCreatedAt)) {
+      const workoutCreatedAt = Date.parse(
+        workout.completedAt || workout.createdAt || `${String(workout.date || "").slice(0, 10)}T23:59:59`
+      );
+      if (Number.isFinite(workoutCreatedAt) && workoutCreatedAt <= goalCreatedAt) return;
+    }
+    const details = workout.details && typeof workout.details === "object" ? workout.details : {};
+    if (goal.goalType === "fitness") {
+      const strengthWorkout = ["weight_training", "crossfit_hyrox"].includes(workout.sportType);
+      if (!strengthWorkout) return;
+      const exercises = Array.isArray(workout.exercises) ? workout.exercises
+        : Array.isArray(details.exercises) ? details.exercises : [];
+      exercises.forEach((exercise) => {
+        const nameMatches = goalExercise && String(exercise.name || exercise.exerciseName || "").trim().toLowerCase() === goalExercise;
+        const idMatches = goalExerciseId && String(exercise.exerciseId || "") === goalExerciseId;
+        if (!nameMatches && !idMatches) return;
+        (Array.isArray(exercise.sets) ? exercise.sets : []).forEach((set) => {
+          if (set.completed === false || set.setType === "warmup") return;
+          const value = metric === "max_reps"
+            ? Number(set.reps ?? set.actualReps ?? set.targetReps)
+            : Number(set.weightKg ?? set.weight ?? set.loadKg);
+          if (Number.isFinite(value) && value > 0) values.push(value);
+        });
+      });
+      return;
+    }
+
+    if (goal.sportId && String(workout.sportType || "").toLowerCase() !== String(goal.sportId).toLowerCase()) return;
+    const segments = Array.isArray(workout.segments) ? workout.segments
+      : Array.isArray(details.segments) ? details.segments : [];
+    const segmentDuration = segments.reduce((sum, segment) => sum + (Number(segment.durationMin) || 0), 0);
+    const segmentDistance = segments.reduce((sum, segment) =>
+      sum + ((Number(segment.durationMin) || 0) / 60) * (Number(segment.speedKmh) || 0), 0);
+    const duration = Number(workout.durationMin ?? details.durationMin) || segmentDuration;
+    const distance = Number(workout.distanceKm ?? details.distanceKm) || segmentDistance;
+    const value = metric === "duration_min" ? duration
+      : metric === "pace_min_km" ? (distance > 0 && duration > 0 ? duration / distance : 0)
+        : metric === "steps" ? Number(workout.steps ?? details.steps) || 0
+          : distance;
+    if (Number.isFinite(value) && value > 0) values.push(value);
+  });
+
+  if (!values.length) return null;
+  return metric === "pace_min_km" ? Math.min(...values) : Math.max(...values);
+}
+
+function updateFitnessGoalProgress(goal) {
+  if (!["fitness", "cardio"].includes(goal.goalType)) return goal;
+  const value = goalWorkoutValue(goal);
+  const startingValue = Number(goal.startVal) || 0;
+  const lowerIsBetter = goal.direction === "at_most";
+  const currentVal = value == null
+    ? startingValue
+    : Number((lowerIsBetter && startingValue > 0 ? Math.min(startingValue, value) : Math.max(startingValue, value)).toFixed(2));
+  const startVal = lowerIsBetter && startingValue <= 0 && value != null
+    ? currentVal
+    : startingValue;
+  const targetVal = Number(goal.targetVal) || 0;
+  const achieved = value != null && (lowerIsBetter
+    ? currentVal <= targetVal
+    : currentVal >= targetVal);
+  return {
+    ...goal,
+    startVal,
+    currentVal,
+    status: achieved ? "achieved" : "active",
+    completed: achieved,
+    achievedDate: achieved ? (goal.achievedDate || todayKey()) : null
+  };
 }
 
 function currentPeriodKey(goal) {
@@ -319,6 +411,7 @@ function currentPeriodProgress(goal) {
 function visibleGoals(status) {
   let list = allGoals().filter((goal) => goal.status === status);
   if (status === "active" && filterMode === "shared") list = list.filter((goal) => goal.visibility === "friends");
+  if (status === "active" && filterMode === "personal") list = list.filter((goal) => goal.visibility !== "friends");
   if (sortMode === "recent") list.sort((a, b) => String(b.createdAt).localeCompare(String(a.createdAt)));
   else if (sortMode === "progress") list.sort((a, b) => goalProgress(b).percent - goalProgress(a).percent);
   else list.sort((a, b) => String(a.targetDate || "9999-99-99").localeCompare(String(b.targetDate || "9999-99-99")));
@@ -328,7 +421,6 @@ function visibleGoals(status) {
 function renderHeader() {
   const tabs = [
     ["active", "◎", ["Actief", "Active"]],
-    ["new", "+", ["Nieuw doel", "New goal"]],
     ["shared", "👥", ["Gedeeld", "Shared"]],
     ["achieved", "🏆", ["Behaald", "Achieved"]]
   ];
@@ -387,12 +479,13 @@ function renderGoalCard(goal, achieved = false) {
   const completeLabel = goal.timelineMode === "recurring"
     ? text("Rond deze periode af", "Complete this period")
     : text("Markeer als behaald", "Mark as achieved");
+  const automaticGoal = ["fitness", "cardio"].includes(goal.goalType);
   const actions = achieved
     ? `<button type="button" class="emp-focus-card-action" data-focus-action="repeat" data-id="${id}" aria-label="${text("Nieuw doel op basis hiervan", "Create a follow-up goal")}" title="${text("Nieuw doel", "New goal")}">＋</button>`
-    : `<button type="button" class="emp-focus-card-action" data-focus-action="complete" data-id="${id}" aria-label="${completeLabel}" title="${completeLabel}">✓</button>
+    : `${automaticGoal || goal.goalType === "habit" ? "" : `<button type="button" class="emp-focus-card-action" data-focus-action="complete" data-id="${id}" aria-label="${completeLabel}" title="${completeLabel}">✓</button>`}
        <button type="button" class="emp-focus-card-action" data-focus-action="edit" data-id="${id}" aria-label="${text("Doel bewerken", "Edit goal")}" title="${text("Bewerken", "Edit")}">✎</button>
        <button type="button" class="emp-focus-card-action is-danger" data-focus-action="delete" data-id="${id}" aria-label="${text("Doel verwijderen", "Delete goal")}" title="${text("Verwijderen", "Delete")}">⌫</button>`;
-  const progressControls = !achieved && !goal.factsLinked
+  const progressControls = !achieved && !goal.factsLinked && !["fitness", "cardio"].includes(goal.goalType)
     ? `<div class="emp-focus-progress-actions">
         <button type="button" data-focus-action="adjust" data-id="${id}" data-delta="-1" aria-label="${text("Voortgang verlagen", "Decrease progress")}" title="${text("Verlaag voortgang", "Decrease progress")}">−</button>
         <button type="button" data-focus-action="adjust" data-id="${id}" data-delta="1" aria-label="${text("Voortgang verhogen", "Increase progress")}" title="${text("Voeg voortgang toe", "Add progress")}">+</button>
@@ -419,13 +512,17 @@ function renderGoalCard(goal, achieved = false) {
 
 function renderListHeading(title, count, options = {}) {
   const filterTitle = sortLabel();
-  const filterModeLabel = filterMode === "shared"
-    ? text("Toon alle doelen", "Show all goals")
-    : text("Toon gedeelde doelen", "Show shared goals");
+  const filterOptions = [
+    ["all", text("Alle", "All")],
+    ["personal", text("Persoonlijk", "Personal")],
+    ["shared", text("Gedeeld", "Shared")]
+  ];
   return `<div class="emp-focus-list-heading">
     <div><h2>${title}</h2><span>${count}</span></div>
     <div class="emp-focus-heading-actions">
-      ${options.filter ? `<button type="button" data-focus-action="filter" aria-label="${filterModeLabel}" title="${filterModeLabel}">☷</button>` : ""}
+      ${options.filter ? filterOptions.map(([mode, label]) => `<button type="button"
+        class="emp-focus-filter-chip ${filterMode === mode ? "is-active" : ""}"
+        data-focus-filter="${mode}" aria-pressed="${filterMode === mode}">${label}</button>`).join("") : ""}
       <button type="button" data-focus-action="sort" aria-label="${filterTitle}" title="${filterTitle}">⇅</button>
     </div>
   </div>`;
@@ -437,7 +534,7 @@ function renderEmpty(title, description) {
 
 function renderActive() {
   const list = visibleGoals("active");
-  const count = allGoals().filter((goal) => goal.status === "active").length;
+  const count = list.length;
   const title = text("Mijn doelen", "My goals");
   const countLabel = `${count} ${text("actieve doelen", "active goals")}`;
   const cards = list.map((goal) => renderGoalCard(goal)).join("");
@@ -450,6 +547,29 @@ function renderActive() {
 function renderNewGoal() {
   const draft = formDraft || createDraft();
   const isWeight = draft.goalType === "weight";
+  const isWorkoutGoal = ["fitness", "cardio"].includes(draft.goalType);
+  const fitnessCatalog = window.getFitnessGoalCatalog?.() || { sports: [], exercises: [] };
+  const selectedExerciseId = draft.exerciseId || fitnessCatalog.exercises.find((item) =>
+    item.name.toLowerCase() === String(draft.exercise || "").toLowerCase()
+  )?.id || "";
+  const metric = draft.metric || (draft.goalType === "fitness" ? "max_weight_kg" : "distance_km");
+  const metricUnits = {
+    max_weight_kg: "kg",
+    max_reps: text("herhalingen", "reps"),
+    distance_km: "km",
+    duration_min: "min",
+    pace_min_km: "min/km",
+    steps: text("stappen", "steps")
+  };
+  const weekDays = lang() === "en"
+    ? ["Monday", "Tuesday", "Wednesday", "Thursday", "Friday", "Saturday", "Sunday"]
+    : ["Maandag", "Dinsdag", "Woensdag", "Donderdag", "Vrijdag", "Zaterdag", "Zondag"];
+  const workoutCurrent = isWorkoutGoal ? goalWorkoutValue({
+    ...draft,
+    exerciseId: selectedExerciseId,
+    metric
+  }) : null;
+  const currentValue = workoutCurrent ?? draft.currentVal;
   const unitOptions = {
     weight: "kg",
     fitness: "kg",
@@ -478,22 +598,54 @@ function renderNewGoal() {
       <fieldset class="emp-focus-type-fieldset">
         <legend>${text("Type doel kiezen", "Choose a goal type")}</legend>
         <div class="emp-focus-type-pills">
-          ${GOAL_TYPES.map((type) => `<button type="button" class="emp-focus-type-pill ${draft.goalType === type ? "is-active" : ""}" data-focus-type="${type}" aria-pressed="${draft.goalType === type}" ${editingId ? "disabled" : ""}><span aria-hidden="true">${typeIcon(type)}</span>${esc(typeLabel(type))}</button>`).join("")}
+          ${CREATABLE_GOAL_TYPES.map((type) => `<button type="button" class="emp-focus-type-pill ${draft.goalType === type ? "is-active" : ""}" data-focus-type="${type}" aria-pressed="${draft.goalType === type}" ${editingId ? "disabled" : ""}><span aria-hidden="true">${typeIcon(type)}</span>${esc(typeLabel(type))}</button>`).join("")}
         </div>
       </fieldset>
       <label class="emp-focus-field">${labels.title}<input type="text" name="title" maxlength="100" required value="${esc(draft.title)}" placeholder="${text("Bijv. 5 km lopen binnen 25 min", "e.g. Run 5 km in under 25 min")}"></label>
-      ${draft.goalType === "fitness" ? `<label class="emp-focus-field">${labels.exercise}<input type="text" name="exercise" maxlength="80" value="${esc(draft.exercise || "")}" placeholder="${text("Bijv. Deadlift", "e.g. Deadlift")}"></label>` : ""}
+      ${draft.goalType === "fitness" ? `<label class="emp-focus-field">${labels.exercise}
+        <select name="exerciseId" required>
+          <option value="">${text("Kies een oefening", "Choose an exercise")}</option>
+          ${fitnessCatalog.exercises.map((item) => `<option value="${esc(item.id)}" ${selectedExerciseId === item.id ? "selected" : ""}>${esc(item.label)}</option>`).join("")}
+        </select>
+      </label>
+      <label class="emp-focus-field">${text("Meetwaarde", "Metric")}
+        <select name="metric">
+          <option value="max_weight_kg" ${metric === "max_weight_kg" ? "selected" : ""}>${text("Zwaarste gewicht (kg)", "Heaviest weight (kg)")}</option>
+          <option value="max_reps" ${metric === "max_reps" ? "selected" : ""}>${text("Meeste herhalingen", "Most reps")}</option>
+        </select>
+      </label>` : ""}
+      ${draft.goalType === "cardio" ? `<label class="emp-focus-field">${text("Sport", "Sport")}
+        <select name="sportId" required>
+          ${fitnessCatalog.sports.map((item) => `<option value="${esc(item.id)}" ${(draft.sportId || "run") === item.id ? "selected" : ""}>${esc(item.label)}</option>`).join("")}
+        </select>
+      </label>
+      <label class="emp-focus-field">${text("Meetwaarde", "Metric")}
+        <select name="metric">
+          <option value="distance_km" ${metric === "distance_km" ? "selected" : ""}>${text("Afstand (km)", "Distance (km)")}</option>
+          <option value="duration_min" ${metric === "duration_min" ? "selected" : ""}>${text("Duur (min)", "Duration (min)")}</option>
+          <option value="pace_min_km" ${metric === "pace_min_km" ? "selected" : ""}>${text("Tempo (min/km)", "Pace (min/km)")}</option>
+        </select>
+      </label>` : ""}
       <div class="emp-focus-value-grid">
-        <label class="emp-focus-field">${labels.current}<input type="number" name="currentVal" min="0" step="${isWeight ? "0.1" : "1"}" required value="${esc(draft.currentVal)}"></label>
-        <label class="emp-focus-field">${labels.target}<input type="number" name="targetVal" min="${isWeight ? "20" : "0.1"}" step="${isWeight ? "0.1" : "1"}" required value="${esc(draft.targetVal)}"></label>
+        <label class="emp-focus-field">${isWorkoutGoal ? text("Beste huidige waarde", "Current best") : labels.current}<input type="number" name="currentVal" min="0" step="${isWeight ? "0.1" : "any"}" required value="${esc(currentValue)}"></label>
+        <label class="emp-focus-field">${labels.target}<input type="number" name="targetVal" min="${isWeight ? "20" : "0.1"}" step="${isWeight ? "0.1" : "any"}" required value="${esc(draft.targetVal)}"></label>
       </div>
-      ${!isWeight ? `<label class="emp-focus-field">${labels.unit}<input type="text" name="unit" maxlength="24" value="${esc(draft.unit || unitOptions[draft.goalType])}" placeholder="${esc(unitOptions[draft.goalType])}"></label>` : ""}
+      ${isWorkoutGoal ? `<p class="emp-focus-sync-note">${text("Voortgang wordt automatisch berekend uit je gelogde workouts.", "Progress is calculated automatically from your logged workouts.")} · ${esc(metricUnits[metric] || "")}</p>` : ""}
+      ${!isWeight && !isWorkoutGoal ? `<label class="emp-focus-field">${labels.unit}<input type="text" name="unit" maxlength="24" value="${esc(draft.unit || unitOptions[draft.goalType])}" placeholder="${esc(unitOptions[draft.goalType])}"></label>` : ""}
+      ${draft.goalType === "habit" ? `<div class="emp-focus-habit-presets">
+        <span>${text("Voorbeelden", "Examples")}</span>
+        <button type="button" data-focus-habit-preset="medication">${text("Dagelijks medicatie", "Daily medication")}</button>
+        <button type="button" data-focus-habit-preset="smoke-free">${text("Niet roken", "Stay smoke-free")}</button>
+        <button type="button" data-focus-habit-preset="exercise">${text("5× per week sporten", "Exercise 5× weekly")}</button>
+      </div>` : ""}
       <div class="emp-focus-sync-note">
         <span class="emp-focus-toggle ${isWeight ? "is-on" : "is-off"}" role="switch" aria-checked="${isWeight}" aria-disabled="true" aria-label="${text("Synchroniseren met Facts", "Sync with Facts")}" title="${text("Synchronisatie voor gewicht is automatisch", "Weight synchronization is automatic")}"><i></i></span>
         <span>${isWeight ? text("Gewichtsdoelen gebruiken automatisch dezelfde bron als Facts.", "Weight goals automatically use the same source as Facts.") : text("Facts-synchronisatie is beschikbaar voor gewichtsdoelen.", "Facts sync is available for weight goals.")}</span>
         ${isWeight ? `<span class="emp-focus-sync-badge">↔ Facts</span>` : ""}
       </div>
       ${draft.timelineMode === "recurring" || draft.goalType === "habit" ? `<label class="emp-focus-field">${text("Frequentie", "Frequency")}<select name="freq"><option value="daily" ${draft.freq === "daily" ? "selected" : ""}>${labels.daily}</option><option value="weekly" ${draft.freq === "weekly" ? "selected" : ""}>${labels.weekly}</option><option value="monthly" ${draft.freq === "monthly" ? "selected" : ""}>${labels.monthly}</option></select></label>` : ""}
+      ${draft.goalType === "habit" && draft.freq === "weekly" ? `<label class="emp-focus-field">${text("Herinneringsdag", "Reminder day")}<select name="trackerDay">${weekDays.map((day, index) => `<option value="${index + 1}" ${Number(draft.trackerDay) === index + 1 ? "selected" : ""}>${day}</option>`).join("")}</select></label>` : ""}
+      ${draft.goalType === "habit" && draft.freq === "monthly" ? `<label class="emp-focus-field">${text("Dag van de maand", "Day of month")}<input type="number" name="trackerDay" min="1" max="31" step="1" required value="${esc(draft.trackerDay || 1)}"></label>` : ""}
       <fieldset class="emp-focus-choice-fieldset">
         <legend>${text("Zichtbaarheid", "Visibility")}</legend>
         <label><input type="radio" name="visibility" value="private" ${draft.visibility === "private" ? "checked" : ""}><span>🔒</span>${text("Privé", "Private")}</label>
@@ -574,13 +726,18 @@ function createDraft(goal = null) {
     goalType,
     title: goal?.title || "",
     exercise: goal?.exercise || "",
+    exerciseId: goal?.exerciseId || "",
+    sportId: goal?.sportId || "run",
+    metric: goal?.metric || (goalType === "fitness" ? "max_weight_kg" : "distance_km"),
     currentVal: goal?.currentVal ?? (goalType === "weight" ? weightCurrent : 0),
     targetVal: goal?.targetVal ?? "",
     unit: goal?.unit || "",
     targetDate: goal?.targetDate || todayKey(),
     freq: goal?.freq || "weekly",
+    trackerDay: goal?.trackerDay || 1,
     timelineMode: goal?.timelineMode || (goalType === "habit" ? "recurring" : "deadline"),
-    visibility: goal?.visibility || settings.defaultVisibility
+    visibility: goal?.visibility || settings.defaultVisibility,
+    createdAt: goal?.createdAt
   };
 }
 
@@ -622,11 +779,15 @@ function updateDraftFromForm(form) {
     ...(formDraft || createDraft()),
     title: read("title") ?? formDraft?.title ?? "",
     exercise: read("exercise") ?? formDraft?.exercise ?? "",
+    exerciseId: read("exerciseId") ?? formDraft?.exerciseId ?? "",
+    sportId: read("sportId") ?? formDraft?.sportId ?? "run",
+    metric: read("metric") ?? formDraft?.metric ?? "",
     currentVal: read("currentVal") ?? formDraft?.currentVal ?? 0,
     targetVal: read("targetVal") ?? formDraft?.targetVal ?? "",
     unit: read("unit") ?? formDraft?.unit ?? "",
     targetDate: read("targetDate") ?? formDraft?.targetDate ?? todayKey(),
     freq: read("freq") ?? formDraft?.freq ?? "weekly",
+    trackerDay: read("trackerDay") ?? formDraft?.trackerDay ?? 1,
     visibility: form.querySelector('[name="visibility"]:checked')?.value || formDraft?.visibility || "private",
     timelineMode: form.querySelector('[name="timelineMode"]:checked')?.value || "deadline"
   };
@@ -653,6 +814,11 @@ function settingsRef(uid) {
 }
 
 async function saveFocusSettings() {
+  const uid = ownerId();
+  if (!uid) {
+    toast(text("Log in om Focus-instellingen op te slaan.", "Sign in to save Focus settings."), "bg-amber-600");
+    return;
+  }
   const root = document.getElementById("empFocusView");
   settings = {
     defaultVisibility: root?.querySelector('[data-focus-setting="defaultVisibility"]')?.value === "friends" ? "friends" : "private",
@@ -662,15 +828,12 @@ async function saveFocusSettings() {
   };
   sortMode = settings.sort;
   saveLocalState();
-  const uid = ownerId();
-  if (uid) {
-    try {
-      await setDoc(settingsRef(uid), settings, { merge: true });
-    } catch (error) {
-      console.error("[focus] Could not save Focus settings:", error);
-      toast(text("Instellingen niet naar de cloud opgeslagen.", "Settings could not be saved to the cloud."), "bg-rose-600");
-      return;
-    }
+  try {
+    await setDoc(settingsRef(uid), settings, { merge: true });
+  } catch (error) {
+    console.error("[focus] Could not save Focus settings:", error);
+    toast(text("Instellingen niet naar de cloud opgeslagen.", "Settings could not be saved to the cloud."), "bg-rose-600");
+    return;
   }
   settingsOpen = false;
   render();
@@ -699,23 +862,26 @@ function publishFocusGoal(goal) {
 
 async function saveGenericGoal(goal, periodProgress = null) {
   const uid = ownerId();
+  if (!uid) {
+    toast(text("Log in om doelen in de cloud op te slaan.", "Sign in to save goals to the cloud."), "bg-amber-600");
+    return false;
+  }
   const normalized = normalizeGoal({
     ...goal,
-    ownerId: uid || "local",
+    ownerId: uid,
     ownerName: context?.userName || text("Ik", "Me"),
     updatedAt: new Date().toISOString()
   });
-  if (uid) {
-    try {
-      await setDoc(doc(db, "users", uid, "goals", normalized.id), normalized, { merge: true });
-    } catch (error) {
-      console.error("[focus] Could not save goal:", error);
-      toast(text("Doel kon niet in de cloud worden opgeslagen.", "Goal could not be saved to the cloud."), "bg-rose-600");
-      return false;
-    }
+  try {
+    await setDoc(doc(db, "users", uid, "goals", normalized.id), normalized, { merge: true });
+  } catch (error) {
+    console.error("[focus] Could not save goal:", error);
+    toast(text("Doel kon niet in de cloud worden opgeslagen.", "Goal could not be saved to the cloud."), "bg-rose-600");
+    return false;
   }
   replaceGoal(normalized);
   saveLocalState();
+  window.dispatchEvent(new CustomEvent("empulse:focus-goals-updated", { detail: { userId: uid } }));
   await syncLegacyGoals(periodProgress);
   publishFocusGoal(normalized);
   return true;
@@ -723,6 +889,10 @@ async function saveGenericGoal(goal, periodProgress = null) {
 
 async function saveFactsWeightGoal(goal) {
   const uid = ownerId();
+  if (!uid) {
+    toast(text("Log in om het gewichtsdoel in de cloud op te slaan.", "Sign in to save the weight goal to the cloud."), "bg-amber-600");
+    return false;
+  }
   const previousGoal = factsWeightDoc.activeGoal;
   const isEditing = editingId === "weight" && previousGoal;
   const startWeightKg = isEditing ? Number(previousGoal.startWeightKg) : Number(goal.currentVal);
@@ -742,14 +912,12 @@ async function saveFactsWeightGoal(goal) {
     activeGoal,
     goalHistory: Array.isArray(factsWeightDoc.goalHistory) ? factsWeightDoc.goalHistory : []
   };
-  if (uid) {
-    try {
-      await setDoc(doc(db, "users", uid, "goals", "weight"), nextDoc, { merge: true });
-    } catch (error) {
-      console.error("[focus] Could not save the Facts-linked weight goal:", error);
-      toast(text("Gewichtsdoel kon niet worden opgeslagen.", "Weight goal could not be saved."), "bg-rose-600");
-      return false;
-    }
+  try {
+    await setDoc(doc(db, "users", uid, "goals", "weight"), nextDoc, { merge: true });
+  } catch (error) {
+    console.error("[focus] Could not save the Facts-linked weight goal:", error);
+    toast(text("Gewichtsdoel kon niet worden opgeslagen.", "Weight goal could not be saved."), "bg-rose-600");
+    return false;
   }
   factsWeightDoc = nextDoc;
   if (!latestFactsWeight) latestFactsWeight = { date: todayKey(), value: Number(goal.currentVal) };
@@ -767,6 +935,11 @@ async function submitGoal(form) {
   updateDraftFromForm(form);
   const draft = formDraft || createDraft();
   const title = String(formValue(form, "title")).trim();
+  const metric = String(formValue(form, "metric") || draft.metric || "");
+  const exerciseId = String(formValue(form, "exerciseId") || draft.exerciseId || "");
+  const exercise = window.getFitnessGoalCatalog?.().exercises
+    ?.find((item) => item.id === exerciseId)?.name || draft.exercise || "";
+  const sportId = String(formValue(form, "sportId") || draft.sportId || "");
   const currentVal = Number(formValue(form, "currentVal"));
   const targetVal = Number(formValue(form, "targetVal"));
   const targetDate = String(formValue(form, "targetDate") || "");
@@ -789,14 +962,25 @@ async function submitGoal(form) {
     id: editingId || createId(),
     goalType: draft.goalType,
     title,
-    exercise: String(formValue(form, "exercise")).trim(),
+    exercise,
+    exerciseId,
+    sportId,
+    metric,
     startVal: currentVal,
     currentVal,
     targetVal,
-    unit: draft.goalType === "weight" ? "kg" : String(formValue(form, "unit") || "").trim(),
+    unit: draft.goalType === "weight" ? "kg"
+      : metric === "max_weight_kg" ? "kg"
+        : metric === "max_reps" ? text("herhalingen", "reps")
+          : metric === "distance_km" ? "km"
+            : metric === "duration_min" ? "min"
+              : metric === "pace_min_km" ? "min/km"
+                : String(formValue(form, "unit") || "").trim(),
+    direction: metric === "pace_min_km" ? "at_most" : "at_least",
     targetDate,
     timelineMode,
     freq: String(formValue(form, "freq") || (draft.goalType === "habit" ? "weekly" : "deadline")),
+    trackerDay: Number(formValue(form, "trackerDay") || draft.trackerDay || 1),
     visibility,
     status: "active",
     completed: false,
@@ -815,6 +999,10 @@ async function submitGoal(form) {
 }
 
 async function completeGoal(goal) {
+  if (!ownerId()) {
+    toast(text("Log in om doelen te wijzigen.", "Sign in to update goals."), "bg-amber-600");
+    return;
+  }
   if (goal.timelineMode === "recurring" && !goal.factsLinked) {
     const key = currentPeriodKey(goal);
     const progressByPeriod = { ...(goal.progressByPeriod || {}), [key]: Number(goal.targetVal || 1) };
@@ -854,6 +1042,11 @@ async function completeGoal(goal) {
 }
 
 async function deleteGoal(goal) {
+  const uid = ownerId();
+  if (!uid) {
+    toast(text("Log in om doelen te verwijderen.", "Sign in to delete goals."), "bg-amber-600");
+    return;
+  }
   if (!window.confirm(text("Dit doel verwijderen?", "Delete this goal?"))) return;
   window.publishFriendFeed?.({
     sourceId: goal.id,
@@ -861,7 +1054,6 @@ async function deleteGoal(goal) {
     goalType: goal.goalType,
     visibility: "private"
   });
-  const uid = ownerId();
   if (goal.factsLinked) {
     const nextDoc = { ...factsWeightDoc, activeGoal: null };
     if (uid) {
@@ -886,6 +1078,7 @@ async function deleteGoal(goal) {
       }
     }
     goals = goals.filter((item) => item.id !== goal.id);
+    window.dispatchEvent(new CustomEvent("empulse:focus-goals-updated", { detail: { userId: uid } }));
   }
   saveLocalState();
   await syncLegacyGoals();
@@ -893,10 +1086,13 @@ async function deleteGoal(goal) {
 }
 
 async function adjustGoal(goal, delta) {
-  if (goal.factsLinked) return;
+  if (goal.factsLinked || ["fitness", "cardio"].includes(goal.goalType)) return;
   const unit = goal.unit.toLowerCase();
-  const step = unit === "kg" ? 0.5 : 1;
-  const currentVal = Math.max(0, goalProgress(goal).current + delta * step);
+  const step = goal.goalType !== "habit" && unit === "kg" ? 0.5 : 1;
+  const nextValue = Math.max(0, goalProgress(goal).current + delta * step);
+  const currentVal = goal.goalType === "habit"
+    ? Math.min(Number(goal.targetVal) || nextValue, nextValue)
+    : nextValue;
   const recurring = goal.timelineMode === "recurring";
   const progressByPeriod = recurring
     ? { ...(goal.progressByPeriod || {}), [currentPeriodKey(goal)]: currentVal }
@@ -912,8 +1108,78 @@ async function adjustGoal(goal, delta) {
   const legacyPeriod = recurring && goal.freq === "daily"
     ? { date: todayKey(), goalId: goal.id, value: currentVal, target: goal.targetVal }
     : null;
-  await saveGenericGoal(updated, legacyPeriod);
+  if (!await saveGenericGoal(updated, legacyPeriod)) return false;
   render();
+  return true;
+}
+
+function trackerSchedule(goal) {
+  const selectedDate = todayKey();
+  const date = new Date(`${selectedDate}T12:00:00`);
+  if (goal.freq === "daily") {
+    return { due: true, reminderDay: true, label: text("Dagelijks", "Daily") };
+  }
+  if (goal.freq === "weekly") {
+    const day = Math.min(7, Math.max(1, Number(goal.trackerDay) || 1));
+    const weekDay = date.getDay() || 7;
+    const weekDays = lang() === "en"
+      ? ["Monday", "Tuesday", "Wednesday", "Thursday", "Friday", "Saturday", "Sunday"]
+      : ["Maandag", "Dinsdag", "Woensdag", "Donderdag", "Vrijdag", "Zaterdag", "Zondag"];
+    return { due: weekDay >= day, reminderDay: weekDay === day, label: weekDays[day - 1] };
+  }
+  const day = Math.min(31, Math.max(1, Number(goal.trackerDay) || 1));
+  const lastDay = new Date(date.getFullYear(), date.getMonth() + 1, 0).getDate();
+  const dueDay = Math.min(day, lastDay);
+  return {
+    due: date.getDate() >= dueDay,
+    reminderDay: date.getDate() === dueDay,
+    label: `${day} ${text("van de maand", "of the month")}`
+  };
+}
+
+window.getFocusHabitTrackers = () => {
+  if (!ownerId()) return [];
+  ensureOwnerState();
+  if (loading) return [];
+  return goals
+    .filter((goal) => goal.goalType === "habit" && goal.status === "active")
+    .map((goal) => ({
+      id: goal.id,
+      title: goal.title || typeLabel(goal.goalType),
+      current: currentPeriodProgress(goal),
+      target: Number(goal.targetVal) || 1,
+      unit: goal.unit,
+      frequency: goal.freq,
+      ...trackerSchedule(goal)
+    }));
+};
+
+window.adjustFocusHabitTracker = async (goalId, delta) => {
+  if (!ownerId()) {
+    toast(text("Log in om trackers bij te werken.", "Sign in to update trackers."), "bg-amber-600");
+    return false;
+  }
+  ensureOwnerState();
+  const goal = goals.find((item) => item.id === String(goalId));
+  if (!goal || goal.goalType !== "habit" || goal.status !== "active") return false;
+  if (!trackerSchedule(goal).due) return false;
+  return adjustGoal(goal, Number(delta) || 0);
+};
+
+window.getFocusFitnessGoals = () => {
+  if (!ownerId()) return [];
+  ensureOwnerState();
+  return goals
+    .filter((goal) => ["fitness", "cardio"].includes(goal.goalType))
+    .map((goal) => ({
+      id: goal.id,
+      label: goal.title || goal.exercise || typeLabel(goal.goalType),
+      sportId: goal.goalType === "fitness" ? text("Kracht", "Strength") : goal.sportId,
+      metric: goal.metric || (goal.goalType === "fitness" ? "max_weight_kg" : "distance_km"),
+      targetValue: goal.targetVal,
+      bestValue: goal.currentVal,
+      isAchieved: goal.status === "achieved" || goal.completed
+    }));
 }
 
 async function saveRepeat(goal) {
@@ -948,7 +1214,7 @@ function handleClick(event) {
     const form = typeButton.closest("form");
     if (form) updateDraftFromForm(form);
     const nextType = typeButton.dataset.focusType;
-    const typeDefaults = { weight: "kg", fitness: "kg", nutrition: "g / dag", cardio: "km", habit: text("keer / week", "times / week") };
+    const typeDefaults = { weight: "kg", fitness: "kg", cardio: "km", habit: text("keer / week", "times / week") };
     const latestBodyWeight = [...(context?.userData?.bodyMeasurements || [])]
       .sort((a, b) => String(b.date).localeCompare(String(a.date)))
       .find((item) => item.weight != null)?.weight;
@@ -958,13 +1224,66 @@ function handleClick(event) {
       currentVal: nextType === "weight" ? (latestFactsWeight?.value ?? latestBodyWeight ?? "") : 0,
       targetVal: "",
       unit: typeDefaults[nextType] || "",
+      exercise: "",
+      exerciseId: "",
+      sportId: nextType === "cardio" ? "run" : "",
+      metric: nextType === "fitness" ? "max_weight_kg" : nextType === "cardio" ? "distance_km" : "",
       freq: "weekly",
+      trackerDay: 1,
       timelineMode: nextType === "habit" ? "recurring" : "deadline"
+    };
+    if (nextType === "cardio") formDraft.currentVal = goalWorkoutValue(formDraft) ?? 0;
+    render();
+    return;
+  }
+  const habitPreset = event.target.closest("[data-focus-habit-preset]");
+  if (habitPreset) {
+    const form = habitPreset.closest("form");
+    if (form) updateDraftFromForm(form);
+    const presets = {
+      medication: {
+        title: text("Medicatie innemen", "Take medication"),
+        targetVal: 1,
+        unit: text("keer / dag", "times / day"),
+        freq: "daily"
+      },
+      "smoke-free": {
+        title: text("Rookvrij blijven", "Stay smoke-free"),
+        targetVal: 7,
+        unit: text("dagen / week", "days / week"),
+        freq: "weekly"
+      },
+      exercise: {
+        title: text("Sporten", "Exercise"),
+        targetVal: 5,
+        unit: text("keer / week", "times / week"),
+        freq: "weekly"
+      }
+    };
+    const preset = presets[habitPreset.dataset.focusHabitPreset];
+    if (!preset) return;
+    formDraft = {
+      ...(formDraft || createDraft()),
+      goalType: "habit",
+      currentVal: 0,
+      targetVal: preset.targetVal,
+      title: preset.title,
+      unit: preset.unit,
+      freq: preset.freq,
+      timelineMode: "recurring"
     };
     render();
     return;
   }
   const button = event.target.closest("[data-focus-action]");
+  const filterButton = event.target.closest("[data-focus-filter]");
+  if (filterButton) {
+    filterMode = ["all", "personal", "shared"].includes(filterButton.dataset.focusFilter)
+      ? filterButton.dataset.focusFilter
+      : "all";
+    render();
+    return;
+  }
   if (!button) return;
   const action = button.dataset.focusAction;
   const id = button.dataset.id;
@@ -985,9 +1304,6 @@ function handleClick(event) {
     sortMode = sortMode === "deadline" ? "recent" : sortMode === "recent" ? "progress" : "deadline";
     settings.sort = sortMode;
     saveLocalState();
-    render();
-  } else if (action === "filter") {
-    filterMode = filterMode === "all" ? "shared" : "all";
     render();
   } else if (action === "edit") {
     const goal = findGoal(id);
@@ -1013,7 +1329,13 @@ function handleChange(event) {
   if (target.closest('[data-focus-form="goal"]')) {
     const form = target.closest("form");
     updateDraftFromForm(form);
-    if (target.name === "timelineMode") render();
+    if (["exerciseId", "sportId", "metric"].includes(target.name)) {
+      const currentValue = goalWorkoutValue(formDraft);
+      formDraft.currentVal = currentValue ?? 0;
+      const currentInput = form.querySelector('[name="currentVal"]');
+      if (currentInput) currentInput.value = String(formDraft.currentVal);
+    }
+    if (["timelineMode", "freq"].includes(target.name)) render();
   }
 }
 
@@ -1034,6 +1356,14 @@ window.addEventListener("empulse:weight-goal-changed", (event) => {
   };
   saveLocalState();
   render();
+});
+
+window.addEventListener("empulse:fitness-workouts-updated", (event) => {
+  const uid = ownerId();
+  if (!uid || event.detail?.userId !== uid) return;
+  loading = true;
+  const generation = ++loadGeneration;
+  void loadRemoteState(uid, generation);
 });
 
 window.addEventListener("empulse:facts-weight-reading-changed", (event) => {

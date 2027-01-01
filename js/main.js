@@ -1491,6 +1491,7 @@ function applyStaticTranslations() {
     lblAvgCycleLen: t.avgCycleLen,
     lblAvgPeriodLen: t.avgPeriodLen,
     lblWaterGoalSetting: t.waterGoalSetting,
+    lblWaterTrackerSetting: t.waterTrackerSetting,
     lblStepGoalSetting: t.stepGoalSetting,
     lblSelectMealSlotModal: t.selectMealSlotLabel,
     btnToggleNewExercise: t.toggleNewExerciseBtn,
@@ -1565,6 +1566,7 @@ function applyStaticTranslations() {
     lblCycleStartDate: t.cycleStartDate,
     lblCycleFlow: t.cycleFlow,
     lblCycleEnergy: t.cycleEnergy,
+    lblCycleEnergyNotes: t.cycleEnergyNotes,
     lblCycleNotes: t.cycleNotes,
     optFlowLight: t.flowLight,
     optFlowMedium: t.flowMedium,
@@ -1829,7 +1831,7 @@ function computeDailyHealthScore(dateStr) {
   }
 
   const waterRatio = Math.min(1, (day.waterMl || 0) / Math.max(1, userData.waterGoal || 2500));
-  const waterPts = Math.round(waterRatio * 30);
+  const waterPts = shouldTrackWater() ? Math.round(waterRatio * 30) : 30;
 
   let sportPts = 0;
   const hasWorkout = userData.workouts.some(w => w.date === dateStr);
@@ -2099,20 +2101,22 @@ return dailyGoals.map(g => {
     macros: () => {
       const { activeProf, totKcal, totProt, totCarbs, totFat, totFiber } = calculateDayTotals(selectedDate);
       const pct = Math.min(100, Math.round((totKcal / Math.max(1, activeProf.kcal)) * 100));
+      const remaining = (target, consumed) =>
+        `${currentLang === "en" ? "Left" : "Nog"} ${Math.max(0, Math.round(Number(target) - Number(consumed)))}g`;
       return `
         <section onclick="switchTab('diary')" class="bg-white rounded-3xl p-4 card-shadow border border-slate-100 space-y-3 cursor-pointer hover:border-teal-200 transition">
           <div class="flex items-center justify-between">
             <span class="text-xs font-extrabold text-slate-800 uppercase tracking-wide">🔥 ${t.widgetMacrosTitle}</span>
-            <span class="text-xs font-black text-teal-600">${Math.round(totKcal)} / ${activeProf.kcal} kcal</span>
+            <span class="text-xs font-black text-teal-600">${currentLang === "en" ? "Left" : "Nog"} ${Math.max(0, Math.round(Number(activeProf.kcal) - Number(totKcal)))} kcal</span>
           </div>
           <div class="w-full h-2.5 bg-slate-100 rounded-full overflow-hidden">
             <div class="h-full bg-gradient-to-r from-emerald-500 to-teal-500 rounded-full" style="width:${pct}%"></div>
           </div>
           <div class="grid grid-cols-4 gap-2 text-center text-[11px]">
-            <div class="rounded-xl bg-emerald-50 p-2 font-bold text-emerald-800">${t.protein}<br><span class="text-xs font-black">${Math.round(totProt)}/${activeProf.protein}g</span></div>
-            <div class="rounded-xl bg-amber-50 p-2 font-bold text-amber-800">${t.carbs}<br><span class="text-xs font-black">${Math.round(totCarbs)}/${activeProf.carbs}g</span></div>
-            <div class="rounded-xl bg-rose-50 p-2 font-bold text-rose-800">${t.fat}<br><span class="text-xs font-black">${Math.round(totFat)}/${activeProf.fat}g</span></div>
-            <div class="rounded-xl bg-violet-50 p-2 font-bold text-violet-800">${t.fiber}<br><span class="text-xs font-black">${Math.round(totFiber)}/${activeProf.fiber}g</span></div>
+            <div class="rounded-xl bg-emerald-50 p-2 font-bold text-emerald-800">${t.protein}<br><span class="text-xs font-black">${remaining(activeProf.protein, totProt)}</span></div>
+            <div class="rounded-xl bg-amber-50 p-2 font-bold text-amber-800">${t.carbs}<br><span class="text-xs font-black">${remaining(activeProf.carbs, totCarbs)}</span></div>
+            <div class="rounded-xl bg-rose-50 p-2 font-bold text-rose-800">${t.fat}<br><span class="text-xs font-black">${remaining(activeProf.fat, totFat)}</span></div>
+            <div class="rounded-xl bg-violet-50 p-2 font-bold text-violet-800">${t.fiber}<br><span class="text-xs font-black">${remaining(activeProf.fiber, totFiber)}</span></div>
           </div>
         </section>
       `;
@@ -2125,11 +2129,11 @@ return dailyGoals.map(g => {
         <section class="bg-white rounded-3xl p-4 card-shadow border border-slate-100 space-y-3">
           <div class="flex items-center justify-between">
             <span class="text-xs font-extrabold text-slate-800 uppercase tracking-wide">⚡ ${t.widgetQuickActionsTitle}</span>
-            <span class="text-xs font-extrabold text-sky-600">💧 ${day.waterMl || 0} / ${userData.waterGoal} ml (${waterPct}%)</span>
+            ${shouldTrackWater() ? `<span class="text-xs font-extrabold text-sky-600">💧 ${day.waterMl || 0} / ${userData.waterGoal} ml (${waterPct}%)</span>` : ""}
           </div>
           <div class="flex flex-wrap items-center gap-2">
-            <button onclick="adjustWater(250)" class="px-3.5 py-2 rounded-xl bg-sky-500 hover:bg-sky-600 text-white text-xs font-extrabold shadow-xs">+250 ml 💧</button>
-            <button onclick="adjustWater(500)" class="px-3 py-2 rounded-xl bg-sky-100 text-sky-800 text-xs font-extrabold">+500 ml</button>
+            ${shouldTrackWater() ? `<button onclick="adjustWater(250)" class="px-3.5 py-2 rounded-xl bg-sky-500 hover:bg-sky-600 text-white text-xs font-extrabold shadow-xs">+250 ml 💧</button>
+            <button onclick="adjustWater(500)" class="px-3 py-2 rounded-xl bg-sky-100 text-sky-800 text-xs font-extrabold">+500 ml</button>` : ""}
             <button onclick="openAddFoodModal(null)" class="px-3.5 py-2 rounded-xl bg-teal-600 hover:bg-teal-700 text-white text-xs font-extrabold shadow-xs">${t.quickAddMealBtn}</button>
             <button onclick="openBodyMeasurementModal()" class="px-3.5 py-2 rounded-xl bg-slate-100 hover:bg-slate-200 text-slate-800 text-xs font-extrabold">${t.quickAddWeightBtn}</button>
           </div>
@@ -2482,7 +2486,11 @@ function renderDiaryTab() {
     const goalRounded = fmtInt(goalVal);
 
     setText(`val${key}Left`, `${totalRounded} / ${goalRounded}`);
-    setText(`val${key}Right`, `${totalRounded} / ${goalRounded} g`);
+    const remaining = Math.max(0, Number(goalVal || 0) - cVal - pVal);
+    setText(
+      `val${key}Right`,
+      currentLang === "en" ? `${fmtInt(remaining)} g left` : `Nog ${fmtInt(remaining)} g`
+    );
 
     const cBar = document.getElementById(`bar${key}Consumed`);
     const pBar = document.getElementById(`bar${key}Planned`);
@@ -2611,6 +2619,7 @@ window.changeDayMacroProfile = async function (profId) {
 };
 
 window.adjustWater = async function (delta) {
+  if (!shouldTrackWater()) return;
   const day = getDayRecord(selectedDate);
   day.waterMl = Math.max(0, Number(day.waterMl || 0) + Number(delta || 0));
   await saveUserData(false);
@@ -4893,15 +4902,39 @@ window.renderRecipesTab = function () {
   });
 };
 
-function buildProductOptionsHtml(selectedId = "") {
+function buildProductOptionsHtml(selectedId = "", search = "") {
   const list = (typeof productsMap !== "undefined" && productsMap instanceof Map)
     ? Array.from(productsMap.values()).map(p => normalizeProductRecord(p))
     : [];
-  list.sort((a, b) => a.name.localeCompare(b.name, "nl"));
-  return `<option value="">Kies product…</option>` + list.map(p =>
+  const query = String(search || "").trim().toLocaleLowerCase("nl");
+  const filtered = list.filter(product =>
+    !query ||
+    product.name.toLocaleLowerCase("nl").includes(query) ||
+    String(product.brand || "").toLocaleLowerCase("nl").includes(query) ||
+    String(product.category || "").toLocaleLowerCase("nl").includes(query) ||
+    product.id === selectedId
+  );
+  filtered.sort((a, b) => a.name.localeCompare(b.name, "nl"));
+  return `<option value="">${currentLang === "en" ? "Choose product..." : "Kies product…"}</option>` + filtered.map(p =>
     `<option value="${escapeHtml(p.id)}" ${p.id === selectedId ? "selected" : ""}>${escapeHtml(p.name)}</option>`
   ).join("");
 }
+
+window.filterRecipeProducts = function (input) {
+  const row = input.closest(".recipe-ing-row");
+  const select = row?.querySelector(".ing-product");
+  if (!select) return;
+  const selectedId = select.value;
+  select.innerHTML = buildProductOptionsHtml(selectedId, input.value);
+  select.value = selectedId;
+};
+
+window.syncRecipeProductSearch = function (select) {
+  const row = select.closest(".recipe-ing-row");
+  const input = row?.querySelector(".ing-product-search");
+  const product = productsMap.get(select.value);
+  if (input) input.value = product ? normalizeProductRecord(product).name : "";
+};
 
 window.updateRecipeMacrosPreview = function () {
   const previewEl = document.getElementById("recipeMacrosPreview");
@@ -4929,12 +4962,21 @@ window.addRecipeIngredientRow = function (ing = { productId: "", amount: 100, un
 
   const row = document.createElement("div");
   row.className = "recipe-ing-row bg-slate-50 border border-slate-200/80 rounded-2xl p-2.5 space-y-2";
+  const selectedProduct = productsMap.get(String(ing.productId || ""));
+  const selectedProductName = selectedProduct ? normalizeProductRecord(selectedProduct).name : "";
   row.innerHTML = `
     <div class="flex items-center gap-2">
-      <select onchange="updateRecipeMacrosPreview()"
-        class="ing-product min-w-0 flex-1 w-full px-3 py-2 rounded-xl bg-white border border-slate-200 text-xs font-bold text-slate-800 truncate focus:outline-none focus:ring-2 focus:ring-teal-500">
+      <div class="min-w-0 flex-1 space-y-1.5">
+        <input type="search" class="ing-product-search w-full px-3 py-2 rounded-xl bg-white border border-slate-200 text-xs font-bold text-slate-800 focus:outline-none focus:ring-2 focus:ring-teal-500"
+          value="${escapeHtml(selectedProductName)}" placeholder="${currentLang === "en" ? "Search products..." : "Zoek producten…"}"
+          aria-label="${currentLang === "en" ? "Search recipe ingredients" : "Zoek een ingrediënt"}"
+          oninput="window.filterRecipeProducts(this)" />
+        <select onchange="window.syncRecipeProductSearch(this); updateRecipeMacrosPreview()"
+          aria-label="${currentLang === "en" ? "Choose ingredient" : "Ingrediënt kiezen"}"
+          class="ing-product min-w-0 w-full px-3 py-2 rounded-xl bg-white border border-slate-200 text-xs font-bold text-slate-800 truncate focus:outline-none focus:ring-2 focus:ring-teal-500">
         ${buildProductOptionsHtml(ing.productId)}
-      </select>
+        </select>
+      </div>
       <button type="button" onclick="this.closest('.recipe-ing-row').remove(); updateRecipeMacrosPreview();"
         class="w-8 h-8 rounded-xl bg-white border border-slate-200 text-slate-400 hover:text-rose-600 font-bold shrink-0">
         ✕
@@ -6310,6 +6352,7 @@ window.openSettingsModal = function (focusSection = null) {
   document.getElementById("settingPeriodLength").value = cyc.avgPeriodLength || 5;
 
   document.getElementById("settingWaterGoal").value = userData.waterGoal || 2500;
+  document.getElementById("settingTrackWater").checked = shouldTrackWater();
   document.getElementById("settingStepGoal").value = userData.stepGoal || 10000;
   document.getElementById("settingGeminiKey").value = localStorage.getItem("empulse_gemini_api_key") || "";
 
@@ -6573,6 +6616,10 @@ window.saveSettingsModal = async function () {
   };
 
   userData.waterGoal = Math.max(500, Number(document.getElementById("settingWaterGoal").value || 2500));
+  userData.settings = {
+    ...(userData.settings || {}),
+    trackWater: Boolean(document.getElementById("settingTrackWater").checked)
+  };
   userData.stepGoal = Math.max(1000, Number(document.getElementById("settingStepGoal").value || 10000));
   const keyVal = (document.getElementById("settingGeminiKey").value || "").trim();
   if (keyVal) localStorage.setItem("empulse_gemini_api_key", keyVal);
@@ -8326,6 +8373,7 @@ function computeCyclePhaseForDate(targetDateStr) {
 window.openCycleModal = function () {
   document.getElementById("cycleStartDateInput").value = selectedDate;
   document.getElementById("cycleNotesInput").value = "";
+  document.getElementById("cycleEnergyNotesInput").value = "";
   document.getElementById("cycleModal")?.classList.remove("hidden");
 };
 
@@ -8337,6 +8385,7 @@ window.saveCycleEntry = async function () {
     startDate,
     flow: document.getElementById("cycleFlowSelect")?.value || "medium",
     energy: document.getElementById("cycleEnergySelect")?.value || "normal",
+    energyNotes: (document.getElementById("cycleEnergyNotesInput")?.value || "").trim(),
     notes: (document.getElementById("cycleNotesInput")?.value || "").trim()
   });
   await saveUserData(true);
@@ -8466,7 +8515,8 @@ function renderBodyTab() {
       <div class="flex items-center justify-between px-3 py-2 rounded-xl bg-slate-50 border border-slate-100 text-xs">
         <div>
           <strong class="text-slate-800">🩸 ${c.startDate}</strong>
-          <span class="text-slate-500 ml-2">${c.flow} • ${c.energy} ${c.notes ? "• " + c.notes : ""}</span>
+          <span class="text-slate-500 ml-2">${escapeHtml(c.flow)} • ${escapeHtml(c.energy)}${c.notes ? ` • ${escapeHtml(c.notes)}` : ""}</span>
+          ${c.energyNotes ? `<p class="text-slate-600 mt-1">${escapeHtml(c.energyNotes)}</p>` : ""}
         </div>
         <button onclick="deleteCycleLog('${c.id}')" class="text-rose-500 font-bold px-1.5">✕</button>
       </div>

@@ -1,4 +1,4 @@
-const TILE_IDS = ["fitness", "fuel", "facts", "focus"];
+const TILE_IDS = ["fitness", "fuel", "facts", "focus", "friends"];
 const READINESS_INPUTS = [
   { id: "nutrition", max: 40, nl: "Voeding", en: "Nutrition" },
   { id: "hydration", max: 30, nl: "Water", en: "Hydration" },
@@ -35,8 +35,12 @@ function pulseTiles() {
 
 function selectedReadinessInputs(userData = appContext().userData || {}) {
   const saved = userData.pulseReadinessInputs;
-  if (!Array.isArray(saved)) return READINESS_INPUTS.map(({ id }) => id);
-  return [...new Set(saved.filter((id) => READINESS_INPUTS.some((input) => input.id === id)))];
+  const selected = !Array.isArray(saved)
+    ? READINESS_INPUTS.map(({ id }) => id)
+    : [...new Set(saved.filter((id) => READINESS_INPUTS.some((input) => input.id === id)))];
+  return userData.settings?.trackWater === false
+    ? selected.filter((id) => id !== "hydration")
+    : selected;
 }
 
 function getDayMacros() {
@@ -102,7 +106,7 @@ function tileData(date, loading) {
       title: "Fitness",
       value: fitness.value || tx("–", "–"),
       detail: fitness.detail || tx("Nog geen workout · Tik om te loggen", "No workout yet · Tap to log"),
-      accent: "is-orange",
+      accent: "is-green",
       loading: loading || Boolean(fitness.loading)
     },
     {
@@ -112,7 +116,7 @@ function tileData(date, loading) {
       title: "Fuel",
       value: `${formatNumber(getDayMacros().kcal, lang)} kcal`,
       detail: tx("Vandaag geconsumeerd", "Consumed today"),
-      accent: "is-green",
+      accent: "is-orange",
       loading
     },
     {
@@ -134,8 +138,59 @@ function tileData(date, loading) {
       detail: focus.detail || tx("Nog geen doel · Tik om toe te voegen", "No active goal · Tap to add"),
       accent: "is-blue",
       loading: loading || Boolean(focus.loading)
+    },
+    {
+      id: "friends",
+      icon: "👥",
+      tab: "friends",
+      title: "Friends",
+      value: tx("Vrienden", "Friends"),
+      detail: tx("Bekijk activiteiten", "View activity"),
+      accent: "is-navy",
+      loading: false
     }
   ];
+}
+
+function renderHabitTrackers() {
+  const trackers = window.getFocusHabitTrackers?.() || [];
+  if (!trackers.length) return "";
+  const pending = trackers.filter((tracker) => tracker.due && tracker.current < tracker.target).length;
+  const pendingLabel = pending
+    ? `${pending} ${tx("te volgen", "due")}`
+    : tx("Alles bijgewerkt", "All up to date");
+
+  return `<section class="emp-pulse-trackers" aria-label="${tx("Gewoonte-trackers", "Habit trackers")}">
+    <header>
+      <strong>${tx("Trackers", "Trackers")}</strong>
+      <span class="${pending ? "is-due" : ""}">${esc(pendingLabel)}</span>
+    </header>
+    <div class="emp-pulse-tracker-list">
+      ${trackers.map((tracker) => {
+        const current = Math.max(0, Number(tracker.current) || 0);
+        const target = Math.max(1, Number(tracker.target) || 1);
+        const complete = current >= target;
+        const status = complete
+          ? tx("Klaar voor deze periode", "Complete for this period")
+          : tracker.due
+            ? tx("Vandaag te volgen", "Due now")
+            : `${tx("Volgende herinnering", "Next reminder")}: ${esc(tracker.label)}`;
+        return `<div class="emp-pulse-tracker-row">
+          <div class="emp-pulse-tracker-copy">
+            <strong>${esc(tracker.title)}</strong>
+            <span>${formatNumber(current, appContext().lang)} / ${formatNumber(target, appContext().lang)} ${esc(tracker.unit || "")}</span>
+            <small class="${tracker.due && !complete ? "is-due" : ""}">${status}</small>
+          </div>
+          <div class="emp-pulse-tracker-actions">
+            <button type="button" data-pulse-tracker="${esc(tracker.id)}" data-delta="-1"
+              aria-label="${tx("Voortgang verlagen", "Decrease progress")}" ${!tracker.due || current <= 0 ? "disabled" : ""}>−</button>
+            <button type="button" data-pulse-tracker="${esc(tracker.id)}" data-delta="1"
+              aria-label="${tx("Tracker bijwerken", "Update tracker")}" ${!tracker.due || complete ? "disabled" : ""}>+</button>
+          </div>
+        </div>`;
+      }).join("")}
+    </div>
+  </section>`;
 }
 
 function renderSettings() {
@@ -257,6 +312,7 @@ function render() {
              <span class="emp-pulse-tile-detail">${esc(tile.detail)}</span>`}
       </button>`).join("")}
     </div>
+    ${renderHabitTrackers()}
     ${renderSettings()}
   </section>`;
 }
@@ -270,6 +326,15 @@ function openFirstModuleScreen(tab) {
 }
 
 function handleClick(event) {
+  const trackerButton = event.target.closest("[data-pulse-tracker]");
+  if (trackerButton) {
+    const updateTracker = window.adjustFocusHabitTracker;
+    if (typeof updateTracker === "function") {
+      void updateTracker(trackerButton.dataset.pulseTracker, Number(trackerButton.dataset.delta) || 0)
+        .then(() => render());
+    }
+    return;
+  }
   const action = event.target.closest("[data-pulse-action]")?.dataset.pulseAction;
   if (action === "settings") {
     settingsOpen = true;
