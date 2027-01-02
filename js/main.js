@@ -4865,8 +4865,8 @@ window.renderRecipesTab = function () {
         <div class="flex items-center gap-1 shrink-0">
           <button type="button" onclick="openMealPrepBuilderModal('${idEsc}')"
             title="${currentLang === "en" ? "Prepare a mealprep" : "Mealpreppen"}" aria-label="${currentLang === "en" ? "Prepare a mealprep" : "Mealpreppen"}"
-            class="px-2.5 h-8 rounded-lg border border-amber-200 bg-amber-50 hover:bg-amber-100 text-amber-800 flex items-center justify-center gap-1 text-xs font-extrabold transition">
-            🍱 <span>${currentLang === "en" ? "Prep" : "Mealpreppen"}</span>
+            class="w-8 h-8 rounded-lg border border-amber-200 bg-amber-50 hover:bg-amber-100 text-amber-800 flex items-center justify-center text-xs transition">
+            🍱
           </button>
           <button type="button" onclick="openRecipeEditorModal('${idEsc}')"
             title="Bewerken" aria-label="Bewerken"

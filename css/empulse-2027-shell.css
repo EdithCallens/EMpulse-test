@@ -5982,3 +5982,39 @@ body.emp-v2027-shell-active {
     height: 29px;
   }
 }
+
+@media (max-width: 639px) {
+  #recipesList article {
+    flex-wrap: wrap;
+  }
+
+  #recipesList article > div:first-child,
+  #recipesList article > div:last-child {
+    flex-basis: 100%;
+  }
+
+  #recipesList article > div:last-child {
+    justify-content: flex-end;
+  }
+
+  #addFoodModal,
+  #mealPrepBuilderModal,
+  #recipeEditorModal {
+    padding-top: env(safe-area-inset-top, 0px);
+    padding-bottom: env(safe-area-inset-bottom, 0px);
+  }
+
+  #addFoodModal > div,
+  #mealPrepBuilderModal > div,
+  #recipeEditorModal > div {
+    max-height: calc(100dvh - env(safe-area-inset-top, 0px) - env(safe-area-inset-bottom, 0px));
+  }
+
+  #addFoodModal > div {
+    overflow-y: auto;
+  }
+
+  #addFoodModal #mealFoodPickerList {
+    min-height: 0;
+  }
+}
